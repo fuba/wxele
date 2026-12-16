@@ -2,12 +2,15 @@
 
 Run test-linux-range-drag.sh <linux-binary> <mode> <root>/<mode> for widths,
 widths-heading, heights and heights-heading first. Use checkout-relative WSL
-paths for the Windows executable and root. The Windows side only reads files.
+paths for the Windows executable and root. Pass --driver with the isolated driver to
+also perform all four edits on Windows with a private clipboard.
 """
 import argparse
 from pathlib import Path
 import runpy
 import subprocess
+import xml.etree.ElementTree as ET
+import zipfile
 
 
 def marker(page):
@@ -36,12 +39,49 @@ def check_displacement(folder, mode):
     return dx, dy, after
 
 
-def compare(root, windows):
+def check_edit(path, mode):
+    with zipfile.ZipFile(path) as book:
+        sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+    rows = mode.startswith("heights")
+    selection = sheet.find(".//{*}selection").get("sqref")
+    if mode.endswith("-heading") and selection != ("A3:XFD3" if rows else "C1:C1048576"):
+        raise ValueError(f"{path}: expected whole heading selection, got {selection}")
+    if rows:
+        sizes = {int(r.get("r")): float(r.get("ht")) for r in sheet.findall("./{*}sheetData/{*}row")
+                 if r.get("customHeight") in ("1", "true")}
+        expected = {1: 30, 2: 21, 3: 30, 4: 21}
+        address, formula, blank = "A3", "A1+A2", "A4"
+    else:
+        sizes = {i: float(c.get("width")) for c in sheet.findall("./{*}cols/{*}col")
+                 for i in range(int(c.get("min")), int(c.get("max")) + 1)}
+        expected = {1: 21, 2: 9, 3: 21, 4: 9}
+        address, formula, blank = "C1", "B1+1", "D1"
+    if sizes != expected:
+        raise ValueError(f"{path}: unexpected sizes {sizes}")
+    if (sheet.findtext(f".//{{*}}c[@r='{address}']/{{*}}f") != formula
+            or sheet.find(f".//{{*}}c[@r='{blank}']") is not None):
+        raise ValueError(f"{path}: paste changed cell contents")
+    print(f"{mode}: {sizes}, formula and blank preserved")
+
+
+def compare(root, windows, driver=None):
     for axis in ("widths", "heights"):
         cell_output = None
         for mode in (axis, axis + "-heading"):
             folder = root / mode
+            check_edit(folder / "linux.xlsx", mode)
             dx, dy, after = check_displacement(folder, mode)
+            if driver:
+                target = folder / "windows-edit"
+                subprocess.run([driver, windows.parent, folder / "source.xlsx", target, "--" + mode],
+                               stdin=subprocess.DEVNULL, timeout=65, check=True)
+                saved = target / "sales.xlsx"
+                check_edit(saved, mode)
+                pdf = target / "printed.pdf"
+                subprocess.run([windows, "--portable-fonts", "--export-print", saved, pdf],
+                               stdin=subprocess.DEVNULL, timeout=60, check=True)
+                if pages(pdf) != [after]:
+                    raise ValueError(f"{mode}: Windows and Linux edits printed differently")
             if cell_output is not None and after != cell_output:
                 raise ValueError(f"{mode}: cell and heading menus printed differently")
             cell_output = after
@@ -61,5 +101,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("windows", type=Path)
+    parser.add_argument("--driver", type=Path)
     args = parser.parse_args()
-    compare(args.root, args.windows)
+    compare(args.root, args.windows, args.driver)

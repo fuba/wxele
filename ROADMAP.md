@@ -79,7 +79,7 @@
 ### 2026-12-16 の配布版検証
 
 - 82ee7c51 の Windows・Linux x64 配布版で、書式定義を省いた XLSX に日本語・中国語・韓国語・ベトナム語・絵文字を入れ、画面の固定だけを変えて初回保存。両OSの保存前後4通りでPDF描画命令が一致。scripts/compare-implicit-styles.py で確認。旧版 bc6d7df8 の Linux では同じ検査で差が出ることも確認。
-- 同版で帳票37件とプレビュー71枚が両OSで一致。Linux で行高・列幅を貼り付けた4件は元ファイル、保存後ともに両OSでPDF描画命令が一致し、変更軸以外のずれは0.00 pt。Windows での貼り付け操作自体と macOS での実行は未確認。
+- 同版で帳票37件とプレビュー71枚が両OSで一致。Linux で行高・列幅を貼り付けた4件は元ファイル、保存後ともに両OSでPDF描画命令が一致し、変更軸以外のずれは0.00 pt。Windows でも専用ウィンドウステーションでクリップボードを分離し、セルと行・列見出しから同じ4通りを実行。寸法、数式と空セルの保持、PDF描画命令を scripts/compare-pasted-dimensions.py の --driver で確認。macOS は未確認。
 
 - bc6d7df8 の Windows・Linux x64 配布版で帳票37件のPDF描画命令とプレビュー71枚が一致。両OSの隔離画面で、行と列の印刷見出しが OFFSET 式の結果と一致する状態から固定範囲に置き換え、画面の固定を解除して A1 を変更。保存後の印刷見出しと4ページのセル順を scripts/compare-frozen-headings.py の --dynamic-folder で確認。
 - 同版の Linux でセルと見出しから行高・列幅だけを貼り付けた4件を保存。scripts/compare-pasted-dimensions.py で Windows・Linux のPDF描画命令が一致。Windows の貼り付け操作は未確認。書式定義のない検証用 XLSX の初回保存で E5 の文字の縦位置が期待値から約1.06 pt ずれる。両OSで同じ差があった。

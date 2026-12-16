@@ -1,5 +1,5 @@
 // Windows-only test driver. Build with rustc --edition 2021.
-// No desktop switch, shared application state, global input or clipboard access.
+// No desktop switch, shared application state, global input or shared clipboard access.
 use std::{env, io, mem, path::PathBuf, ptr::null_mut};
 
 type Handle = *mut std::ffi::c_void;
@@ -24,6 +24,10 @@ struct Process {
 }
 #[link(name = "user32")]
 extern "system" {
+    fn CreateWindowStationW(name: *const u16, flags: u32, access: u32, security: Handle) -> Handle;
+    fn SetProcessWindowStation(handle: Handle) -> i32;
+    fn GetProcessWindowStation() -> Handle;
+    fn CloseWindowStation(handle: Handle) -> i32;
     fn CreateDesktopW(
         name: *const u16,
         device: Handle,
@@ -60,6 +64,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 #[repr(C)]
 struct Target {
+    private: bool,
     pid: u32,
     window: Handle,
 }
@@ -92,7 +97,7 @@ unsafe extern "system" fn find(hwnd: Handle, arg: isize) -> i32 {
     let target = &mut *(arg as *mut Target);
     let mut pid = 0;
     GetWindowThreadProcessId(hwnd, &mut pid);
-    if pid == target.pid && IsWindowVisible(hwnd) != 0 && title(hwnd).contains("Wxele") {
+    if pid == target.pid && (target.private || IsWindowVisible(hwnd) != 0) && title(hwnd).contains("Wxele") {
         target.window = hwnd;
         return 0;
     }
@@ -106,8 +111,49 @@ unsafe fn title(hwnd: Handle) -> String {
 fn delay(ms: u64) {
     std::thread::sleep(std::time::Duration::from_millis(ms));
 }
+fn paste_mode(mode: &str) -> bool {
+    matches!(mode, "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
+}
+
+// A private desktop alone shares the station clipboard. Never fall back to
+// the interactive station if creation or attachment fails.
+struct PrivateStation {
+    original: Handle,
+    station: Handle,
+}
+
+impl PrivateStation {
+    unsafe fn create(name: &str) -> io::Result<Self> {
+        let original = GetProcessWindowStation();
+        if original.is_null() { return Err(io::Error::last_os_error()); }
+        const CWF_CREATE_ONLY: u32 = 1;
+        const GENERIC_ALL: u32 = 0x10000000;
+        let station = CreateWindowStationW(wide(name).as_ptr(), CWF_CREATE_ONLY, GENERIC_ALL, null_mut());
+        if station.is_null() { return Err(io::Error::last_os_error()); }
+        let guard = Self { original, station };
+        if SetProcessWindowStation(station) == 0 || GetProcessWindowStation() != station {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(guard)
+    }
+}
+
+impl Drop for PrivateStation {
+    fn drop(&mut self) {
+        unsafe {
+            SetProcessWindowStation(self.original);
+            CloseWindowStation(self.station);
+        }
+    }
+}
+
 unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
+    if paste_mode(mode) && SetThreadDesktop(desk) == 0 {
+        eprintln!("Cannot attach to private desktop: {}", io::Error::last_os_error());
+        return false;
+    }
     let mut target = Target {
+        private: paste_mode(mode),
         pid,
         window: null_mut(),
     };
@@ -120,6 +166,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     }
     let w = target.window;
     if w.is_null() {
+        eprintln!("No application window on test desktop: {}", io::Error::last_os_error());
         return false;
     }
     delay(1200);
@@ -134,11 +181,11 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     let mode = mode.strip_suffix("-compact").unwrap_or(mode);
     let wildcard = mode == "--sheet-wildcard";
     let freeze = matches!(mode, "--freeze-dynamic" | "--freeze-print" | "--sheet-freeze" | "--freeze-short" | "--freeze-hold" | "--fill-hold");
-    if compact || wildcard || freeze {
+    if compact || wildcard || freeze || paste_mode(mode) {
         let mut owner = 0;
         GetWindowThreadProcessId(w, &mut owner);
         let mut frame = [0; 4];
-        let (width, height) = if freeze { (1460, 940) } else if wildcard { (1100, 720) } else { (960, 600) };
+        let (width, height) = if freeze || paste_mode(mode) { (1460, 940) } else if wildcard { (1100, 720) } else { (960, 600) };
         let size = [(width * dpi / 96) as i32, (height * dpi / 96) as i32];
         if owner != pid || GetWindowRect(w, frame.as_mut_ptr()) == 0
             || SetWindowPos(w, null_mut(), 0, 0,
@@ -280,8 +327,11 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
                 post(0x200, 0, at);
                 post(0x204, 2, at); // WM_RBUTTONDOWN
                 post(0x205, 0, at); // WM_RBUTTONUP
-                delay(600);
-                click(x + 65, y + 21 + 34 * slot)
+                delay(800);
+                let applied = click(x + 65, y + 21 + 34 * slot);
+                // Let the next heading use the updated pane and menu layout.
+                delay(400);
+                applied
             };
             if !heading(28, 252, 6) || !heading(165, 201, 7) {
                 SetThreadDesktop(original);
@@ -489,7 +539,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         ] {
             press(key, scan);
         }
-    } else if matches!(mode, "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank") {
+    } else if paste_mode(mode) || matches!(mode, "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank") {
         // Start at A1. Open the menu after setting up the private key state.
     } else if matches!(mode, "--sales-filter-clear" | "--sales-filter-fill") {
         // Start at C2. Shift+Down will extend to C4 across hidden row 3.
@@ -557,7 +607,31 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     };
     let chord = |modifier, key, scan| modified_key(modifier, key, scan, false);
     let ctrl = |key, scan| chord(0x11, key, scan);
-    let filled = if mode == "--hide-dimensions" {
+    let filled = if target.private {
+        let rows = mode.starts_with("--heights");
+        let (arrow, scan) = if rows { (0x28, 0x150) } else { (0x27, 0x14d) };
+        let copied = chord(0x10, arrow, scan) && ctrl(0x43, 0x2e);
+        delay(450);
+        let opened = if mode.ends_with("-heading") {
+            let (x, y) = if rows { (28, 294) } else { (310, 201) };
+            let at = ((y * dpi / 96) << 16) | (x * dpi / 96);
+            post(0x200, 0, at);
+            post(0x204, 2, at);
+            post(0x205, 0, at);
+            delay(600);
+            press(0x23, 0x14f);
+            true
+        } else {
+            let home = ctrl(0x24, 0x147);
+            press(arrow, scan);
+            press(arrow, scan);
+            let menu = chord(0x10, 0x79, 0x44);
+            for _ in 0..if rows { 13 } else { 12 } { press(0x28, 0x150); }
+            home && menu
+        };
+        press(13, 28);
+        copied && opened
+    } else if mode == "--hide-dimensions" {
         chord(0x10, 0x28, 0x150) && chord(0x10, 0x27, 0x14d)
             && ctrl(0x39, 0x0a) && ctrl(0x30, 0x0b)
     } else if mode == "--format-percent" {
@@ -682,14 +756,14 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if flag == "--estimate" => true,
+        [_, _, _, flag] if flag == "--estimate" || paste_mode(flag) => true,
         [_, _, _, flag] if matches!(flag.as_str(),
             "--freeze-short" | "--freeze-hold" | "--fill-hold" | "--freeze-dynamic" | "--freeze-print" | "--sheet-freeze" | "--sheet-wildcard" | "--sales-mouse-buttons" | "--sales-mouse-compact" | "--sales-handle-compact" | "--sales-reverse-compact"
         ) => true,
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };
@@ -731,17 +805,21 @@ fn main() -> io::Result<()> {
         ))
     };
     let app = wide(exe.to_str().unwrap());
-    let mut name = wide(&format!(
+    let id = format!(
         "WxeleTest-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
-    ));
+    );
     unsafe {
         assert_ne!(SetProcessDpiAwarenessContext(-4), 0);
-        let desk = CreateDesktopW(name.as_ptr(), null_mut(), null_mut(), 0, 0x01ff, null_mut());
+        let private = editing && paste_mode(&args[4]);
+        let _station = if private { Some(PrivateStation::create(&id)?) } else { None };
+        let desktop = wide(&id);
+        let mut name = if private { wide(&format!(r"{id}\{id}")) } else { desktop.clone() };
+        let desk = CreateDesktopW(desktop.as_ptr(), null_mut(), null_mut(), 0, 0x01ff, null_mut());
         if desk.is_null() {
             return Err(io::Error::last_os_error());
         }
@@ -767,7 +845,14 @@ fn main() -> io::Result<()> {
             return Err(error);
         }
         CloseHandle(child.thread);
-        let ok = !editing || edit(desk, child.pid, &args[4]);
+        let ok = if private {
+            let handle = desk as usize;
+            let pid = child.pid;
+            let mode = args[4].clone();
+            std::thread::spawn(move || edit(handle as Handle, pid, &mode)).join().unwrap_or(false)
+        } else {
+            !editing || edit(desk, child.pid, &args[4])
+        };
         let result = WaitForSingleObject(child.process, if ok { 30000 } else { 0 });
         if result != 0 {
             TerminateProcess(child.process, 1);

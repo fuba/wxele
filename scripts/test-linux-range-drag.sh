@@ -90,30 +90,6 @@ if [[ $kind == widths || $kind == widths-heading || $kind == heights || $kind ==
     sleep .5
     xdotool key ctrl+s
     sleep 1
-    python3 -B - "$book" "$kind" <<'PY'
-import sys, zipfile, xml.etree.ElementTree as ET
-with zipfile.ZipFile(sys.argv[1]) as book:
-    sheet=ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
-if sys.argv[2].startswith("heights"):
-    heights={int(row.get("r")):float(row.get("ht")) for row in sheet.findall("./{*}sheetData/{*}row")
-             if row.get("customHeight") in ("1","true")}
-    print("Row heights", heights)
-    if sys.argv[2] == "heights-heading":
-        assert sheet.find(".//{*}selection").get("sqref") == "A3:XFD3"
-    assert heights == {1:30,2:21,3:30,4:21}
-    assert sheet.find(".//{*}c[@r='A3']/{*}f").text == "A1+A2"
-    assert sheet.find(".//{*}c[@r='A4']") is None
-    sys.exit(0)
-widths={i:float(col.get("width")) for col in sheet.findall("./{*}cols/{*}col")
-        for i in range(int(col.get("min")),int(col.get("max"))+1)}
-print("Column widths", widths)
-if sys.argv[2] == "widths-heading":
-    assert sheet.find(".//{*}selection").get("sqref") == "C1:C1048576"
-assert widths[1] != widths[2]
-assert all(abs(widths[i]-widths[i+2]) < .1 for i in (1,2))
-assert sheet.find(".//{*}c[@r='C1']/{*}f").text == "B1+1"
-assert sheet.find(".//{*}c[@r='D1']") is None
-PY
     cp "$book" "$layout/linux.xlsx"
     fonts=()
     if [[ -n ${3:-} ]]; then fonts=(--portable-fonts); fi
@@ -123,8 +99,9 @@ PY
     python3 -B - "$layout" "$kind" <<'PY'
 import runpy, sys
 from pathlib import Path
-check = runpy.run_path("scripts/compare-pasted-dimensions.py")["check_displacement"]
-dx, dy, _ = check(Path(sys.argv[1]), sys.argv[2])
+checks = runpy.run_path("scripts/compare-pasted-dimensions.py")
+checks["check_edit"](Path(sys.argv[1]) / "linux.xlsx", sys.argv[2])
+dx, dy, _ = checks["check_displacement"](Path(sys.argv[1]), sys.argv[2])
 print(f"E5 moved right {dx:.2f} pt, down {dy:.2f} pt")
 PY
     exit 0
