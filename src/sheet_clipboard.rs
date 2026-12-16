@@ -3568,8 +3568,15 @@ fn clipboard_appearance(cell: &formats::Element) -> Option<Style> {
     (!reading || valid_size).then_some(style)
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WordRowLayout {
+    pub height: u16,
+    pub exact: bool,
+    pub cant_split: bool,
+}
+
 struct ClipboardTable {
-    row_min_twips: Vec<u16>,
+    row_layouts: Vec<WordRowLayout>,
     header_rows: usize,
     widths: Option<Vec<f32>>,
     cells: Vec<Vec<ClipboardCell>>,
@@ -3970,7 +3977,7 @@ fn clipboard_table(html: &str, values: &[Vec<String>]) -> Option<ClipboardTable>
             .map(str::parse::<f32>).collect::<std::result::Result<Vec<_>, _>>().ok())
         .filter(|v| v.len() == width && v.iter().all(|x| x.is_finite() && *x >= 0.));
     let mut imported = ClipboardTable {
-        row_min_twips: Vec::new(),
+        row_layouts: Vec::new(),
         header_rows: table.attr("data-wxele-header-rows")
             .and_then(|raw| raw.parse::<usize>().ok())
             .filter(|&count| count < height)
@@ -3994,11 +4001,16 @@ fn clipboard_table(html: &str, values: &[Vec<String>]) -> Option<ClipboardTable>
             return None;
         }
         if height <= 1000 && width <= 63 {
-            let minimum = row.attr("data-wxele-min-twips")
+            let word = table.attr("data-wxele-copy") == Some("word");
+            let height = row.attr("data-wxele-min-twips")
                 .and_then(|raw| raw.parse::<u16>().ok())
-                .filter(|v| (2..=8190).contains(v))
+                .filter(|v| if word { (1..=31680).contains(v) } else { (2..=8190).contains(v) })
                 .unwrap_or(0);
-            imported.row_min_twips.push(minimum);
+            imported.row_layouts.push(WordRowLayout {
+                height,
+                exact: word && row.attr("data-wxele-height-rule") == Some("exact"),
+                cant_split: word && row.attr("data-wxele-cant-split") == Some("1"),
+            });
         }
         let mut left = 0;
         for cell in row.elements() {
@@ -4046,7 +4058,7 @@ pub(crate) struct WordCellFormat {
 
 #[derive(Default)]
 pub(crate) struct WordTableFormat {
-    pub row_min_twips: Vec<u16>,
+    pub row_layouts: Vec<WordRowLayout>,
     pub header_rows: usize,
     pub cells: Vec<WordCellFormat>,
     pub widths: Option<Vec<f32>>,
@@ -4119,7 +4131,7 @@ pub(crate) fn word_cell_formats(
     }
     Some(WordTableFormat {
         header_rows,
-        row_min_twips: table.row_min_twips,
+        row_layouts: table.row_layouts,
         cells,
         widths: table.widths,
     })

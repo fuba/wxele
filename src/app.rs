@@ -20238,6 +20238,38 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn word_table_copy_preserves_page_layout_between_documents() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        app.doc_mut().set_text("A\n品目\n個数\n鉛筆\n12\nZ");
+        app.doc_mut().word_document_xml = Some(std::sync::Arc::new(String::from(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+            <w:p><w:r><w:t>A</w:t></w:r></w:p>
+            <w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="1000"/></w:tblGrid>
+            <w:tr><w:trPr><w:trHeight w:hRule="exact" w:val="480"/><w:tblHeader/></w:trPr>
+            <w:tc><w:p><w:r><w:t>品目</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>個数</w:t></w:r></w:p></w:tc></w:tr>
+            <w:tr><w:trPr><w:cantSplit/><w:trHeight w:hRule="atLeast" w:val="1440"/></w:trPr>
+            <w:tc><w:p><w:r><w:t>鉛筆</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>12</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            <w:p><w:r><w:t>Z</w:t></w:r></w:p></w:body></w:document>"#,
+        )));
+        app.sync();
+        let (text, html) = app.word_table_clipboard(3).unwrap();
+        let mut dest = Document::new(Kind::Document);
+        formats::docx_tables::paste_table(&mut dest, 0, &text, Some(&html)).unwrap();
+        let root = formats::word_document(&dest).unwrap().unwrap();
+        let plan = formats::docx_tables::read(&root).unwrap();
+        let table = &plan.tables[0];
+        assert!((table.grid[0] / table.grid[1] - 3.).abs() < 0.01);
+        let (head, detail) = (&table.rows[0], &table.rows[1]);
+        assert!(head.header && head.exact && !head.cant_split);
+        assert_eq!(head.height, 24.);
+        assert!(!detail.header && !detail.exact && detail.cant_split);
+        assert_eq!(detail.height, 72.);
+    }
+
+    #[test]
     fn word_table_copy_returns_merged_outline_shading_and_alignment_to_sheet() {
         let mut source = Document::new(Kind::Spreadsheet);
         let Content::Sheets(sheets) = &mut source.content else { unreachable!() };

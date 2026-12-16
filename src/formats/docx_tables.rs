@@ -972,18 +972,22 @@ fn insert_cells(
     }
     table.push(grid);
     let header_rows = formats.header_rows;
-    let row_min_twips = formats.row_min_twips;
+    let row_layouts = formats.row_layouts;
     let mut formats = formats.cells.into_iter();
     let default_style = cell.style.clone();
     let mut values = values.into_iter().flatten().flatten();
     for index in 0..rows {
         let mut row = table.new_child("tr");
-        let minimum = row_min_twips.get(index).copied().unwrap_or(0);
-        if index < header_rows || minimum > 0 {
+        let layout = row_layouts.get(index).copied().unwrap_or_default();
+        if index < header_rows || layout.height > 0 || layout.cant_split {
             let mut properties = row.new_child("trPr");
-            if minimum > 0 {
+            if layout.cant_split {
+                properties.push(properties.new_child("cantSplit"));
+            }
+            if layout.height > 0 {
                 properties.push(properties.new_child("trHeight")
-                    .with("w:val", &minimum.to_string()).with("w:hRule", "atLeast"));
+                    .with("w:val", &layout.height.to_string())
+                    .with("w:hRule", if layout.exact { "exact" } else { "atLeast" }));
             }
             if index < header_rows {
                 properties.push(properties.new_child("tblHeader"));
@@ -2105,6 +2109,14 @@ pub(crate) struct Table {
     width_hints: std::collections::BTreeMap<(usize, usize), [f32; 2]>,
 }
 impl Table {
+    pub(crate) fn clipboard_widths(&self, doc: &crate::model::Document) -> Option<Vec<f32>> {
+        if self.grid.iter().all(|&width| width > 0.) {
+            return Some(self.grid.clone());
+        }
+        let available = super::docx::table_inline_extent(doc, self.paragraphs.start).ok()?;
+        self.column_widths(available).ok().map(|(_, widths)| widths)
+    }
+
     pub(crate) fn column_widths(&self, available: f32) -> Result<(f32, Vec<f32>)> {
         let mut grid = self.grid.clone();
         let mut preferred = self

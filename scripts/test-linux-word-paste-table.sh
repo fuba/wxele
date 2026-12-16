@@ -291,6 +291,38 @@ assert ["大阪支店", "4", "024"] in rows
 assert rows[-1][0] == "明細102", rows[-1]
 assert b'colspan="2"' in (root / "table.html").read_bytes()
 CHECK_COPY
+            if [[ $2 == grow ]]; then
+                # Paste into another document before testing the spreadsheet destination.
+                (
+                    target="$scratch/returned-${book##*.}.docx"
+                    cp examples/案内状.docx "$target"
+                    launch "$target" 挿入
+                    trap 'kill "$app" 2>/dev/null || true; wait "$app" || true' EXIT
+                    xdotool mousemove --window "$window" 375 82 sleep .3 click 1 sleep .8
+                    save_changed_workbook "$target"
+                    "$binary" --export-print "$target" "$target.pdf"
+                    python3 - "$target" <<'CHECK_WORD'
+import runpy, sys, zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as doc:
+    table = ET.fromstring(doc.read("word/document.xml")).find(".//{*}tbl")
+ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+widths = [int(col.get(ns+"w")) for col in table.findall("{*}tblGrid/{*}gridCol")]
+assert len(widths) == 3 and abs(widths[1]-widths[2]) <= 2 and 1.9 < widths[0]/widths[1] < 2.1, widths
+rows = table.findall("{*}tr")
+assert len(rows) == 102 and rows[0].find("{*}trPr/{*}tblHeader") is not None
+height = rows[2].find("{*}trPr/{*}trHeight")
+assert height is not None and height.get(ns+"val") == "1440" and height.get(ns+"hRule") == "atLeast"
+pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"](Path(sys.argv[1]+".pdf"))
+text = ["".join(v for v in page if isinstance(v, str)) for page in pages]
+detail = [page for page in text if "明細" in page]
+assert len(detail) > 1 and all(page.count("品目総額") == 1 for page in detail)
+assert "明細102" in detail[-1] and "えんぴつ" in detail[0]
+print("Verified DOCX table widths, row height and repeated headers on", len(detail), "pages")
+CHECK_WORD
+                )
+            fi
             # Paste across processes so this also tests the native HTML clipboard.
             (
                 target="$scratch/return.xlsx"

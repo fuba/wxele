@@ -275,12 +275,29 @@ impl App {
         }
         let mut text = String::new();
         let rich = formats::word_runs::read(self.doc(), parts)?;
-        let mut html = String::from(r#"<table data-wxele-copy="word">"#);
+        let widths = table.clipboard_widths(self.doc())
+            .filter(|grid| grid.len() == width)
+            .unwrap_or_default().iter().map(f32::to_string).collect::<Vec<_>>().join(" ");
+        let headers = table.rows.iter().take_while(|row| row.header).count();
+        let mut html = format!(
+            r#"<table data-wxele-copy="word" data-wxele-widths="{widths}" data-wxele-header-rows="{headers}">"#
+        );
         for (index, row) in table.rows.iter().enumerate() {
             if index > 0 {
                 text.push('\n');
             }
-            html.push_str("<tr>");
+            html.push_str("<tr");
+            if row.height > 0. {
+                let twips = (row.height * 20.).round() as u32;
+                html.push_str(&format!(r#" data-wxele-min-twips="{twips}""#));
+                if row.exact {
+                    html.push_str(r#" data-wxele-height-rule="exact""#);
+                }
+            }
+            if row.cant_split {
+                html.push_str(r#" data-wxele-cant-split="1""#);
+            }
+            html.push('>');
             // Keep covered positions empty so a rectangular paste aligns later columns.
             let mut values = vec![String::new(); width];
             let mut spans = vec![Some(None); width];
