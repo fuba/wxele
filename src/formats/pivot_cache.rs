@@ -4359,6 +4359,22 @@ pub(crate) fn has_filter_conditions(filter: &Element) -> bool {
         })
 }
 
+/// The worksheet range survives clearing filter criteria. Calculation caches
+/// only track active conditions and cannot supply this boundary for editing.
+pub(crate) fn worksheet_filter_range(doc: &Document, sheet: &Sheet) -> Result<Option<PrintArea>> {
+    let bounds = |filter: &Element| {
+        filter.attr("ref").and_then(crate::model::range)
+            .ok_or_else(|| "オートフィルターの範囲が不正です".to_owned())
+    };
+    if let Some(xml) = &sheet.pending_auto_filter {
+        return bounds(&super::xml::parse(xml.as_bytes())?).map(Some);
+    }
+    let Some((package, part)) = doc.package.as_ref().zip(sheet.source_part.as_ref()) else {
+        return Ok(None);
+    };
+    package.get(part)?.child_ns("autoFilter", super::xlsx::NS).map(bounds).transpose()
+}
+
 // Keep the dropdowns, filter range, sort order and extension metadata intact.
 pub(crate) fn clear_filter_conditions(root: &mut Element) {
     let ns = super::xlsx::NS;

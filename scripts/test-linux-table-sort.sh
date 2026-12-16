@@ -11,6 +11,21 @@ book="$scratch/sales.xlsx"
 trap 'if [[ -n ${app:-} ]]; then kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; fi; rm -rf -- "$scratch"' EXIT
 if [[ ${2:-} == saved-filter ]]; then
     python3 scripts/saved_filter_fixture.py create "$book" saved-filter
+elif [[ ${2:-} == cleared-unique ]]; then
+    python3 - "$book" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile("examples/売上集計.xlsx") as src, zipfile.ZipFile(sys.argv[1], "x") as dst:
+    for name in src.namelist():
+        data = src.read(name)
+        if name == "xl/worksheets/wxele-sheet1.xml":
+            data = data.replace(b'<c r="B3" s="2"><v>5</v>', b'<c r="B3" s="2"><v>3</v>')
+            for row in range(2, 5):
+                end = data.index(b"</row>", data.index(f'<row r="{row}"'.encode()))
+                data = data[:end] + f'<c r="E{row}"><v>{900 + row}</v></c>'.encode() + data[end:]
+            data = data.replace(b"</sheetData>", b'</sheetData><autoFilter ref="A1:D4"/>')
+            data = data.replace(b'A1:D5', b'A1:E5')
+        dst.writestr(name, data)
+PY
 else
     python3 scripts/table_sales_fixture.py create "$book" "${2:-sort}"
 fi
@@ -48,6 +63,29 @@ for row, expected in enumerate([
     actual = tuple(cells.get(f"{col}{row}", "") for col in "ABCD")
     assert actual == expected, (row, actual, expected)
 print("Saved filter sort preserved excluded row, formulas, header and total")
+PY
+    exit 0
+fi
+if [[ ${2:-} == cleared-unique ]]; then
+    xdotool key --delay 160 ctrl+Home Right Down
+    xdotool mousemove --window "$window" 393 49 click 1 sleep .3 key b sleep .4
+    xdotool mousemove --window "$window" 683 60 sleep .3 click 1 sleep .7
+    xdotool key ctrl+z sleep .6 key ctrl+y sleep .6
+    save_changed_workbook "$book"
+    "$1" --export-print "$book" "$scratch/sales.pdf" | grep '^1 pages,'
+    python3 - "$book" <<'PY'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as book:
+    sheet = ET.fromstring(book.read("xl/worksheets/wxele-sheet1.xml"))
+assert sheet.find("{*}autoFilter").get("ref") == "A1:D4"
+cells = {c.get("r"): "".join(c.itertext()) for c in sheet.findall(".//{*}c")}
+for r in range(2, 5):
+    assert cells.get(f"E{r}") == str(900 + r), cells
+assert cells["A1"] == "商品" and cells["A2"] == "日本語 🦀"
+assert cells["A3"] == "Tiếng Việt" and cells["D3"] == "B3*C35000"
+assert all(not cells.get(c + "4") for c in "ABCD")
+assert cells["A5"] == "合計" and cells["D5"] == "SUM(D2:D4)8600"
+print("Duplicate removal kept the unfiltered worksheet boundary and neighboring IDs")
 PY
     exit 0
 fi

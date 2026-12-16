@@ -11851,6 +11851,59 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn cleared_filter_still_bounds_sort_and_duplicate_removal() {
+        for unique in [false, true] {
+            let mut app = app();
+            app.tabs[app.active].doc = filter_workbook_with_permissions(None, false);
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+            let sheet = &mut ss[0];
+            sheet.clear_saved_filter = true;
+            sheet.ensure_cell(5, 1).input = "京都".into();
+            sheet.ensure_cell(6, 1).input = "集計".into();
+            sheet.ensure_cell(6, 2).input = "=SUM(B2:B5)".into();
+            for r in 2..=5 {
+                sheet.ensure_cell(r, 3).input = format!("管理{r}");
+            }
+            app.doc_mut().recalculate();
+            app.sync_cell();
+            let command = || if unique { Message::RemoveDuplicates } else { Message::Sort(false) };
+            let _ = app.update(Message::SortColumn(if unique { "A" } else { "B" }.into()));
+            app.select_cells((3, 3), (3, 3));
+            let _ = app.update(command());
+            assert!(app.tabs[0].undo.is_empty());
+            app.select_cells((2, 2), (2, 2));
+            let _ = app.update(command());
+            let check = |doc: &Document| {
+                let Content::Sheets(ss) = &doc.content else { panic!() };
+                let s = &ss[0];
+                assert_eq!(s.cells["A1"].input, "地域");
+                assert_eq!(s.cells["B6"].input, "=SUM(B2:B5)");
+                for r in 2..=5 {
+                    assert_eq!(s.cells[&format!("C{r}")].input, format!("管理{r}"));
+                }
+                if unique {
+                    assert_eq!(s.cells["B2"].input, "10");
+                    assert_eq!(s.cells["A3"].input, "京都");
+                    assert_eq!(s.cells["B3"].input, "100");
+                    assert!(s.cell(4, 1).is_none_or(|c| c.input.is_empty()));
+                } else {
+                    assert_eq!(s.cells["B2"].input, "500");
+                    assert_eq!(s.cells["B5"].input, "10");
+                }
+            };
+            check(app.doc());
+            let package = crate::formats::xlsx::write(app.doc()).unwrap();
+            let reopened = crate::formats::xlsx::read(package).unwrap();
+            check(&reopened);
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            assert_eq!(ss[0].cells["B3"].input, "500");
+            let _ = app.update(Message::Redo);
+            check(app.doc());
+        }
+    }
+
+    #[test]
     fn saved_filter_sort_preserves_hidden_rows_header_totals_and_neighbors() {
         for (start, end) in [((2, 2), (2, 2)), ((1, 1), (5, 2)), ((2, 1), (5, 2))] {
             let mut app = app();
@@ -73313,18 +73366,28 @@ impl App {
         // A saved AutoFilter defines the data rectangle independently of
         // adjacent populated cells, including subtotals below the filter.
         let selected = self.selected_range();
-        let saved_body = if table.is_none() && !unique {
-            sheets[self.sheet].saved_filter_bodies.iter().copied().find(|&(top, left, bottom, right)| {
-                let header = top.saturating_sub(1);
-                if single {
-                    (header..=bottom).contains(&selected.0) && (left..=right).contains(&selected.1)
-                } else {
-                    selected == (header, left, bottom, right) || selected == (top, left, bottom, right)
+        let filter = if table.is_none() {
+            match formats::pivot_cache::worksheet_filter_range(self.doc(), &sheets[self.sheet]) {
+                Ok(area) => area,
+                Err(error) => {
+                    self.status = error;
+                    return;
                 }
-            })
+            }
         } else {
             None
         };
+        let saved_body = filter.and_then(|area @ (top, left, bottom, right)| {
+            let body = (top.saturating_add(1), left, bottom, right);
+            let inside = single && (top..=bottom).contains(&selected.0)
+                && (left..=right).contains(&selected.1);
+            (inside || selected == area || selected == body).then_some(body)
+        }).or_else(|| {
+            // A structured table selected without its header is an explicit
+            // subrange. Preserve its first data row even with the header toggle on.
+            (!unique && sheets[self.sheet].saved_filter_bodies.contains(&selected))
+                .then_some(selected)
+        });
         let selection = if let Some(table) = table {
             table.body
         } else if let Some(body) = saved_body {
@@ -73342,6 +73405,14 @@ impl App {
         } else {
             self.selected_range()
         };
+        if single && saved_body.is_none()
+            && let Some((top, left, bottom, right)) = filter
+            && selection.0 <= bottom && top <= selection.2
+            && selection.1 <= right && left <= selection.3
+        {
+            self.status = "オートフィルターの表内のセルか、操作する範囲を選択してください".into();
+            return;
+        }
         let keys = match crate::sheet_clipboard::sorting::parse_keys(
             &self.sort_column, if single { self.selected.1 } else { selection.1 }, ascending,
         ) {
@@ -73357,7 +73428,8 @@ impl App {
                 (selection.1..=selection.3).map(|c| (c, true)).collect()
             } else { keys };
             match crate::sheet_clipboard::sorting::remove_duplicates(
-                &mut next, self.sheet, selection, &keys, table.is_none() && (single || self.sort_header),
+                &mut next, self.sheet, selection, &keys,
+                table.is_none() && saved_body.is_none() && (single || self.sort_header),
             ) {
                 Ok(0) => self.status = "重複する行はありません".into(),
                 Ok(count) => {

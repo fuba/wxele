@@ -142,6 +142,7 @@ run_case word-paste-table paste-paragraphs
 run_case table-sort
 run_case table-sort header
 run_case table-sort saved-filter
+run_case table-sort cleared-unique
 run_case table-sort unique
 run_case table-sort append
 run_case table-sort paste
