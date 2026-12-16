@@ -108,7 +108,7 @@ pub struct CopyBuffer {
     arrays: Vec<PrintArea>,
     incomplete_array: bool,
     spill_anchors: Vec<usize>,
-    column_widths: Vec<f32>,
+    pub(crate) column_widths: Vec<f32>,
     row_min_twips: Vec<u16>,
     header_rows: usize,
     pub(crate) sheet_name: String,

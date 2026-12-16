@@ -1067,13 +1067,14 @@ pub enum GridContextCommand {
     UnfreezeAxis,
     // Extended heading command appended by the host, outside the packed base menu.
     RepeatFrozenAxis,
+    PasteWidths,
 }
 
 impl GridContextCommand {
     pub const CODE_BITS: u32 = 6;
     pub const ENABLED: u64 = 1 << (Self::CODE_BITS - 1);
     pub const INDEX_MASK: u64 = Self::ENABLED - 1;
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::Edit,
         Self::Cut,
         Self::Copy,
@@ -1106,6 +1107,7 @@ impl GridContextCommand {
         Self::FreezeThrough,
         Self::UnfreezeAxis,
         Self::RepeatFrozenAxis,
+        Self::PasteWidths,
     ];
 }
 

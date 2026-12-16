@@ -43,7 +43,11 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
         rows = ('<row r="1"><c r="A1"><v>7</v></c><c r="C1"><v>9</v></c>'
                 '<c r="G1"><f>A1*3</f><v>21</v></c></row>')
         merges = '<mergeCells count="2"><mergeCell ref="A1:B2"/><mergeCell ref="C1:D2"/></mergeCells>'
-    z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData>{merges}</worksheet>')
+    cols = ""
+    if sys.argv[2] in ("widths", "widths-heading"):
+        cols = ('<cols><col min="1" max="1" width="21" customWidth="1"/>'
+                '<col min="2" max="2" width="9" customWidth="1"/></cols>')
+    z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}">{cols}<sheetData>{rows}</sheetData>{merges}</worksheet>')
 PY
 "$1" --open "$book" &
 app=$!
@@ -51,6 +55,41 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1440 900
 sleep 1
+if [[ $kind == widths || $kind == widths-heading ]]; then
+    xdotool windowsize --sync "$window" 1460 940
+    sleep .5
+    xdotool key --delay 140 ctrl+Home shift+Right ctrl+c
+    sleep .4
+    if [[ $kind == widths-heading ]]; then
+        xdotool mousemove --window "$window" 310 201 sleep .25 click 3
+        sleep .45
+        xdotool key End
+    else
+        xdotool key --delay 140 ctrl+Home Right Right shift+F10
+        sleep .4
+        xdotool key --delay 95 --repeat 12 Down
+    fi
+    sleep .25
+    xdotool key Return
+    sleep .5
+    xdotool key ctrl+s
+    sleep 1
+    python3 -B - "$book" "$kind" <<'PY'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as book:
+    sheet=ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+widths={i:float(col.get("width")) for col in sheet.findall("./{*}cols/{*}col")
+        for i in range(int(col.get("min")),int(col.get("max"))+1)}
+print("Column widths", widths)
+if sys.argv[2] == "widths-heading":
+    assert sheet.find(".//{*}selection").get("sqref") == "C1:C1048576"
+assert widths[1] != widths[2]
+assert all(abs(widths[i]-widths[i+2]) < .1 for i in (1,2))
+assert sheet.find(".//{*}c[@r='C1']/{*}f").text == "B1+1"
+assert sheet.find(".//{*}c[@r='D1']") is None
+PY
+    exit 0
+fi
 if [[ $kind == freeze || $kind == freeze-print || $kind == freeze-dynamic ]]; then
     if [[ -n ${3:-} ]]; then
         mkdir "$3"
