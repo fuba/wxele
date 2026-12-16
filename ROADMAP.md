@@ -83,6 +83,10 @@
 
 ### 2026-12-17 の配布版検証
 
+- 1bd994d6 の Windows・Linux x64 配布版で、同梱フォント使用時に PDF 66件の描画命令と印刷プレビュー189ページの PNG が一致。複数選択のコピー後、削除後、Ctrl+Enter 後、列幅・行高変更後の XLSX 5件を含む。両 OS で再読込し、セル値、相対参照、離れた行・列のサイズも検査。
+- 検証用の5件は Linux の仮想画面で `scripts/test-linux-multi-selection.sh 実行ファイル drag 新規出力先` を実行して生成。両 OS の `verify-package-smoke.ps1` に `-MultiSelectionDirectory 出力先` を、`compare-business-prints.py` に `--multi-selection` を追加して比較する。
+- 同じ Linux 配布版で日本語 IME の変換、全角数式の入力、ルビ付き名簿の再編集、複数範囲の選択・解除、見出しのドラッグ、数式の引数追加、複数範囲の印刷を確認。Windows は画面操作を伴わない検証。macOS、Microsoft Office での再読込、実機印刷は未確認。
+
 - 872ca3f5 の Windows・Linux x64 配布版を展開して検証。同梱フォント使用時、業務サンプルの PDF 61件の描画命令とプレビュー184ページの PNG が両 OS で一致。既存の IME 入力済みファイルを使い、変換操作自体は今回未確認。
 - Linux の仮想画面で scripts/test-linux-chart-picture.sh の6通りを実行。グラフ・画像の挿入と差し替え後の DOCX 2件、PPTX 4件を両 OS で開き、PDF 6件の描画命令とプレビュー10ページの PNG が一致。グラフは静止画で、元ブックには連動しない。
 - scripts/test-linux-formula-guide.sh の mouse モードで、日本語による関数候補、引数の範囲選択、F4、計算結果を Linux 配布版で確認。日本語は貼り付けで入力。Windows の対話操作、macOS、Microsoft Office での再読込、実機印刷は今回未確認。

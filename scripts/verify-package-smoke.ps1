@@ -6,6 +6,7 @@ param(
     [string]$Locale,
     [string]$FitWorkbooks,
     [string]$EditedWorkbooks,
+    [string]$MultiSelectionDirectory,
     [string]$InvoiceDirectory,
     [switch]$RankedSales,
     [switch]$PhoneticSamples,
@@ -157,8 +158,16 @@ if ($SelectionScales -or $SelectionTitles) {
             }
         }
     }
-    $outputs += @($selectionCases.Keys | ForEach-Object { "$_.pdf" })
 }
+if ($MultiSelectionDirectory) {
+    foreach ($stage in 'result', 'cleared', 'filled', 'widths', 'heights') {
+        $selectionCases["multi-$stage.xlsx"] = @{
+            File = "$stage.xlsx"
+            Directory = $MultiSelectionDirectory
+        }
+    }
+}
+$outputs += @($selectionCases.Keys | ForEach-Object { "$_.pdf" })
 if ($PageParity) { $outputs += @('monthly-odd.pdf', 'monthly-even.pdf') }
 $outputs += @($examples | ForEach-Object { "$_.pdf" })
 if (!$Headless) { $outputs += 'spreadsheet.png' }
@@ -223,9 +232,41 @@ function Export-PrintPreviews([string]$SourceFile, [string]$Sample, [string]$Sum
 $localeArguments = @(if ($Locale) { '--locale'; $Locale })
 foreach ($name in $selectionCases.Keys) {
     $case = $selectionCases[$name]
-    $source = (Get-Item -LiteralPath (Join-Path $EditedWorkbooks $case.File)).FullName
+    $directory = $case.Directory ?? $EditedWorkbooks
+    $source = (Get-Item -LiteralPath (Join-Path $directory $case.File)).FullName
     $before = (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash
-    $scope = @('--selection', $case.Range, '--selection-scale', $case.Scale)
+    if ($case.Directory) {
+        $book = Invoke-PackagedWxele @('--inspect', $source) | ConvertFrom-Json -AsHashtable
+        $sheet = $book.content.Sheets[0]
+        $cells = $sheet.cells
+        $values = switch ($case.File) {
+            'result.xlsx' { '100', '8', '10', '100', '10' }
+            'cleared.xlsx' { '', '8', '', '100', '10' }
+            default { '12', '8', '11', '100', '10' }
+        }
+        $keys = 'A3', 'B3', 'C3', 'D3', 'E3'
+        for ($i = 0; $i -lt $keys.Count; $i++) {
+            $key = $keys[$i]
+            if (!$cells.Contains($key) -or $cells[$key].value -cne $values[$i]) {
+                throw "Incorrect value at $key in $name"
+            }
+        }
+        if ($values[0] -eq '12' -and
+            ($cells.A3.input -cne '=C3+1' -or $cells.C3.input -cne '=E3+1')) {
+            throw "Incorrect relative formula in $name"
+        }
+        if ($case.File -in 'widths.xlsx', 'heights.xlsx') {
+            $axis = [IO.Path]::GetFileNameWithoutExtension($case.File)
+            $sizes = $sheet[$axis]
+            if ($sizes['1'] -le 0 -or $sizes['1'] -ne $sizes['3'] -or $sizes.Contains('2')) {
+                throw "Incorrect disjoint resize in $name"
+            }
+        }
+    }
+    $scope = @()
+    if ($case.Range) {
+        $scope += '--selection', $case.Range, '--selection-scale', $case.Scale
+    }
     if ($case.Titles) {
         $scope += '--selection-repeat-rows', '1', '--selection-repeat-columns', '1'
     }

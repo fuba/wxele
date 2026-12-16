@@ -7,6 +7,9 @@ scratch=$(mktemp -d)
 app=
 trap 'if [[ -n "$app" ]]; then kill "$app" 2>/dev/null || true; wait "$app" || true; fi; rm -rf -- "$scratch"' EXIT
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+# Optional third argument: a new directory for cross-platform replay.
+replay=${3:-}
+if [[ -n $replay ]]; then mkdir -- "$replay"; fi
 book="$scratch/saved-result.xlsx"
 python3 - "$book" <<'PY'
 import sys, zipfile
@@ -68,6 +71,7 @@ xdotool key --delay 150 ctrl+Home Right Right Right Down Down
 xdotool key ctrl+v sleep .8 key ctrl+s
 sleep 1
 "$1" --inspect "$book" > "$scratch/result"
+if [[ -n $replay ]]; then cp -- "$book" "$replay/result.xlsx"; fi
 python3 - "$scratch/result" "${2:-click}" <<'PY'
 import json, sys
 cells = json.load(open(sys.argv[1]))["content"]["Sheets"][0]["cells"]
@@ -85,6 +89,7 @@ xdotool key Escape sleep .3 mousemove --window "$window" 80 208 sleep .3 click 1
 xdotool keydown ctrl sleep .3 mousemove --window "$window" 205 208 sleep .3 click 1 sleep .4 keyup ctrl
 xdotool key Delete sleep .6 key ctrl+s sleep 1
 "$1" --inspect "$book" >"$scratch/cleared"
+if [[ -n $replay ]]; then cp -- "$book" "$replay/cleared.xlsx"; fi
 xdotool key ctrl+z sleep .6 key ctrl+s sleep 1
 "$1" --inspect "$book" >"$scratch/undone"
 python3 - "$scratch/result" "$scratch/cleared" "$scratch/undone" <<'PY'
@@ -103,6 +108,7 @@ sleep .4
 xdotool type --delay 130 '=E3+1'
 xdotool sleep .5 key ctrl+Return sleep .7 key ctrl+s sleep 1
 "$1" --inspect "$book" >"$scratch/filled"
+if [[ -n $replay ]]; then cp -- "$book" "$replay/filled.xlsx"; fi
 python3 - "$scratch/filled" <<'PY'
 import json, sys
 cells = json.load(open(sys.argv[1]))["content"]["Sheets"][0]["cells"]
@@ -123,6 +129,7 @@ for axis in widths heights; do
     xdotool mousemove --window "$window" $border sleep .3 mousedown 1 sleep .3
     xdotool mousemove --window "$window" $target sleep .4 mouseup 1 sleep .5 key ctrl+s sleep 1
     "$1" --inspect "$book" >"$scratch/$axis"
+    if [[ -n $replay ]]; then cp -- "$book" "$replay/$axis.xlsx"; fi
     xdotool key ctrl+z sleep .6 key ctrl+s sleep 1
     "$1" --inspect "$book" >"$scratch/restored"
     python3 - "$scratch" "$axis" <<'PY'
