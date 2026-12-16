@@ -462,6 +462,8 @@
 
 ## 0.4 の文書編集
 
+- 6041ed1c の Windows x64 配布版で scripts/test-windows-isolated.py --word-history-only を実施。隔離したウィンドウステーションで案内状の宛先を 1 に変更し、取り消して 2 で再置換。取り消しとやり直しの後で 3 を追記し、DOCX と Wxele 生成の DOC を保存して開き直すと宛先だけが 23 になった。Linux x64 では仮想画面で文書の書式操作、部分ルビを含む表貼り付け、PPTX と PPT の編集履歴を確認。両 OS の同梱フォントで印刷命令 61 件とプレビュー画像 184 枚が一致。macOS と Microsoft Office 実機の比較は未実施。
+
 - Linux 仮想画面の scripts/test-linux-word-paste-table.sh grow で、DOCX と Wxele 生成の旧 DOC の末尾明細から3行を範囲貼付。自動追加された2行、先頭ゼロの 0312、結合見出しを再読込して検証。配布用フォントがない環境でも両形式の4ページの PDF 描画命令が一致した。既存の Tab 行追加も append で再確認。
 
 - 「範囲貼付」で横・縦結合全体と単一値を扱う。縦結合への入力と途中で切れる範囲の拒否は Rust で確認。Linux の仮想画面で DOCX・DOC の横結合を含む見出しに「品目」、空欄、「総額」を貼り付け、続く不正な上書きを拒否。DOCX の gridSpan と tblHeader、両形式で明細4ページの見出し順と PDF 描画命令の一致を確認。

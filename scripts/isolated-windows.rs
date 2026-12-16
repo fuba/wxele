@@ -127,7 +127,7 @@ fn sort_mode(mode: &str) -> bool {
 }
 
 fn private_mode(mode: &str) -> bool {
-    if sort_mode(mode) { return true; }
+    if sort_mode(mode) || mode == "--word-history" { return true; }
     resize_mode(mode) || merged_mode(mode) || matches!(mode, "--spill-four" | "--spill-two" | "--spill-price" | "--paste-formats" | "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
 }
 
@@ -635,15 +635,28 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     };
     let chord = |modifier, key, scan| modified_key(modifier, key, scan, false, false);
     let ctrl = |key, scan| chord(0x11, key, scan);
-    let filled = if sort_mode(mode) {
-        let click = |x: isize, y: isize| {
-            let pos = ((y * dpi / 96) << 16) | (x * dpi / 96);
-            post(0x200, 0, pos);
-            delay(180);
-            post(0x201, 1, pos);
-            post(0x202, 0, pos);
-            delay(600);
-        };
+    let click = |x: isize, y: isize| {
+        let pos = ((y * dpi / 96) << 16) | (x * dpi / 96);
+        post(0x200, 0, pos);
+        delay(180);
+        post(0x201, 1, pos);
+        post(0x202, 0, pos);
+        delay(600);
+    };
+    let filled = if mode == "--word-history" {
+        click(700, 350);
+        if !ctrl(0x24, 0x147) { return false; }
+        press(0x28, 0x150);
+        press(0x23, 0x14f);
+        if !chord(0x10, 0x24, 0x147) { return false; }
+        // Undo must reselect the addressee. Redo must leave the caret after 2.
+        press(0x31, 0x02);
+        if !ctrl(0x5a, 0x2c) { return false; }
+        press(0x32, 0x03);
+        if !ctrl(0x5a, 0x2c) || !ctrl(0x59, 0x15) { return false; }
+        press(0x33, 0x04);
+        true
+    } else if sort_mode(mode) {
         if !ctrl(0x24, 0x147) { return false; }
         press(0x27, 0x14d);
         press(0x28, 0x150);
@@ -906,7 +919,7 @@ fn main() -> io::Result<()> {
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--saved-filter|--cleared-unique|--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--saved-filter|--cleared-unique|--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--word-history|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };
@@ -920,7 +933,11 @@ fn main() -> io::Result<()> {
     env::set_var("ICED_BACKEND", "tiny-skia");
     let image = out.join("view.png");
     let mut command = if editing {
-        let copy = if args[4] == "--estimate" || merged_mode(&args[4]) {
+        let copy = if args[4] == "--word-history" {
+            let ext = input.extension().filter(|ext| *ext == "docx" || *ext == "doc")
+                .ok_or_else(|| io::Error::other("Expected Word document"))?;
+            out.join("notice").with_extension(ext)
+        } else if args[4] == "--estimate" || merged_mode(&args[4]) {
             let ext = input.extension().filter(|ext| *ext == "xlsx" || *ext == "xls")
                 .ok_or_else(|| io::Error::other("Expected an XLS or XLSX estimate"))?;
             out.join("estimate").with_extension(ext)

@@ -252,7 +252,8 @@ def verify_table_charts(run, bundle, output):
     return failures
 
 
-def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False, filtered_sort_only=False):
+def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False, filtered_sort_only=False,
+         word_history_only=False):
     output.mkdir()
     def run(source, name, *flags):
         destination = output / name
@@ -262,6 +263,28 @@ def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False, filte
 
     failures = []
     check_errors = (AssertionError, ValueError, OSError, subprocess.SubprocessError)
+    if not merged_entry_only and not filtered_sort_only:
+        def body(path):
+            raw = subprocess.check_output([bundle / "wxele.exe", "--portable-fonts", "--inspect", path],
+                                          stdin=subprocess.DEVNULL, timeout=30)
+            return [p["text"] for p in json.loads(raw)["content"]["Text"]]
+
+        for ext in ("docx", "doc"):
+            try:
+                source = bundle / "examples" / f"案内状.{ext}"
+                expected = body(source)
+                assert expected[1] == "お取引先各位", expected[:3]
+                expected[1] = "23"
+                saved = run(source, "word-history-" + ext, "--word-history") / f"notice.{ext}"
+                actual = body(saved)
+                assert actual == expected, actual[:4]
+                print(f"{ext}: restored selection and caret after undo/redo")
+            except check_errors as error:
+                failures.append(f"word-history-{ext}: {error}")
+    if word_history_only:
+        if failures:
+            sys.exit("\n".join(failures))
+        return
     if not merged_entry_only:
         for mode in ("saved-filter", "cleared-unique"):
             try:
@@ -451,6 +474,7 @@ if __name__ == "__main__":
     for arg in ("driver", "bundle", "fixtures", "output"):
         parser.add_argument(arg, type=Path)
     subset = parser.add_mutually_exclusive_group()
+    subset.add_argument("--word-history-only", action="store_true", help="Only check Word undo and redo")
     subset.add_argument("--filtered-sort-only", action="store_true", help="Only check AutoFilter sorting and duplicate removal")
     subset.add_argument("--merged-entry-only", action="store_true", help="Only check merged estimate fields")
     parser.add_argument("--mouse", action="store_true", help="Also test synthetic mouse gestures")
