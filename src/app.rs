@@ -1061,6 +1061,15 @@ mod format_editor_tests {
             <dataValidation type="textLength" operator="equal" sqref="D1" showErrorMessage="1">
                 <formula1>2</formula1></dataValidation></dataValidations></worksheet>"#).into_bytes();
         app.tabs[0].doc = formats::xlsx::read(package).unwrap();
+        app.select_cells((1, 2), (1, 2));
+        let _ = app.update(Message::GridAddSelection(1, 5));
+        let _ = app.update(Message::GridType("11".into()));
+        let _ = app.update(Message::CommitRange);
+        assert!(app.status.contains("B1"), "{}", app.status);
+        assert!(app.tabs[0].undo.is_empty());
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert!(ss[0].cell(1, 5).is_none_or(|c| c.input.is_empty()));
+        app.cancel_cell_draft();
         for bad in ["0", "2.5", "11", "'2", "NaN"] {
             assert!(app.check_list_value(0, 1, 2, bad).is_err());
         }
@@ -1369,6 +1378,36 @@ mod format_editor_tests {
         assert_eq!(app.tabs[app.active].undo.len(), before);
         let Content::Sheets(ss) = &app.doc().content else { panic!() };
         assert_eq!(ss[0].cells["A1"].input, original);
+    }
+
+    #[test]
+    fn disjoint_entry_rebases_from_active_cell_and_preserves_hidden_fields() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].heights.insert(2, 0.);
+        ss[0].ensure_cell(2, 2).input = "残す".into();
+        ss[0].ensure_cell(3, 3).input = "対象外".into();
+        ss[0].ensure_cell(3, 2).style.bold = true;
+        ss.push(Sheet::new("明細"));
+        app.select_cells((1, 2), (3, 2));
+        let _ = app.update(Message::GridAddSelection(3, 4));
+        let _ = app.update(Message::GridFinishDrag(None));
+        let _ = app.update(Message::GridType("=".into()));
+        app.show_formula_sheet(1);
+        let _ = app.update(Message::CellInput("='明細'!C3+$A$1".into()));
+        let _ = app.update(Message::CommitRange);
+        assert_eq!(app.sheet, 0);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["B2"].input, "残す");
+        assert_eq!(ss[0].cells["C3"].input, "対象外");
+        assert_eq!(ss[0].cells["B1"].input.replace('\'', ""), "=明細!A1+$A$1");
+        assert_eq!(ss[0].cells["B3"].input.replace('\'', ""), "=明細!A3+$A$1");
+        assert!(ss[0].cells["B3"].style.bold);
+        assert_eq!(ss[0].cells["D3"].input, "='明細'!C3+$A$1");
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert!(ss[0].cell(3,4).is_none_or(|c| c.input.is_empty()));
+        assert!(ss[0].cells["B3"].input.is_empty());
     }
 
     #[test]
@@ -47628,6 +47667,7 @@ pub struct App {
     cell_input: String,
     formula_reference: Option<FormulaReference>,
     formula_edit_origin: Option<FormulaEditOrigin>,
+    formula_extra_areas: Vec<PrintArea>,
     grid_quick_entry: bool,
     entry_area: Option<PrintArea>,
     grid_inline_edit: bool,
@@ -48825,6 +48865,7 @@ impl App {
             cell_input: String::new(),
             formula_reference: None,
             formula_edit_origin: None,
+            formula_extra_areas: Vec::new(),
             grid_quick_entry: false,
             entry_area: None,
             grid_inline_edit: false,
@@ -49403,6 +49444,7 @@ impl App {
         self.source_sheet = None;
         self.formula_reference = None;
         self.formula_edit_origin = None;
+        self.formula_extra_areas.clear();
         self.grid_body_size.set(None);
         self.grid_frame_size.set(None);
         self.grid_visibility.set(None);
@@ -49767,6 +49809,7 @@ impl App {
         self.formula_cursor = None;
         self.formula_reference = None;
         self.formula_edit_origin = None;
+        self.formula_extra_areas.clear();
         if self.print_target == PrintTarget::Selection
             && let Content::Sheets(sheets) = &self.doc().content
             && let Some(sheet) = sheets.get(self.sheet)
@@ -56347,7 +56390,9 @@ impl App {
             | Message::GridEditVisibleCell(..)
             | Message::GridDoubleClick(..)
             | Message::GridType(_) => {
-                self.clear_extra_areas();
+                if !matches!(message, Message::GridType(_)) {
+                    self.clear_extra_areas();
+                }
                 if matches!(message, Message::GridDoubleClick(..)) {
                     self.grid_selection_dragging = false;
                 }
@@ -57341,7 +57386,6 @@ impl App {
                 return self.keep_scrolled_cell_draft(origin);
             }
             Message::CellInput(s) => {
-                self.clear_extra_areas();
                 self.reference_trail = None;
                 if !self.doc().read_only {
                     let origin = self.formula_origin();
@@ -57653,7 +57697,11 @@ impl App {
                 if self.ruby_preedit || !self.cell_clipboard_available() || self.doc().read_only {
                     return Task::none();
                 }
-                let result = if matches!(message, Message::CommitArray) {
+                let result = if matches!(message, Message::CommitArray)
+                    && (!self.extra_areas.is_empty() || !self.formula_extra_areas.is_empty())
+                {
+                    Err("配列数式は連続した範囲を選んでください".into())
+                } else if matches!(message, Message::CommitArray) {
                     self.commit_array(false)
                 } else {
                     self.commit_range()
@@ -74387,7 +74435,13 @@ impl App {
             reference.dragging = false;
             reference
         });
+        let areas = if self.formula_edit_origin.is_some() {
+            std::mem::take(&mut self.formula_extra_areas)
+        } else {
+            std::mem::take(&mut self.extra_areas)
+        };
         self.show_workbook_sheet(sheet);
+        self.formula_extra_areas = areas;
         self.cell_input = draft;
         self.formula_cursor = cursor;
         self.formula_edit_origin = Some(origin);
@@ -74515,6 +74569,7 @@ impl App {
         let Some(origin) = self.formula_edit_origin.take() else {
             return;
         };
+        let areas = std::mem::take(&mut self.formula_extra_areas);
         if self.sheet != origin.sheet || (self.selected, self.end) != (origin.selected, origin.end) {
             let draft = std::mem::take(&mut self.cell_input);
             self.show_workbook_sheet(origin.sheet);
@@ -74524,6 +74579,8 @@ impl App {
             }
             self.cell_input = draft;
         }
+        self.extra_areas = areas;
+        self.selection_summary_cache.replace(None);
     }
 
     // Enter leaves the formula input focused. After sync_cell clears quick

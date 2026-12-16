@@ -9,7 +9,7 @@ fn range_entry_targets(
 ) -> crate::Result<Vec<(u32, u32)>> {
     let columns: Vec<_> = (left..=right).filter(|&c| !sheet.column_hidden(c)).collect();
     if columns.is_empty() {
-        return Err("表示中のセルを選択してください".into());
+        return Ok(Vec::new());
     }
     let limit = crate::sheet_clipboard::MAX_CELLS as usize / columns.len();
     let shown = |r: &u32| !sheet.row_hidden(*r) && !sheet.filtered_print_rows.contains(r);
@@ -18,7 +18,7 @@ fn range_entry_targets(
         None => (top..=bottom).filter(shown).take(limit + 1).collect(),
     };
     if rows.is_empty() {
-        return Err("表示中のセルを選択してください".into());
+        return Ok(Vec::new());
     }
     if rows.len() > limit {
         return Err("一括入力は表示中の10万セルまでです".into());
@@ -209,16 +209,25 @@ impl App {
             return Ok(());
         };
         let sheet = &sheets[index];
-        let (top, left, bottom, right) = self.selected_range();
         let anchor = self.selected;
-        if self.selected == self.end {
+        if self.selected == self.end && self.extra_areas.is_empty() {
             self.check_cell_input()?;
             self.commit();
             self.sync_cell();
             return Ok(());
         }
+        let areas = self.selected_areas();
         let filter = self.filtered_sheet_rows(sheet);
-        let targets = range_entry_targets(sheet, (top, left, bottom, right), filter.as_deref())?;
+        let mut targets = std::collections::BTreeSet::new();
+        for &area in &areas {
+            targets.extend(range_entry_targets(sheet, area, filter.as_deref())?);
+            if targets.len() > crate::sheet_clipboard::MAX_CELLS as usize {
+                return Err("一括入力は表示中の10万セルまでです".into());
+            }
+        }
+        if targets.is_empty() {
+            return Err("表示中のセルを選択してください".into());
+        }
         let mut parser = crate::sheet_clipboard::formulas::Parser::with_limits(
             sheets.iter().map(|s| s.name.clone()).collect(),
             doc.sheet_cell_limits(),
@@ -282,11 +291,13 @@ impl App {
                 }
                 next.recalculate();
             };
-            let area = (top, left, bottom, right);
-            if self.has_validation_in(area) {
+            if areas.iter().any(|&area| self.has_validation_in(area)) {
+                // Evaluate dependent rules against the entire proposed edit.
                 let mut next = doc.clone();
                 apply(&mut next);
-                self.validate_block_values(index, &next, area, filter.as_deref(), true)?;
+                for &area in &areas {
+                    self.validate_block_values(index, &next, area, filter.as_deref(), true)?;
+                }
                 self.checkpoint_sheet_selection();
                 next.dirty = true;
                 self.tabs[self.active].doc = next;

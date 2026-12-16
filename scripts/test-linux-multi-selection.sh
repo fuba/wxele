@@ -88,4 +88,18 @@ for key in ("A3", "B3", "C3", "D3", "E3"):
     assert undone[key]["style"] == before[key]["style"], key
 print("Delete cleared only A3 and C3, kept styles and one undo restored both")
 PY
+xdotool mousemove --window "$window" 80 208 sleep .3 click 1 sleep .5
+xdotool keydown ctrl sleep .3 mousemove --window "$window" 205 208 sleep .3 click 1 sleep .4 keyup ctrl
+sleep .4
+xdotool type --delay 130 '=E3+1'
+xdotool sleep .5 key ctrl+Return sleep .7 key ctrl+s sleep 1
+"$1" --inspect "$book" >"$scratch/filled"
+python3 - "$scratch/filled" <<'PY'
+import json, sys
+cells = json.load(open(sys.argv[1]))["content"]["Sheets"][0]["cells"]
+for key, formula, value in [("A3", "=C3+1", "12"), ("B3", "8", "8"), ("C3", "=E3+1", "11")]:
+    cell = cells[key]
+    assert (cell["input"], cell["value"]) == (formula, value), (key, cell["input"], cell["value"])
+print("Ctrl+Enter rebased both formulas and skipped B3")
+PY
 ISOLATED
