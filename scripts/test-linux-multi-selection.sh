@@ -144,4 +144,29 @@ assert sizes("restored") == before, (axis, sizes("restored"), before)
 print("Disjoint resize and undo passed", axis, after)
 PY
 done
+# Copy the relative formula at C3 to A4 and C4, then repeat as values.
+for mode in ctrl+v ctrl+shift+v; do
+    xdotool key Escape sleep .4 mousemove --window "$window" 205 208 sleep .3 click 1 sleep .5 key ctrl+c sleep .6
+    xdotool mousemove --window "$window" 80 228 sleep .3 click 1 sleep .4
+    xdotool keydown ctrl sleep .3 mousemove --window "$window" 205 228 sleep .3 click 1 sleep .4 keyup ctrl
+    xdotool sleep .4 key "$mode" sleep .7 key ctrl+s sleep 1
+    "$1" --inspect "$book" >"$scratch/pasted"
+    xdotool key ctrl+z sleep .7 key ctrl+s sleep 1
+    "$1" --inspect "$book" >"$scratch/restored"
+    python3 - "$scratch" "$mode" <<'PY'
+import json, sys
+root, mode = sys.argv[1:]
+def cells(name):
+    return json.load(open(root + "/" + name))["content"]["Sheets"][0]["cells"]
+after, restored = cells("pasted"), cells("restored")
+formula = mode == "ctrl+v"
+for key, expr, result in [("A4", "=C4+1", "2"), ("C4", "=E4+1", "1")]:
+    cell = after.get(key, {})
+    expected = (expr, result) if formula else ("11", "11")
+    assert (cell.get("input"), cell.get("value")) == expected, (key, mode, cell.get("input"), cell.get("value"))
+    assert not restored.get(key, {}).get("input"), key
+assert not after.get("B4", {}).get("input")
+print("Disjoint paste and undo passed", mode)
+PY
+done
 ISOLATED

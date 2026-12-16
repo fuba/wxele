@@ -1070,6 +1070,13 @@ mod format_editor_tests {
         let Content::Sheets(ss) = &app.doc().content else { panic!() };
         assert!(ss[0].cell(1, 5).is_none_or(|c| c.input.is_empty()));
         app.cancel_cell_draft();
+        app.select_cells((1, 2), (1, 2));
+        app.extra_areas.push((1, 5, 1, 5));
+        app.paste_sheet("11", None);
+        assert!(app.status.contains("B1"), "{}", app.status);
+        assert!(app.tabs[0].undo.is_empty());
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert!(ss[0].cell(1, 5).is_none_or(|c| c.input.is_empty()));
         for bad in ["0", "2.5", "11", "'2", "NaN"] {
             assert!(app.check_list_value(0, 1, 2, bad).is_err());
         }
@@ -1402,6 +1409,47 @@ mod format_editor_tests {
         let _ = app.update(Message::GridFinishDrag(None));
         assert_eq!(app.selected_areas(), [(1, 1, 1, 1)]);
         assert!(app.tabs[0].undo.is_empty());
+    }
+
+    #[test]
+    fn disjoint_paste_rebases_each_copy_and_rolls_back_overlap() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].ensure_cell(1, 1).set_user_input("=B1+1".into());
+        ss[0].ensure_cell(1, 1).style.bold = true;
+        ss[0].ensure_cell(2, 3).set_user_input("42".into());
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let buffer = crate::sheet_clipboard::CopyBuffer::copy(app.doc(), 0, (1, 1, 1, 1)).unwrap();
+        let text = buffer.text().to_owned();
+        let html = buffer.html("copy");
+        app.sheet_clipboard = Some((app.tabs[0].id.clone(), "copy".into(), buffer));
+        app.select_cells((2, 2), (3, 2));
+        app.extra_areas.push((2, 4, 2, 4));
+        app.paste_sheet(&text, Some(&html));
+        assert_eq!(app.tabs[0].undo.len(), 1, "{}", app.status);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        for (key, formula) in [("B2", "=C2+1"), ("B3", "=C3+1"), ("D2", "=E2+1")] {
+            assert_eq!(ss[0].cells[key].input, formula);
+            assert!(ss[0].cells[key].style.bold);
+        }
+        assert_eq!(ss[0].cells["C2"].input, "42");
+        let _ = app.update(Message::Undo);
+        app.select_cells((2, 3), (2, 3));
+        app.extra_areas.push((2, 2, 2, 2));
+        app.paste_sheet("東京\t大阪", None);
+        assert!(app.status.contains("重な"), "{}", app.status);
+        assert!(app.tabs[0].undo.is_empty());
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["C2"].input, "42");
+        assert!(ss[0].cell(2, 2).is_none_or(|c| c.input.is_empty()));
+        app.select_cells((4, 2), (4, 2));
+        app.extra_areas.push((2, 2, 2, 2));
+        app.paste_sheet("東京\t大阪", None);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        for key in ["C2", "C4"] {
+            assert_eq!(ss[0].cells[key].input, "大阪");
+        }
     }
 
     #[test]
@@ -50463,17 +50511,23 @@ impl App {
     }
 
     fn paste_rows(&self) -> crate::Result<Option<std::rc::Rc<std::collections::BTreeSet<u32>>>> {
+        self.paste_rows_at(self.selected_range(), self.selected)
+    }
+
+    fn paste_rows_at(
+        &self, area: PrintArea, active: (u32, u32),
+    ) -> crate::Result<Option<std::rc::Rc<std::collections::BTreeSet<u32>>>> {
         let Content::Sheets(sheets) = &self.doc().content else { return Ok(None) };
         let sheet = &sheets[self.sheet];
         let view = self.filtered_sheet_rows(sheet);
-        let (row, col) = self.selected;
+        let (row, col) = active;
         let Some(&(first, _, last, _)) = sheet.saved_filter_bodies.iter().find(|&&(a, b, z, d)| {
             (a..=z).contains(&row) && (b..=d).contains(&col)
                 && sheet.filtered_print_rows.range(a..=z).next().is_some()
         }) else { return Ok(view) };
         // Keep the destination mask tied to the pre-edit sheet. Recalculation
         // can change whether a record matches the saved criteria.
-        let (top, _, bottom, _) = self.selected_range();
+        let (top, _, bottom, _) = area;
         if top < first || bottom > last {
             return Err("絞り込み中の表の明細だけを選択してください".into());
         }
@@ -50542,6 +50596,54 @@ impl App {
         Ok(())
     }
 
+    // All destinations share one staged document. Resolve masks against
+    // the original workbook and validate formulas after all writes.
+    fn stage_paste_areas(
+        &self,
+        next: &mut Document,
+        mut paste: impl FnMut(&mut Document, PrintArea, (u32, u32),
+            Option<&std::collections::BTreeSet<u32>>) -> crate::Result<Option<PrintArea>>,
+        validate: impl Fn(&Document, PrintArea, Option<&std::collections::BTreeSet<u32>>)
+            -> crate::Result<()>,
+    ) -> crate::Result<Vec<PrintArea>> {
+        let mut areas = Vec::new();
+        let mut masks = Vec::new();
+        let mut total = 0u64;
+        for selection in self.selected_areas() {
+            let active = if self.extra_areas.is_empty() {
+                self.selected
+            } else {
+                (selection.0, selection.1)
+            };
+            let mask = self.paste_rows_at(selection, active)?;
+            let Some(area) = paste(next, selection, active, mask.as_deref())? else { continue };
+            if mask.is_none() && self.paste_crosses_saved_filter(area) {
+                return Err("絞り込み中の表の明細を選んで貼り付けてください".into());
+            }
+            if !self.extra_areas.is_empty() {
+                let (a, b, z, d) = area;
+                let rows = mask.as_ref().map_or(u64::from(z - a + 1),
+                    |visible| visible.range(a..=z).count() as u64);
+                total += rows * u64::from(d - b + 1);
+                if total > crate::sheet_clipboard::MAX_CELLS {
+                    return Err("貼り付けは合計10万セル以内で指定してください".into());
+                }
+                if areas.iter().any(|&(r,c,y,x)| a <= y && r <= z && b <= x && c <= d) {
+                    return Err("貼り付け先が重ならないように選択してください".into());
+                }
+            }
+            areas.push(area);
+            masks.push(mask);
+        }
+        if !areas.is_empty() {
+            next.recalculate();
+            for (&area, mask) in areas.iter().zip(masks) {
+                validate(next, area, mask.as_deref())?;
+            }
+        }
+        Ok(areas)
+    }
+
     fn paste_sheet(&mut self, text: &str, html: Option<&str>) {
         if self.on_chart_sheet() {
             return;
@@ -50550,6 +50652,7 @@ impl App {
         self.commit();
         let mut next = self.doc().clone();
         let mut converted = std::collections::BTreeSet::new();
+        let multi = !self.extra_areas.is_empty();
         let filtered = match self.paste_rows() {
             Ok(rows) => rows,
             Err(error) => {
@@ -50561,7 +50664,7 @@ impl App {
         let mut move_across_sheets = false;
         let copied = self.sheet_clipboard.as_ref()
             .filter(|(_, token, buffer)| buffer.matches(token, text, html));
-        let extended_rules = if filtered.is_none() && self.selected == self.end
+        let extended_rules = if !multi && filtered.is_none() && self.selected == self.end
             && !copied.is_some_and(|(_, _, buffer)| buffer.cut)
         {
             match range_entry::prepare_table_paste(
@@ -50576,7 +50679,48 @@ impl App {
         } else {
             Vec::new()
         };
-        let result = if let Some((origin, _, buffer)) = copied {
+        let mut external = |next: &mut Document, active, filtered: Option<&std::collections::BTreeSet<u32>>| {
+            crate::sheet_clipboard::paste_external_cells(
+                next,
+                self.sheet,
+                active,
+                text,
+                html,
+                filtered,
+                |row, col, value| {
+                    let entry = self.entry_date(self.sheet, row, col, value)?;
+                    if !entry.0.starts_with('\'') {
+                        converted.insert((row, col));
+                    }
+                    Some(entry)
+                },
+            )
+        };
+        let mut destinations = Vec::new();
+        let result = if multi {
+            let staged = self.stage_paste_areas(
+                &mut next,
+                |next, selection, active, filtered| {
+                    if let Some((origin, _, buffer)) = copied {
+                        if buffer.cut {
+                            return Err("切り取りの貼り付け先は1か所を選択してください".into());
+                        }
+                        buffer.paste_in_selection(
+                            next, self.sheet, selection, active,
+                            origin == &self.tabs[self.active].id, filtered,
+                        ).map(Some)
+                    } else {
+                        external(next, active, filtered).map(Some)
+                    }
+                },
+                |next, area, mask| self.validate_transfer(next, area, mask),
+            );
+            staged.and_then(|mut areas| {
+                let last = areas.pop().ok_or("貼り付け先を選択してください")?;
+                destinations = areas;
+                Ok(last)
+            })
+        } else if let Some((origin, _, buffer)) = copied {
             let same_document = origin == &self.tabs[self.active].id;
             if buffer.cut {
                 move_cells = true;
@@ -50622,25 +50766,11 @@ impl App {
                 )
             }
         } else {
-            crate::sheet_clipboard::paste_external_cells(
-                &mut next,
-                self.sheet,
-                self.selected,
-                text,
-                html,
-                filtered.as_deref(),
-                |row, col, value| {
-                    let entry = self.entry_date(self.sheet, row, col, value)?;
-                    if !entry.0.starts_with('\'') {
-                        converted.insert((row, col));
-                    }
-                    Some(entry)
-                },
-            )
+            external(&mut next, self.selected, filtered.as_deref())
         };
         match result {
             Ok((a, b, z, d)) => {
-                if filtered.is_none() && self.paste_crosses_saved_filter((a, b, z, d)) {
+                if !multi && filtered.is_none() && self.paste_crosses_saved_filter((a, b, z, d)) {
                     self.status = "絞り込み中の表の明細を選んで貼り付けてください".into();
                     return;
                 }
@@ -50650,7 +50780,7 @@ impl App {
                     rules.sort_by_key(|rule| rule.priority);
                     next.recalculate();
                 }
-                if let Err(error) = self.validate_transfer(&next, (a, b, z, d), filtered.as_deref()) {
+                if !multi && let Err(error) = self.validate_transfer(&next, (a, b, z, d), filtered.as_deref()) {
                     self.status = error;
                     return;
                 }
@@ -50677,6 +50807,7 @@ impl App {
                 self.fit_typed_dates(self.sheet, &converted);
                 self.refresh_automatic_sheet_dimensions();
                 self.sync_cell();
+                self.extra_areas = destinations;
                 self.grid_quick_entry = quick_entry;
                 self.persist();
                 self.status = if move_cells {
@@ -58645,77 +58776,63 @@ impl App {
                     return Task::none();
                 }
                 let mut next = self.doc().clone();
-                let filtered = match self.paste_rows() {
-                    Ok(rows) => rows,
-                    Err(error) => {
-                        self.status = error;
-                        return Task::none();
-                    }
-                };
-                let result = if let Some(text) = external {
-                    let paste = if only_visible {
-                        crate::sheet_clipboard::paste_visible_text
-                    } else if transpose || matches!(part, PastePart::TransposedValue) {
-                        crate::sheet_clipboard::paste_plain_transposed
-                    } else if matches!(part, PastePart::NonBlankValue) {
-                        crate::sheet_clipboard::paste_nonblank_values
-                    } else {
-                        crate::sheet_clipboard::paste_plain_values
-                    };
-                    paste(
-                        &mut next, self.sheet, self.selected_range(), &text, filtered.as_deref(),
-                    )
-                } else if let Some((origin, _, buffer)) = self.sheet_clipboard.as_ref().filter(|(_, _, b)| !b.cut) {
-                    if only_visible {
-                        buffer.paste_visible_values(
-                            &mut next, self.sheet, self.selected_range(), filtered.as_deref(),
-                        )
-                    } else if transpose {
-                        buffer.paste_transposed(
-                            &mut next, self.sheet, self.selected_range(), self.selected,
-                            origin == &self.tabs[self.active].id, filtered.as_deref(),
-                        ).map(Some)
-                    } else {
-                        buffer.paste_part(
-                            &mut next, self.sheet, self.selected_range(), part, filtered.as_deref(),
-                        )
-                    }
-                } else {
-                    self.status = "値・数式・書式を貼り付けるには切り取りではなくコピーしてください".into();
-                    return Task::none();
-                };
+                let result = self.stage_paste_areas(
+                    &mut next,
+                    |next, selection, active, filtered| {
+                        if let Some(text) = external.as_deref() {
+                            let paste = if only_visible {
+                                crate::sheet_clipboard::paste_visible_text
+                            } else if transpose || matches!(part, PastePart::TransposedValue) {
+                                crate::sheet_clipboard::paste_plain_transposed
+                            } else if matches!(part, PastePart::NonBlankValue) {
+                                crate::sheet_clipboard::paste_nonblank_values
+                            } else {
+                                crate::sheet_clipboard::paste_plain_values
+                            };
+                            paste(
+                                next, self.sheet, selection, text, filtered,
+                            )
+                        } else if let Some((origin, _, buffer)) = self.sheet_clipboard.as_ref().filter(|(_, _, b)| !b.cut) {
+                            if only_visible {
+                                buffer.paste_visible_values(
+                                    next, self.sheet, selection, filtered,
+                                )
+                            } else if transpose {
+                                buffer.paste_transposed(
+                                    next, self.sheet, selection, active,
+                                    origin == &self.tabs[self.active].id, filtered,
+                                ).map(Some)
+                            } else {
+                                buffer.paste_part(
+                                    next, self.sheet, selection, part, filtered,
+                                )
+                            }
+                        } else {
+                            Err("値・数式・書式を貼り付けるには切り取りではなくコピーしてください".into())
+                        }
+                    },
+                    |next, area, filtered| match part {
+                        PastePart::Style | PastePart::Layout => Ok(()),
+                        _ if transpose => self.validate_transfer(next, area, filtered),
+                        _ => self.validate_block_values(self.sheet, next, area, filtered, only_visible),
+                    },
+                );
                 match result {
-                    Ok(Some(area)) => {
-                        if filtered.is_none() && self.paste_crosses_saved_filter(area) {
-                            self.status = "絞り込み中の表の明細を選んで貼り付けてください".into();
-                            return Task::none();
-                        }
-                        next.recalculate();
-                        // Values and formulas already checked the exact destination
-                        // cells, excluding filtered rows and skipped blanks.
-                        let validation = match part {
-                            PastePart::Style | PastePart::Layout => Ok(()),
-                            _ if transpose => self.validate_transfer(&next, area, filtered.as_deref()),
-                            _ => self.validate_block_values(
-                                self.sheet, &next, area, filtered.as_deref(), only_visible,
-                            ),
-                        };
-                        if let Err(error) = validation {
-                            self.status = error;
-                            return Task::none();
-                        }
+                    Ok(areas) if !areas.is_empty() => {
+                        let previous = self.extra_areas.clone();
                         self.checkpoint_sheet_selection();
                         self.tabs[self.active].doc = next;
                         self.refresh_automatic_sheet_dimensions();
                         self.sync_cell();
+                        self.extra_areas = previous;
                         self.grid_quick_entry = quick_entry;
                         self.persist();
                         self.status = status.into();
                     }
-                    Ok(None) if matches!(part, PastePart::NonBlankValue) => {
+                    Ok(_) if matches!(part, PastePart::NonBlankValue) => {
                         self.status = "空白を除くと変更する値がありません".into();
                     }
-                    Ok(None) => {}
+                    Ok(_) => {}
                     Err(error) => self.status = error,
                 }
             }
