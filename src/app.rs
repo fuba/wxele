@@ -13601,6 +13601,33 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn disjoint_headings_resize_together_and_toggle_without_changing_neighbors() {
+        use crate::sheet_edit::Axis;
+        for axis in [Axis::Row, Axis::Column] {
+            let mut app = app();
+            let _ = app.update(Message::GridSelectDimension(axis, 1));
+            let _ = app.update(Message::GridAddDimension(axis, 5));
+            let _ = app.update(Message::GridFinishDimensionDrag(Some((axis, 3))));
+            let _ = app.update(Message::GridAddDimension(axis, 4));
+            let _ = app.update(Message::GridFinishDimensionDrag(None));
+            assert_eq!(app.selected_areas().len(), 3);
+            let sizes = |app: &App| {
+                let Content::Sheets(ss) = &app.doc().content else { panic!() };
+                let values = match axis {
+                    Axis::Row => &ss[0].heights,
+                    Axis::Column => &ss[0].widths,
+                };
+                (1..=5).map(|i| values.get(&i).copied()).collect::<Vec<_>>()
+            };
+            let before = sizes(&app);
+            let _ = app.update(Message::GridResizeDimension(axis, 1, 47.));
+            assert_eq!(sizes(&app), [Some(47.), before[1], Some(47.), before[3], Some(47.)]);
+            let _ = app.update(Message::Undo);
+            assert_eq!(sizes(&app), before);
+        }
+    }
+
+    #[test]
     fn grid_heading_selects_the_complete_dimension() {
         let mut app = app();
         let (rows, columns) = app.doc().sheet_cell_limits();
@@ -45794,6 +45821,7 @@ pub enum Message {
     GridSelectDimension(crate::sheet_edit::Axis, u32),
     GridSelectAll,
     GridExtendDimension(crate::sheet_edit::Axis, u32),
+    GridAddDimension(crate::sheet_edit::Axis, u32),
     GridBeginDimensionDrag(crate::sheet_edit::Axis, u32, bool),
     GridFinishDimensionDrag(Option<(crate::sheet_edit::Axis, u32)>),
     GridCancelSelectionDrag(Option<GridDragOrigin>),
@@ -49810,6 +49838,18 @@ impl App {
                             && cell.input == self.cell_input
                     })
             }))
+    }
+
+    fn add_grid_area(&mut self, start: (u32, u32), end: (u32, u32)) {
+        let area = self.selected_range();
+        let mut previous = std::mem::take(&mut self.extra_areas);
+        if !previous.contains(&area) {
+            previous.push(area);
+        }
+        self.select_cells(start, end);
+        self.grid_toggle_pending = true;
+        self.extra_areas = previous;
+        self.selection_summary_cache.replace(None);
     }
 
     // Wait for button release: a drag starting inside the selection may
@@ -55614,6 +55654,7 @@ impl App {
                 | Message::GridSelect(..)
                 | Message::GridShiftSelect(..)
                 | Message::GridSelectAll
+                | Message::GridAddDimension(..)
                 | Message::GridBeginDimensionDrag(..)
                 | Message::GridSelectDimension(..)
                 | Message::GridExtendDimension(..)
@@ -56365,15 +56406,7 @@ impl App {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
-                let area = self.selected_range();
-                let mut previous = std::mem::take(&mut self.extra_areas);
-                if !previous.contains(&area) {
-                    previous.push(area);
-                }
-                self.select_cells((r, c), (r, c));
-                self.grid_toggle_pending = true;
-                self.extra_areas = previous;
-                self.selection_summary_cache.replace(None);
+                self.add_grid_area((r, c), (r, c));
                 return iced::advanced::widget::operate(
                     iced::advanced::widget::operation::focusable::unfocus(),
                 );
@@ -57199,6 +57232,24 @@ impl App {
                     iced::advanced::widget::operation::focusable::unfocus(),
                 );
             }
+            Message::GridAddDimension(axis, index) => {
+                let (rows, columns) = self.doc().sheet_cell_limits();
+                let (start, end) = match axis {
+                    crate::sheet_edit::Axis::Row if (1..=rows).contains(&index) =>
+                        ((index, 1), (index, columns)),
+                    crate::sheet_edit::Axis::Column if (1..=columns).contains(&index) =>
+                        ((1, index), (rows, index)),
+                    _ => return Task::none(),
+                };
+                if let Some(task) = self.rejected_cell_input() {
+                    return task;
+                }
+                self.add_grid_area(start, end);
+                self.grid_selection_dragging = true;
+                return iced::advanced::widget::operate(
+                    iced::advanced::widget::operation::focusable::unfocus(),
+                );
+            }
             Message::GridBeginDimensionDrag(axis, index, extend) => {
                 let task = self.update(if extend || self.grid_extend_mode {
                     Message::GridExtendDimension(axis, index)
@@ -57210,13 +57261,13 @@ impl App {
             }
             Message::GridFinishDimensionDrag(end) => {
                 self.grid_selection_dragging = false;
-                if let Some((axis, index)) = end {
-                    return self.update(Message::GridDragDimension {
-                        axis,
-                        index,
-                        scroll: (0, 0),
-                    });
-                }
+                let task = if let Some((axis, index)) = end {
+                    self.update(Message::GridDragDimension { axis, index, scroll: (0, 0) })
+                } else {
+                    Task::none()
+                };
+                self.finish_grid_toggle();
+                return task;
             }
             Message::GridCancelSelectionDrag(origin) => {
                 self.grid_selection_dragging = false;
@@ -74360,7 +74411,32 @@ impl App {
         {
             return;
         }
-        if u64::from(last - first + 1) > MAX_CELL_FORMAT_RANGE {
+        // Expand only when the resized heading belongs to a selection
+        // composed entirely of complete rows or complete columns.
+        let mut spans = vec![(first, last)];
+        if !self.extra_areas.is_empty() {
+            let selected = self.selected_areas().into_iter().map(|(a, b, z, d)| match axis {
+                Axis::Row if b == 1 && d == columns => Some((a, z)),
+                Axis::Column if a == 1 && z == rows => Some((b, d)),
+                _ => None,
+            }).collect::<Option<Vec<_>>>();
+            if let Some(mut selected) = selected
+                && selected.iter().any(|&(lo, hi)| lo <= first && last <= hi)
+            {
+                selected.sort_unstable();
+                spans.clear();
+                for (lo, hi) in selected {
+                    if let Some((_, end)) = spans.last_mut() && lo <= *end + 1 {
+                        *end = hi.max(*end);
+                    } else {
+                        spans.push((lo, hi));
+                    }
+                }
+            }
+        }
+        let count: u64 = spans.iter().map(|&(lo, hi)| u64::from(hi - lo + 1)).sum();
+        let indices = || spans.iter().flat_map(|&(lo, hi)| lo..=hi);
+        if count > MAX_CELL_FORMAT_RANGE {
             self.status = "選択した行・列が多すぎます".into();
             return;
         }
@@ -74380,8 +74456,8 @@ impl App {
                 &sheet.hidden_columns,
             ),
         };
-        if !(first..=last).any(|index| {
-            (first == last || !hidden.contains(&index))
+        if !indices().any(|index| {
+            (count == 1 || !hidden.contains(&index))
                 && (values.get(&index) != Some(&size)
                     || automatic.contains_key(&index)
                     || hidden.contains(&index))
@@ -74404,8 +74480,8 @@ impl App {
                     &mut sheet.hidden_columns,
                 ),
             };
-            for index in first..=last {
-                if first != last && hidden.contains(&index) {
+            for index in indices() {
+                if count != 1 && hidden.contains(&index) {
                     continue;
                 }
                 values.insert(index, size);
@@ -81314,7 +81390,11 @@ impl canvas::Program<Message> for Grid<'_> {
             });
             state.edge_scroll_progress = None;
             state.drag_scroll_recheck = false;
-            let message = Message::GridBeginDimensionDrag(axis, index, state.shift_down);
+            let message = if state.fill_copy_only && !state.shift_down && !self.formula_picking {
+                Message::GridAddDimension(axis, index)
+            } else {
+                Message::GridBeginDimensionDrag(axis, index, state.shift_down)
+            };
             return Some(canvas::Action::publish(message).and_capture());
         }
         enum Hit {

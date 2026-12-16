@@ -111,4 +111,30 @@ for key, formula, value in [("A3", "=C3+1", "12"), ("B3", "8", "8"), ("C3", "=E3
     assert (cell["input"], cell["value"]) == (formula, value), (key, cell["input"], cell["value"])
 print("Ctrl+Enter rebased both formulas and skipped B3")
 PY
+# Drag the border of the first selected heading, not the active one.
+for axis in widths heights; do
+    if [[ $axis == widths ]]; then
+        first="80 143"; third="205 143"; border="108 143"; target="144 143"
+    else
+        first="20 168"; third="20 208"; border="20 177"; target="20 207"
+    fi
+    xdotool mousemove --window "$window" $first sleep .3 click 1 sleep .4
+    xdotool keydown ctrl sleep .2 mousemove --window "$window" $third sleep .3 click 1 sleep .4 keyup ctrl
+    xdotool mousemove --window "$window" $border sleep .3 mousedown 1 sleep .3
+    xdotool mousemove --window "$window" $target sleep .4 mouseup 1 sleep .5 key ctrl+s sleep 1
+    "$1" --inspect "$book" >"$scratch/$axis"
+    xdotool key ctrl+z sleep .6 key ctrl+s sleep 1
+    "$1" --inspect "$book" >"$scratch/restored"
+    python3 - "$scratch" "$axis" <<'PY'
+import json, sys
+root, axis = sys.argv[1:]
+def sizes(name):
+    return json.load(open(root + "/" + name))["content"]["Sheets"][0][axis]
+before, after = sizes("filled"), sizes(axis)
+assert after.get("1") == after.get("3") and after.get("1") != before.get("1"), (axis, before, after)
+assert after.get("2") == before.get("2"), (axis, before, after)
+assert sizes("restored") == before, (axis, sizes("restored"), before)
+print("Disjoint resize and undo passed", axis, after)
+PY
+done
 ISOLATED
