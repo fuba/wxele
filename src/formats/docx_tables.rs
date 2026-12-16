@@ -1,7 +1,7 @@
 mod columns;
 use super::Element;
 use crate::Result;
-pub(crate) use columns::edit_column;
+pub(crate) use columns::{append_paste_columns, edit_column};
 use std::ops::Range;
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 fn range_markers(e: &Element, result: &mut std::collections::BTreeMap<(u8, String), usize>) {

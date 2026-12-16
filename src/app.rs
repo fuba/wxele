@@ -20429,6 +20429,51 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn word_table_paste_grows_both_axes_and_preserves_the_anchor() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let _ = app.update(Message::WordTableSize(false, "3".into()));
+        let _ = app.update(Message::WordTableSize(true, "3".into()));
+        let _ = app.update(Message::InsertWordTable);
+        let _ = app.update(Message::WordTableCellFocus(1));
+        let _ = app.update(Message::WordTableCellInput(1, "見出し".into()));
+        let _ = app.update(Message::WordTableCellFocus(5));
+        let before = app.doc().text();
+        let history = app.tabs[app.active].undo.len();
+        let width = |app: &App| {
+            let plan = formats::docx_tables::read(&formats::word_document(app.doc()).unwrap().unwrap()).unwrap();
+            crate::layout::word_table_columns(app.doc(), &plan.tables[0]).unwrap().0
+        };
+        let old_width = width(&app);
+        let values = "東京\t箱\t5\t60\n大阪\t本\t8\t90\n京都\t冊\t1\t40";
+        assert!(app.paste_word_table_cells(5, values).unwrap());
+        assert_eq!(app.tabs[app.active].undo.len(), history + 1);
+        assert_eq!(app.document_paragraph_index(), Some(7));
+        assert!((width(&app) - old_width).abs() < 0.1);
+        assert!(!app.paste_word_table_cells(7, values).unwrap());
+        let after = app.doc().text();
+        for ext in ["docx", "doc"] {
+            let path = std::env::temp_dir().join(format!("{}.{ext}", crate::model::new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let root = formats::word_document(&doc).unwrap().unwrap();
+            let plan = formats::docx_tables::read(&root).unwrap();
+            let table = &plan.tables[0];
+            assert_eq!((table.rows.len(), table.grid.len()), (4, 5));
+            let Content::Text(p) = &doc.content else { panic!() };
+            for (r, c, text) in [(0, 0, "見出し"), (0, 4, ""), (1, 1, "東京"), (2, 2, "本"), (3, 4, "40")] {
+                assert_eq!(p[table.rows[r].cells[c].paragraphs.start].text, text, "{ext}");
+            }
+        }
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.doc().text(), before);
+        assert_eq!(formats::docx_tables::read(&formats::word_document(app.doc()).unwrap().unwrap()).unwrap().tables[0].grid.len(), 3);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.doc().text(), after);
+    }
+
+    #[test]
     fn word_table_range_paste_preserves_neighbors_and_undoes_in_one_step() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
@@ -20440,7 +20485,7 @@ mod format_editor_tests {
         let _ = app.update(Message::WordTableCellFocus(5));
         let before = app.doc().text();
         let history = app.tabs[app.active].undo.len();
-        for invalid in ["a\tb\tc", "a\tb\tc\nd\te\tf\ng\th\ti", "a\tb\nc", "a\tb\nc\t\"二\u{7}行\""] {
+        for invalid in [vec!["a"; 63].join("\t").as_str(), "a\tb\tc\nd\te\tf\ng\th\t\u{7}", "a\tb\nc", "a\tb\nc\t\"二\u{7}行\""] {
             assert!(app.paste_word_table_cells(5, invalid).is_err(), "{invalid}");
             assert_eq!(app.doc().text(), before);
             assert_eq!(app.tabs[app.active].undo.len(), history);
@@ -61131,7 +61176,12 @@ impl App {
                     return Task::none();
                 };
                 match self.paste_word_table_cells(target, &text) {
-                    Ok(true) => return self.jump_to_word_table_cell(target),
+                    Ok(true) => {
+                        // Adding columns shifts the paragraph after every preceding row.
+                        if let Some(anchor) = self.document_paragraph_index() {
+                            return self.jump_to_word_table_cell(anchor);
+                        }
+                    }
                     Ok(false) => self.status = "貼り付け先と同じ内容です".into(),
                     Err(error) => self.status = error,
                 }

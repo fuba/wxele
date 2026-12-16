@@ -36,6 +36,8 @@ export EDIT_PARTS=no
 if [[ $MODE == parts ]]; then EDIT_PARTS=yes; MODE=multiline; fi
 export MULTILINE=no
 if [[ $MODE == multiline ]]; then MULTILINE=yes; MODE=grow; fi
+export WIDEN_TABLE=no
+if [[ $MODE == widen ]]; then MODE=pages; WIDEN_TABLE=yes; fi
 export GROW_TABLE=no
 if [[ $MODE == grow ]]; then GROW_TABLE=yes; MODE=append; fi
 if [[ $MODE == append ]]; then
@@ -245,6 +247,23 @@ PY
     for book in "$scratch/edited.docx" "$TABLE_DOC"; do
         launch "$book" ホーム
         check_jump 244 明細005
+        if [[ ${2:-} == widen ]]; then
+            printf '東京支店\t3\t015\t受注\t担当甲\n大阪支店\t4\t024\t発送\t担当乙' | xclip -selection clipboard -silent 2>/dev/null
+            xdotool mousemove --window "$window" 352 206 sleep .3 click 1 sleep .9
+            xdotool key --delay 120 ctrl+a ctrl+c
+            sleep .3
+            timeout 3 xclip -selection clipboard -o | grep -Fx 東京支店
+            save_changed_workbook "$book"
+            "$binary" --inspect "$book" | python3 -c '
+import json, sys
+rows = [p["text"] for p in json.load(sys.stdin)["content"]["Text"]]
+i = rows.index("東京支店")
+assert rows[i-5] == "明細004" and rows[i+10] == "明細007", rows[i-5:i+11]
+assert rows[i:i+10] == ["東京支店","3","015","受注","担当甲","大阪支店","4","024","発送","担当乙"]
+assert "明細102" in rows and "😀鉛筆" in rows'
+            "$binary" --export-print "$book" "$book.pdf"
+            continue
+        fi
         if [[ $PARAGRAPHS == yes ]]; then
             check_jump 495 港区
             printf '港区芝' | xclip -selection clipboard -silent 2>/dev/null
@@ -502,6 +521,16 @@ def printed(name):
 edited = printed("edited.docx.pdf")
 assert edited == printed("legacy.doc.pdf")
 assert edited != printed("report.pdf")
+if os.environ["MODE"] == "pages" and os.environ.get("WIDEN_TABLE") == "yes":
+    import zipfile, xml.etree.ElementTree as ET
+    with zipfile.ZipFile(Path(sys.argv[1]) / "edited.docx") as z:
+        table = ET.fromstring(z.read("word/document.xml")).find(".//{*}tbl")
+    assert len(table.findall("{*}tblGrid/{*}gridCol")) == 5
+    assert table.find("{*}tr/{*}tc/{*}tcPr/{*}gridSpan") is not None
+    text = "".join(op for op in edited if isinstance(op, str))
+    assert "担当甲" in text and "担当乙" in text and "明細102" in text
+    print("Widened DOCX and DOC match after save and export")
+    sys.exit(0)
 assert "最終明細102" in "".join(op for op in edited if isinstance(op, str))
 if os.environ["PARAGRAPHS"] == "yes":
     import zipfile, xml.etree.ElementTree as ET

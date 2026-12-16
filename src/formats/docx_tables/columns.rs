@@ -133,6 +133,19 @@ pub(crate) fn edit_column(
     paragraph: usize,
     edit: WordTableColumnEdit,
 ) -> Result<usize> {
+    edit_columns(doc, paragraph, edit, None)
+}
+
+pub(crate) fn append_paste_columns(doc: &mut Document, paragraph: usize, count: usize) -> Result<()> {
+    edit_columns(doc, paragraph, WordTableColumnEdit::Right, Some(count)).map(|_| ())
+}
+
+fn edit_columns(
+    doc: &mut Document,
+    paragraph: usize,
+    edit: WordTableColumnEdit,
+    paste_count: Option<usize>,
+) -> Result<usize> {
     if !matches!(doc.content, Content::Text(_)) {
         return Err("列の編集は文書の表で使えます".into());
     }
@@ -160,6 +173,11 @@ pub(crate) fn edit_column(
     let selected = &metadata.rows[ri].cells[ci];
     let start = selected.column;
     let end = start + selected.span;
+    if paste_count.is_some()
+        && (end != metadata.grid.len() || metadata.rows.iter().any(|r| r.grid_after != 0))
+    {
+        return Err("右端に省略セルがある表には列を自動追加できません".into());
+    }
     let mut all = std::collections::BTreeMap::new();
     if edit == WordTableColumnEdit::Delete {
         range_markers(&root, &mut all);
@@ -188,7 +206,7 @@ pub(crate) fn edit_column(
             }
             target_column = start.min(grid.len() - 1);
         } else {
-            if grid.len() >= 63 {
+            if grid.len() + paste_count.unwrap_or(1) > 63 {
                 return Err("表の列は63列まで追加できます".into());
             }
             let source = if edit == WordTableColumnEdit::Right {
@@ -196,9 +214,20 @@ pub(crate) fn edit_column(
             } else {
                 start
             };
-            let new = grid[source] / 2.;
-            grid[source] -= new;
-            grid.insert(boundary, new);
+            if let Some(count) = paste_count {
+                // Reserve an average-width slot per new column. Preserve the
+                // old columns' relative widths and the table's overall width.
+                let new = width / (grid.len() + count) as f32;
+                let scale = grid.len() as f32 / (grid.len() + count) as f32;
+                for w in &mut grid {
+                    *w *= scale;
+                }
+                grid.resize(grid.len() + count, new);
+            } else {
+                let new = grid[source] / 2.;
+                grid[source] -= new;
+                grid.insert(boundary, new);
+            }
             target_column = boundary;
         }
         let total = (width * 20.).round() as u32;
@@ -307,10 +336,13 @@ pub(crate) fn edit_column(
                     row.children.push(node);
                 }
             }
-            if let Some(mut inserted) = new_cell {
-                patch_cell(&mut inserted, column, 1, &widths);
-                row.push(inserted);
-                column += 1;
+            if let Some(template) = new_cell {
+                for _ in 0..paste_count.unwrap_or(1) {
+                    let mut inserted = template.clone();
+                    patch_cell(&mut inserted, column, 1, &widths);
+                    row.push(inserted);
+                    column += 1;
+                }
             }
             if column + after != widths.len() {
                 return Err("列の編集後のグリッドが一致しません".into());

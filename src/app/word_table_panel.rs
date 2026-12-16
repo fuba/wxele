@@ -363,22 +363,46 @@ impl App {
         let height = values.len();
         let width = values[0].len();
         let missing = (top + height).saturating_sub(table.rows.len());
-        // Stage the extension before editing runs so an invalid final cell
-        // cannot leave an empty tail or an extra undo checkpoint.
+        let extra = (left + width).saturating_sub(table.grid.len());
+        let anchor = table.paragraphs.start;
+        let grow = missing > 0 || extra > 0;
+        // Stage both dimensions before writing text. Earlier rows gain
+        // paragraphs too, so recover the cursor by grid position afterwards.
         let mut extended;
         let expanded;
-        let (original, plan) = if missing > 0 {
-            let last = table.rows.last().and_then(|r| r.cells.first())
-                .ok_or("表の末尾に行を追加できません")?;
+        let (original, plan) = if grow {
+            if left + width > 63 {
+                return Err("表は63列までです".into());
+            }
+            let added = missing * table.rows.last().map_or(0, |r| r.cells.len())
+                + extra * (table.rows.len() + missing);
+            if added > 10000 {
+                return Err("一度に追加できるのは10000セルまでです".into());
+            }
             extended = self.doc().clone();
-            formats::docx_tables::append_paste_rows(&mut extended, last.paragraphs.start, missing)?;
+            if missing > 0 {
+                let last = table.rows.last().and_then(|r| r.cells.first())
+                    .ok_or("表の末尾に行を追加できません")?;
+                formats::docx_tables::append_paste_rows(&mut extended, last.paragraphs.start, missing)?;
+            }
+            if extra > 0 {
+                let edge = table.rows.first().and_then(|r| r.cells.last())
+                    .ok_or("表の右端に列を追加できません")?;
+                formats::docx_tables::append_paste_columns(&mut extended, edge.paragraphs.start, extra)?;
+            }
             let root = formats::word_document(&extended)?.ok_or("表が見つかりません")?;
             expanded = formats::docx_tables::read(&root)?;
             (&extended, &expanded)
         } else {
             (self.doc(), plan.as_ref())
         };
-        let table = table_near(plan, target).ok_or("貼り付け先の表がありません")?;
+        let table = table_near(plan, anchor).ok_or("貼り付け先の表がありません")?;
+        let target = if extra > 0 {
+            table.rows.get(top).and_then(|row| row.cells.iter().find(|c| c.column == left))
+                .ok_or("貼り付け先のセルが見つかりません")?.paragraphs.start
+        } else {
+            target
+        };
         let rows = table.rows.get(top..top + height).ok_or("貼り付け先の表に行が足りません")?;
         let Content::Text(previous) = &original.content else { return Ok(false) };
         if previous.len() != plan.paragraphs {
@@ -388,7 +412,7 @@ impl App {
         // or protected run in the final cell must leave earlier cells intact.
         let mut next = original.clone();
         let Content::Text(paragraphs) = &mut next.content else { return Ok(false) };
-        let mut changed = missing > 0;
+        let mut changed = grow;
         // TSV uses physical columns. A span consumes its anchor and blank
         // placeholders, never the value intended for the next visible cell.
         let scalar = height == 1 && width == 1;

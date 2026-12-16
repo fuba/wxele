@@ -4266,7 +4266,22 @@ fn generated_table_marks(
             let mut paragraphs = Vec::new();
             docx::body_paragraphs(element, &mut paragraphs);
             for mut paragraph in paragraphs.into_iter().cloned() {
-                if !docx::paragraph_text(&paragraph).is_empty()
+                // A new blank cell can carry the typing style on its single
+                // empty run. The DOC projection also puts it on the paragraph
+                // mark. Keep explicit marks and ambiguous runs untouched.
+                const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+                let empty_cell = docx::paragraph_text(&paragraph).is_empty();
+                if empty_cell
+                    && paragraph.elements().filter(|e| e.local() == "r").count() == 1
+                    && let Some(mark) = paragraph.child_ns("r", W)
+                        .and_then(|run| run.child_ns("rPr", W)).cloned()
+                    && let Some(props) = paragraph.child_ns_mut("pPr", W)
+                    && props.child_ns("rPr", W).is_none()
+                {
+                    props.push(mark);
+                    docx::order_paragraph_properties(props);
+                }
+                if !empty_cell
                     && let Some(properties) = paragraph.child_mut("pPr")
                     && properties.child("rPr").is_some_and(is_default_mark)
                 {
@@ -4526,6 +4541,23 @@ fn normalize_generated_doc_projection(package: &mut Package) -> Result<()> {
         paragraph
             .attrs
             .retain(|(name, value)| name != "xmlns:w" || value != W);
+        // The binary reader emits East Asian fonts before hAnsi, while
+        // generated paragraph marks emit them last. Attribute order is immaterial.
+        if let Some(mark) = paragraph.child_ns_mut("pPr", W)
+            .and_then(|props| props.child_ns_mut("rPr", W))
+        {
+            if let Some(fonts) = mark.child_ns_mut("rFonts", W) {
+                fonts.attrs.sort();
+            }
+            // A present toggle with no value means enabled, just like w:val="1".
+            for name in ["b", "i", "strike"] {
+                if let Some(toggle) = mark.child_ns_mut(name, W)
+                    && matches!(toggle.attr("w:val"), Some("1" | "true" | "on"))
+                {
+                    toggle.remove_attribute("w:val");
+                }
+            }
+        }
         if docx::paragraph_text(paragraph).is_empty()
             && let Some(properties) = paragraph.child_ns_mut("pPr", W)
             && properties.child_ns("rPr", W).is_some_and(|mark| {
@@ -5777,6 +5809,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             .as_deref()
             .and_then(Path::extension)
             .is_some_and(|ext| ext.eq_ignore_ascii_case("doc"))
+            || table_target.is_some()
             || !ruby_fields.is_empty()
             || headers.is_some()
             || !section_layout.is_empty()
