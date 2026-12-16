@@ -1069,13 +1069,14 @@ pub enum GridContextCommand {
     RepeatFrozenAxis,
     PasteWidths,
     PasteHeights,
+    PasteLayout,
 }
 
 impl GridContextCommand {
     pub const CODE_BITS: u32 = 6;
     pub const ENABLED: u64 = 1 << (Self::CODE_BITS - 1);
     pub const INDEX_MASK: u64 = Self::ENABLED - 1;
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::Edit,
         Self::Cut,
         Self::Copy,
@@ -1110,6 +1111,7 @@ impl GridContextCommand {
         Self::RepeatFrozenAxis,
         Self::PasteWidths,
         Self::PasteHeights,
+        Self::PasteLayout,
     ];
 }
 

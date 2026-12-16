@@ -226,6 +226,7 @@ if [[ ${2:-} == formulas || ${2:-} == menu-* ]]; then
                 menu-insert-rows) item=8; anchor=80 ;;
                 menu-insert-columns) item=9 ;;
                 menu-styles) item=4 ;;
+                menu-layout) item=14 ;;
                 menu-values) item=5 ;;
                 menu-nonblank) item=10 ;;
                 menu-values-text) item=4 ;;
@@ -238,7 +239,14 @@ if [[ ${2:-} == formulas || ${2:-} == menu-* ]]; then
             esac
             xdotool mousemove --window "$window" "$anchor" 224 sleep .2 click 3
             sleep .4
-            xdotool mousemove --window "$window" "$((anchor + 55))" "$((224 + 4 + 34 * item + 17))" sleep .2 click 1
+            # The full internal-copy menu is bottom-aligned at this viewport.
+            # Text cells include a phonetic command. External paste stays at the pointer.
+            case "$2" in
+                menu-*-text) top=224 ;;
+                menu-insert-rows) top=122 ;;
+                *) top=156 ;;
+            esac
+            xdotool mousemove --window "$window" "$((anchor + 55))" "$((top + 4 + 34 * item + 17))" sleep .2 click 1
             ;;
     esac
     sleep .6
@@ -267,6 +275,7 @@ expected = {
     'menu-insert-rows': ('=B3*C3', '360', False),
     'menu-insert-columns': ('=B3*C3', '500', False),
     'menu-styles': ('99', '99', False),
+    'menu-layout': ('99', '99', False),
     'menu-values': ('360', '360', True),
     'menu-nonblank': ('360', '360', True),
     'menu-nonblank-text': ('360', '360', True),

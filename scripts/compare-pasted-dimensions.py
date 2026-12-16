@@ -34,6 +34,8 @@ def check_displacement(folder, mode):
     dx, dy = moved_x - x, y - moved_y
     # A first save must not shift the baseline when materializing default styles.
     expected = (61.5, 0) if mode.startswith("widths") else (0, 21)
+    if mode == "layout":
+        expected = (61.5, 21)
     if abs(dx - expected[0]) > .01 or abs(dy - expected[1]) > .01:
         raise ValueError(f"{mode}: unexpected E5 displacement {dx}, {dy}")
     return dx, dy, after
@@ -42,6 +44,8 @@ def check_displacement(folder, mode):
 def check_edit(path, mode):
     with zipfile.ZipFile(path) as book:
         sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        if mode == "layout":
+            styles = ET.fromstring(book.read("xl/styles.xml"))
     rows = mode.startswith("heights")
     selection = sheet.find(".//{*}selection").get("sqref")
     if mode.endswith("-heading") and selection != ("A3:XFD3" if rows else "C1:C1048576"):
@@ -56,6 +60,18 @@ def check_edit(path, mode):
                  for i in range(int(c.get("min")), int(c.get("max")) + 1)}
         expected = {1: 21, 2: 9, 3: 21, 4: 9}
         address, formula, blank = "C1", "B1+1", "D1"
+    if mode == "layout":
+        heights = {int(r.get("r")): float(r.get("ht")) for r in sheet.findall("./{*}sheetData/{*}row")
+                   if r.get("customHeight") in ("1", "true")}
+        if heights != {1: 30, 2: 21, 3: 30, 4: 21}:
+            raise ValueError(f"Unexpected row heights {heights}")
+        address, formula, blank = "C3", "A1+A2", "D4"
+        for cell in ("A1", "C3"):
+            xf = int(sheet.find(f".//{{*}}c[@r='{cell}']").get("s", "0"))
+            font = int(styles.find("{*}cellXfs")[xf].get("fontId", "0"))
+            bold = styles.find("{*}fonts")[font].find("{*}b")
+            if bold is None or bold.get("val") in ("0", "false"):
+                raise ValueError(f"{cell} lost bold formatting")
     if sizes != expected:
         raise ValueError(f"{path}: unexpected sizes {sizes}")
     if (sheet.findtext(f".//{{*}}c[@r='{address}']/{{*}}f") != formula

@@ -101,7 +101,7 @@ run_case paste-values keyboard
 run_case paste-values saved-filter
 run_case paste-values date-system
 run_case paste-values formulas
-for mode in protected protected-format protected-rapid menu-styles menu-values menu-values-text menu-nonblank menu-nonblank-text menu-transpose-text menu-transpose menu-transpose-values menu-formulas menu-insert-rows menu-insert-columns; do
+for mode in protected protected-format protected-rapid menu-styles menu-layout menu-values menu-values-text menu-nonblank menu-nonblank-text menu-transpose-text menu-transpose menu-transpose-values menu-formulas menu-insert-rows menu-insert-columns; do
     run_case paste-values "$mode"
 done
 run_case convert-dates tsv
@@ -150,6 +150,7 @@ run_case bubble-blanks 150
 run_case roster names
 run_case roster kana
 run_case edge-selection
+run_case range-drag layout
 run_case range-drag widths
 run_case range-drag widths-heading
 run_case range-drag heights

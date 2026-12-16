@@ -288,6 +288,7 @@ impl FillSeries<'_> {
 pub(crate) enum PastePart {
     Formula { same_document: bool },
     Style,
+    Layout,
     Value,
     NonBlankValue,
     TransposedValue,
@@ -386,6 +387,32 @@ impl CopyBuffer {
             }
         }
         Ok(inputs)
+    }
+
+    pub(crate) fn dimension_updates(
+        &self,
+        sheet: &Sheet,
+        axis: crate::sheet_edit::Axis,
+        targets: impl IntoIterator<Item = u32>,
+    ) -> Result<Vec<(u32, f32)>> {
+        use crate::sheet_edit::{Axis::{Column, Row}, sheet_dimension_size_range};
+        let (sizes, label) = match axis {
+            Row => (&self.row_heights, "行高"),
+            Column => (&self.column_widths, "列幅"),
+        };
+        let mut updates = Vec::new();
+        for (target, &size) in targets.into_iter().zip(sizes.iter().cycle()) {
+            let (current, automatic) = match axis {
+                Row => (sheet.row_height(target), sheet.row_height_is_automatic(target)),
+                Column => (sheet.stored_column_width(target), sheet.automatic_column_widths.contains_key(&target)),
+            };
+            if size == 0. || current == 0. { continue; }
+            if !sheet_dimension_size_range(axis).contains(&size) {
+                return Err(format!("コピー元に設定可能な範囲外の{label}があります"));
+            }
+            if current != size || automatic { updates.push((target, size)); }
+        }
+        Ok(updates)
     }
 
     pub(crate) fn paste_part(
@@ -574,7 +601,7 @@ impl PartialSource<'_> {
             Self::Cells(copy, _) => (copy.area.2 - copy.area.0 + 1, copy.area.3 - copy.area.1 + 1),
             Self::Plain(rows, _) => (rows.len() as u32, rows[0].len() as u32),
         };
-        let values = !matches!(self, Self::Cells(_, PastePart::Style | PastePart::Formula { .. }));
+        let values = !matches!(self, Self::Cells(_, PastePart::Style | PastePart::Layout | PastePart::Formula { .. }));
         let (top, left, bottom, right) = if values && source_rows == 1 && source_columns == 1
             && top == bottom && left == right
             && let Some((row, col, _, _)) = sheets(document)?.get(sheet)
@@ -665,7 +692,7 @@ impl PartialSource<'_> {
             None
         };
         if sheet.cells_protected() {
-            if matches!(self, Self::Cells(_, PastePart::Style)) {
+            if matches!(self, Self::Cells(_, PastePart::Style | PastePart::Layout)) {
                 return Err("保護されたシートには書式を貼り付けられません".into());
             }
             for (offset, &row) in rows.iter().enumerate() {
@@ -679,6 +706,22 @@ impl PartialSource<'_> {
         }
         let default_style = Cell::default().style;
         let mut changed = false;
+        if let Self::Cells(copy, PastePart::Layout) = self {
+            use crate::sheet_edit::Axis::{Column, Row};
+            // Use exactly the same visible row mapping as the style pass.
+            // Validate both axes before changing any dimension.
+            let heights = copy.dimension_updates(sheet, Row, rows.iter().copied())?;
+            let widths = copy.dimension_updates(sheet, Column, left..=right)?;
+            changed = !heights.is_empty() || !widths.is_empty();
+            for (row, height) in heights {
+                sheet.heights.insert(row, height);
+                sheet.automatic_row_heights.remove(&row);
+            }
+            for (column, width) in widths {
+                sheet.widths.insert(column, width);
+                sheet.automatic_column_widths.remove(&column);
+            }
+        }
         for (offset, row) in rows.into_iter().enumerate() {
             for column in left..=right {
                 if let Some(mask) = &targets
@@ -688,7 +731,7 @@ impl PartialSource<'_> {
                 }
                 let index = self.source_index(offset as u32, column - left, source_rows, source_columns);
                 match self {
-                    Self::Cells(copy, PastePart::Style) => {
+                    Self::Cells(copy, PastePart::Style | PastePart::Layout) => {
                         let source = &copy.cells[index as usize];
                         if sheet.cell_style(row, column).unwrap_or(&default_style) != &source.style
                         {
@@ -1045,6 +1088,38 @@ fn partial_paste_round_trips_xls_and_xlsx() {
         assert_eq!(styled.number(), Some(30.), "{extension}");
         assert_eq!(styled.style.fill, Some([200, 210, 220]), "{extension}");
     }
+}
+
+#[test]
+fn layout_paste_checks_both_axes_before_applying_filtered_repeats() {
+    let mut document = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut document.content else { unreachable!() };
+    sheets[0].heights.insert(1, 33.);
+    sheets[0].widths.insert(1, 81.);
+    sheets[0].ensure_cell(1, 1).style.bold = true;
+    let mut copy = CopyBuffer::copy(&document, 0, (1, 1, 1, 1)).unwrap();
+    let visible = [3, 5].into_iter().collect();
+    let paste = |doc: &mut Document, src: &CopyBuffer| {
+        src.paste_part(doc, 0, (3, 3, 5, 4), PastePart::Layout, Some(&visible))
+    };
+    copy.column_widths[0] = f32::NAN;
+    assert!(paste(&mut document, &copy).is_err());
+    let Content::Sheets(sheets) = &mut document.content else { unreachable!() };
+    assert!(!sheets[0].heights.contains_key(&3));
+    assert!(sheets[0].cell(3, 3).is_none());
+    copy.column_widths[0] = 81.;
+    sheets[0].extended_sheet_lock = true;
+    assert!(paste(&mut document, &copy).is_err());
+    let Content::Sheets(sheets) = &mut document.content else { unreachable!() };
+    assert!(!sheets[0].widths.contains_key(&3));
+    sheets[0].extended_sheet_lock = false;
+    assert_eq!(paste(&mut document, &copy).unwrap(), Some((3, 3, 5, 4)));
+    let Content::Sheets(sheets) = &document.content else { unreachable!() };
+    assert_eq!(sheets[0].heights[&5], 33.);
+    assert_eq!(sheets[0].widths[&4], 81.);
+    assert!(sheets[0].cells["D5"].style.bold);
+    assert!(!sheets[0].heights.contains_key(&4));
+    assert!(sheets[0].cell(4, 4).is_none());
 }
 
 #[test]

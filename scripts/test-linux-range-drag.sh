@@ -46,15 +46,17 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
         rows = ('<row r="1"><c r="A1"><v>7</v></c><c r="C1"><v>9</v></c>'
                 '<c r="G1"><f>A1*3</f><v>21</v></c></row>')
         merges = '<mergeCells count="2"><mergeCell ref="A1:B2"/><mergeCell ref="C1:D2"/></mergeCells>'
-    if sys.argv[2] in ("heights", "heights-heading"):
+    if sys.argv[2] in ("heights", "heights-heading", "layout"):
         rows = ('<row r="1" ht="30" customHeight="1"><c r="A1"><v>5</v></c></row>'
                 '<row r="2" ht="21" customHeight="1"><c r="A2"><v>6</v></c></row>'
                 '<row r="3"><c r="A3"><f>A1+A2</f><v>11</v></c></row>')
+    if sys.argv[2] == "layout":
+        rows = rows.replace('r="A3"', 'r="C3"')
     cols = ""
-    if sys.argv[2] in ("widths", "widths-heading"):
+    if sys.argv[2] in ("widths", "widths-heading", "layout"):
         cols = ('<cols><col min="1" max="1" width="21" customWidth="1"/>'
                 '<col min="2" max="2" width="9" customWidth="1"/></cols>')
-    if sys.argv[2] in ("heights", "heights-heading", "widths", "widths-heading"):
+    if sys.argv[2] in ("heights", "heights-heading", "widths", "widths-heading", "layout"):
         rows += '<row r="5"><c r="E5" t="inlineStr"><is><t>END</t></is></c></row>'
     z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}">{cols}<sheetData>{rows}</sheetData>{merges}</worksheet>')
 PY
@@ -64,7 +66,7 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1440 900
 sleep 1
-if [[ $kind == widths || $kind == widths-heading || $kind == heights || $kind == heights-heading ]]; then
+if [[ $kind == layout || $kind == widths || $kind == widths-heading || $kind == heights || $kind == heights-heading ]]; then
     xdotool windowsize --sync "$window" 1460 940
     sleep .5
     layout=${3:-"$scratch/layout"}
@@ -74,14 +76,23 @@ if [[ $kind == widths || $kind == widths-heading || $kind == heights || $kind ==
     if [[ $kind == heights* ]]; then
         direction=Down item=13 x=28 y=294
     fi
-    xdotool key --delay 140 ctrl+Home "shift+$direction" ctrl+c
+    if [[ $kind == layout ]]; then
+        item=14
+        xdotool key --delay 170 ctrl+Home ctrl+b shift+Right shift+Down ctrl+c
+    else
+        xdotool key --delay 140 ctrl+Home "shift+$direction" ctrl+c
+    fi
     sleep .4
     if [[ $kind == *-heading ]]; then
         xdotool mousemove --window "$window" "$x" "$y" sleep .25 click 3
         sleep .45
         xdotool key End
     else
-        xdotool key --delay 140 ctrl+Home "$direction" "$direction" shift+F10
+        if [[ $kind == layout ]]; then
+            xdotool key --delay 140 ctrl+Home Right Right Down Down shift+F10
+        else
+            xdotool key --delay 140 ctrl+Home "$direction" "$direction" shift+F10
+        fi
         sleep .4
         xdotool key --delay 95 --repeat "$item" Down
     fi

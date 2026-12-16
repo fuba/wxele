@@ -8,6 +8,13 @@ pub enum Axis {
     Row,
     Column,
 }
+
+pub(crate) fn sheet_dimension_size_range(axis: Axis) -> std::ops::RangeInclusive<f32> {
+    match axis {
+        Axis::Row => 8. ..=600.,
+        Axis::Column => crate::ui_abi::MIN_COLUMN_WIDTH..=crate::ui_abi::MAX_COLUMN_WIDTH,
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
     Insert,
