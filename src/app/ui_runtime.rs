@@ -227,6 +227,7 @@ struct UiRuntime {
     grid_page_label_hit: TypedFunc<(f32, f32, f32, f32, f32), i32>,
     grid_break_hits: TypedFunc<(u32, f32, f32, u64), u64>,
     grid_break_hits_buffer: usize,
+    grid_held_selection_step: TypedFunc<(i32, u32, i32), i32>,
     grid_drag_edge: TypedFunc<(f32, f32, f32, i32), u64>,
     grid_frozen_drag_step: TypedFunc<(i32, u32, u32, f32, f32, f32), i32>,
     grid_edge_scroll_progress: TypedFunc<(i32, i32, i32, i32, u64, u64), u64>,
@@ -547,6 +548,7 @@ impl UiRuntime {
             grid_break_hits_buffer: instance
                 .get_typed_func::<(), u32>(&store, "grid_break_hits_buffer")?
                 .call(&mut store, ())? as usize,
+            grid_held_selection_step: instance.get_typed_func(&store, "grid_held_selection_step")?,
             grid_drag_edge: instance.get_typed_func(&store, "grid_drag_edge")?,
             grid_frozen_drag_step: instance.get_typed_func(&store, "grid_frozen_drag_step")?,
             grid_edge_scroll_progress: instance.get_typed_func(&store, "grid_edge_scroll_progress")?,
@@ -1897,6 +1899,17 @@ pub(super) fn grid_address_width(address: &str) -> f32 {
         ui.grid_address_width
             .call(&mut ui.store, u32::try_from(address.len()).unwrap_or(u32::MAX))
             .expect("size the spreadsheet address field in Wasm") as f32
+    })
+}
+
+pub(super) fn grid_held_selection_step(step: i32, held_ms: u32, horizontal: bool) -> i32 {
+    if step == 0 {
+        return 0;
+    }
+    UI.with_borrow_mut(|ui| {
+        ui.grid_held_selection_step
+            .call(&mut ui.store, (step, held_ms, horizontal.into()))
+            .expect("scale held selection scroll in Wasm")
     })
 }
 

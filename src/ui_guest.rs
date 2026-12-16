@@ -3155,6 +3155,20 @@ pub extern "C" fn grid_frozen_drag_step(
     }
 }
 
+// Retain distance-based control for short drags. Long vertical selections
+// need more travel than horizontal ones, especially in maximized windows.
+#[unsafe(no_mangle)]
+pub extern "C" fn grid_held_selection_step(step: i32, held_ms: u32, horizontal: i32) -> i32 {
+    let speed = match held_ms {
+        0..850 => 1,
+        850..1700 => 2,
+        1700..3000 => 4,
+        _ => 8,
+    };
+    let cap = if horizontal != 0 { 4 } else { 12 };
+    step.saturating_mul(speed).clamp(-cap, cap)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn grid_edge_scroll_progress(
     rows: i32,

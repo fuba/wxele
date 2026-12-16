@@ -75239,6 +75239,7 @@ struct GridState {
     fill_copy_only: bool,
     fill_click: Option<(PrintArea, iced::advanced::mouse::Click)>,
     edge_scroll_at: Option<iced::time::Instant>,
+    selection_hold: Option<((i32, i32), iced::time::Instant)>,
     edge_scroll_progress: Option<GridEdgeScrollProgress>,
     dimension_drag: Option<(crate::sheet_edit::Axis, Option<u32>)>,
     corner_hovered: bool,
@@ -76784,6 +76785,23 @@ fn visible_selection_edges(
     ]
 }
 
+#[test]
+fn held_grid_selection_accelerates_without_restarting_blocked_axes() {
+    let mut state = GridState::default();
+    let start = iced::time::Instant::now();
+    let at = |ms| start + iced::time::Duration::from_millis(ms);
+    assert_eq!(state.held_selection_scroll((1, 0), start), (1, 0));
+    assert_eq!(state.held_selection_scroll((1, 0), at(849)), (1, 0));
+    assert_eq!(state.held_selection_scroll((1, 0), at(850)), (2, 0));
+    assert_eq!(state.held_selection_scroll((1, 0), at(1700)), (4, 0));
+    assert_eq!(state.held_selection_scroll((1, 0), at(3000)), (8, 0));
+    assert_eq!(state.held_selection_scroll((4, 0), at(3100)), (12, 0));
+    assert_eq!(state.held_selection_scroll((-1, 0), at(3200)), (-1, 0));
+    assert_eq!(state.held_selection_scroll((-1, -1), at(4200)), (-1, -1));
+    assert_eq!(state.held_selection_scroll((-1, -1), at(7300)), (-8, -4));
+    assert_eq!(state.held_selection_scroll((0, -1), at(7400)), (0, -1));
+}
+
 impl GridState {
     const EDGE_SCROLL_INTERVAL: iced::time::Duration = iced::time::Duration::from_millis(85);
 
@@ -76799,9 +76817,29 @@ impl GridState {
         })
     }
 
+    fn held_selection_scroll(
+        &mut self,
+        step: (i32, i32),
+        now: iced::time::Instant,
+    ) -> (i32, i32) {
+        let direction = (step.0.signum(), step.1.signum());
+        let start = match self.selection_hold {
+            Some((previous, start)) if previous == direction => start,
+            _ => {
+                self.selection_hold = Some((direction, now));
+                now
+            }
+        };
+        let ms = now.saturating_duration_since(start).as_millis().min(u32::MAX as u128) as u32;
+        (
+            ui_runtime::grid_held_selection_step(step.0, ms, false),
+            ui_runtime::grid_held_selection_step(step.1, ms, true),
+        )
+    }
+
     fn scroll_selection_at_edge(
         &mut self,
-        message: Message,
+        mut message: Message,
         redraw: Option<iced::time::Instant>,
     ) -> canvas::Action<Message> {
         if let Some(deadline) = self.edge_scroll_at
@@ -76811,6 +76849,9 @@ impl GridState {
         }
         let now = redraw.unwrap_or_else(iced::time::Instant::now);
         self.edge_scroll_at = Some(now + Self::EDGE_SCROLL_INTERVAL);
+        if let Message::GridExtendAtEdge { scroll, .. } | Message::GridDragDimension { scroll, .. } = &mut message {
+            *scroll = self.held_selection_scroll(*scroll, now);
+        }
         if self.fill_drag.is_some()
             || self.break_drag.is_some()
             || matches!(message, Message::GridExtendAtEdge { .. } | Message::GridDragDimension { .. })
@@ -76830,6 +76871,9 @@ impl canvas::Program<Message> for Grid<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
+        if state.edge_scroll_progress.is_none() {
+            state.selection_hold = None;
+        }
         use crate::ui_abi::{GridPointerAction as A, GridPointerEvent as E, GridTarget};
         if let Some(workbook) = self.workbook_id
             && state.sheet_identity.as_ref().is_none_or(|(id, name)| {
