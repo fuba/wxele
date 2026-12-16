@@ -10882,6 +10882,14 @@ fn move_print_range_member(
     deleting: bool,
     move_region: impl Fn(PrintRegion) -> Option<PrintRegion>,
 ) -> Result<Option<String>> {
+    if let Some(((row, col), _)) = print_spill_anchor(area, sheet) {
+        return match move_region(PrintRegion::Cells((row, col, row, col))) {
+            Some(PrintRegion::Cells((a, b, z, d))) if a == z && b == d =>
+                Ok(Some(print_spill_formula(sheet, a, b))),
+            None if deleting => Ok(None),
+            _ => Err("印刷範囲の展開元を移動できません".into()),
+        };
+    }
     let moved_reference = |value: &str| -> Result<Option<String>> {
         let Some(reference) = local_print_reference(value, sheet) else {
             return Ok(Some(value.to_owned()));
@@ -12934,6 +12942,44 @@ fn title_alias_key(entry: &Element) -> usize {
     entry as *const Element as usize
 }
 
+// Excel stores the spill operator in a defined name as _xlfn.ANCHORARRAY.
+// Only resolve a single local anchor, never a cached rectangular result.
+fn print_spill_anchor(member: &str, sheet: &str) -> Option<((u32, u32), bool)> {
+    let anchor = if let Some(reference) = member.trim().strip_suffix('#') {
+        reference
+    } else {
+        let args = print_function_arguments(member, "_xlfn.ANCHORARRAY")?;
+        let [reference] = args.as_slice() else { return None };
+        *reference
+    };
+    let reference = local_print_reference(anchor.trim(), sheet)?;
+    let (row, col) = parse_address(reference)?;
+    let addr = address(row, col);
+    let (letters, digits) = addr.split_at(addr.find(|c: char| c.is_ascii_digit())?);
+    let reference = reference.to_ascii_uppercase();
+    let absolute = reference == format!("${letters}${digits}");
+    (absolute || reference == addr || reference == format!("${addr}")
+        || reference == format!("{letters}${digits}")).then_some(((row, col), absolute))
+}
+
+fn print_spill_formula(sheet: &str, row: u32, col: u32) -> String {
+    let quoted = sheet.replace('\'', "''");
+    let col = crate::model::column_heading(col, false);
+    format!("_xlfn.ANCHORARRAY('{quoted}'!${col}${row})")
+}
+
+#[test]
+fn spill_print_area_requires_a_single_local_anchor_and_moves_with_it() {
+    for bad in ["A1:B2#", "B$2$#", "他!A1#", "A0#", "XFE1#", "_xlfn.ANCHORARRAY(A1,B1)"] {
+        assert!(print_spill_anchor(bad, "売上").is_none(), "{bad}");
+    }
+    let moved = move_print_range_member("売上", "$G$2#", false, |region| {
+        assert_eq!(region, PrintRegion::Cells((2, 7, 2, 7)));
+        Some(PrintRegion::Cells((3, 7, 3, 7)))
+    }).unwrap();
+    assert_eq!(moved.as_deref(), Some("_xlfn.ANCHORARRAY('売上'!$G$3)"));
+}
+
 fn expand_print_regions(
     value: &str,
     context: PrintTitleContext<'_>,
@@ -12950,6 +12996,30 @@ fn expand_print_regions(
     for area in defined_areas(value.strip_prefix('=').unwrap_or(value)) {
         if result.expanded_count >= 128 {
             return Err("印刷範囲は128領域までです".into());
+        }
+        if let Some((worksheet, _, purpose)) = dynamic_sheet
+            && let Some(((row, col), absolute)) = print_spill_anchor(area, sheet)
+        {
+            if depth > 0 && !absolute {
+                return Err("名前付き印刷範囲の展開元には絶対参照が必要です".into());
+            }
+            result.expanded_count += 1;
+            result.has_dynamic_range = true;
+            if purpose == PrintRangeUse::FixedCoverage {
+                continue;
+            }
+            let key = address(row, col);
+            let extent = worksheet.spill_ranges.get(&key).copied();
+            // Keep the reference savable when a temporary obstruction stops the spill.
+            let cells = if purpose == PrintRangeUse::Validate {
+                extent.unwrap_or((row, col, row, col))
+            } else {
+                extent.filter(|_| worksheet.cells.get(&key).is_some_and(|cell|
+                    cell.input.starts_with('=') && cell.display != "#SPILL!"))
+                    .ok_or_else(|| format!("{key} の展開結果を印刷できません。数式と展開先の空きセルを確認してください"))?
+            };
+            result.areas.push(PrintRegion::Cells(cells));
+            continue;
         }
         if let Some((dynamic_sheet, sheets, purpose)) = dynamic_sheet
             && let Some(arguments) = print_function_arguments(area, "OFFSET")
@@ -16322,6 +16392,9 @@ fn write_with_print_definitions(
             let value = defined_areas(formula.strip_prefix('=').unwrap_or(formula))
                 .into_iter()
                 .map(|atom| {
+                    if let Some(((row, col), _)) = print_spill_anchor(atom, &sheet.name) {
+                        return print_spill_formula(&sheet.name, row, col);
+                    }
                     let reference = local_print_reference(atom, &sheet.name).unwrap_or(atom);
                     if let Ok(parsed) = sheet_print_areas(reference, sheet)
                         && let [area] = parsed.as_slice()

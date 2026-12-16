@@ -18674,6 +18674,50 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn spill_print_range_tracks_live_results_and_recovers_after_obstruction() {
+        use crate::formats::xlsx;
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        sheet.name = "東'京".into();
+        sheet.ensure_cell(1, 1).set_input("2".into());
+        sheet.ensure_cell(2, 7).set_input("=SEQUENCE(A1,2)".into());
+        sheet.ensure_cell(9, 9).set_input("非公開".into());
+        app.doc_mut().recalculate();
+        let _ = app.update(Message::PrintRange("G2#".into()));
+        let _ = app.update(Message::ApplyPrintRange);
+        assert_eq!(app.settings().range, "G2#", "{}", app.status);
+        let doc = app.doc_mut();
+        for n in [4, 2] {
+            *doc = xlsx::read(xlsx::write(doc).unwrap()).unwrap();
+            let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+            assert_eq!(sheets[0].print.range, "_xlfn.ANCHORARRAY('東''京'!$G$2)");
+            sheets[0].ensure_cell(1, 1).set_input(n.to_string());
+            doc.recalculate();
+            let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+            let ranges = xlsx::print_regions(None, 0, &sheets[0], sheets).unwrap();
+            assert!(ranges.has_dynamic_range);
+            assert_eq!(ranges.areas, [PrintRegion::Cells((2, 7, n + 1, 8))]);
+        }
+        let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+        sheets[0].ensure_cell(5, 8).set_input("既存".into());
+        sheets[0].ensure_cell(1, 1).set_input("4".into());
+        doc.recalculate();
+        let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+        assert!(xlsx::print_regions(None, 0, &sheets[0], sheets).is_err());
+        *doc = xlsx::read(xlsx::write(doc).unwrap()).unwrap();
+        let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+        sheets[0].ensure_cell(5, 8).set_input(String::new());
+        doc.recalculate();
+        let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+        assert_eq!(xlsx::print_regions(None, 0, &sheets[0], sheets).unwrap().areas,
+            [PrintRegion::Cells((2, 7, 5, 8))]);
+        assert!(app.build_preview_for(false), "{}", app.status);
+        assert!(!app.pages.iter().flat_map(|page| &page.draws)
+            .any(|draw| matches!(draw, layout::Draw::Glyph(g) if g.unicode == "非")));
+    }
+
+    #[test]
     fn editing_a_dynamic_print_range_control_discards_the_old_preview() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
