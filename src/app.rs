@@ -7341,6 +7341,39 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn frozen_print_titles_are_independent_of_selection_and_later_unfreezing() {
+        use crate::sheet_edit::Axis::{Column, Row};
+        use crate::ui_abi::GridContextCommand::RepeatFrozenAxis;
+        let mut app = app();
+        let _ = app.update(Message::SetFrozenPanes((7, 2)));
+        for (axis, index) in [(Row, 9), (Column, 4)] {
+            let _ = app.update(Message::OpenGridDimensionMenu {
+                axis, index, point: iced::Point::new(40., 40.),
+            });
+            let _ = app.update(Message::GridContextCommand(RepeatFrozenAxis));
+        }
+        assert_eq!(app.repeat_title_drafts, ["1:7", "A:B"]);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.settings().repeat_rows, "1:7");
+        assert!(app.settings().repeat_columns.is_empty());
+        let _ = app.update(Message::Redo);
+        let _ = app.update(Message::SetFrozenPanes((0, 0)));
+        let history = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::RepeatTitlesFromFrozen(false));
+        assert_eq!(app.tabs[app.active].undo.len(), history);
+        for ext in ["xlsx", "xls"] {
+            let path = std::env::temp_dir().join(format!("{}.{ext}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+            assert_eq!(sheets[0].frozen_panes.unwrap_or_default(), (0, 0));
+            assert_eq!(sheets[0].print.repeat_rows, "1:7", "{ext}");
+            assert_eq!(sheets[0].print.repeat_columns, "A:B", "{ext}");
+        }
+    }
+
+    #[test]
     fn selecting_repeat_titles_updates_only_the_chosen_axis_and_its_guide() {
         let mut app = app();
         app.selected = (6, 4);
@@ -44021,6 +44054,7 @@ pub enum Message {
     RepeatColumns(String),
     ApplyRepeatTitles(bool),
     RepeatTitlesFromSelection(bool),
+    RepeatTitlesFromFrozen(bool),
     PreviewTitles(bool, String),
     ClearUnsupportedPrintTitles,
     RowBreaks(String),
@@ -47901,6 +47935,9 @@ impl App {
                 commands.insert(at, (C::FreezeThrough, index < limit && index != split));
                 if split > 0 {
                     commands.insert(at + 1, (C::UnfreezeAxis, true));
+                    if sheet.print.unsupported_print_titles.is_empty() {
+                        commands.insert(at + 2, (C::RepeatFrozenAxis, true));
+                    }
                 }
             }
         }
@@ -50153,6 +50190,15 @@ impl App {
             formats::xlsx::print_title_settings(&sheets[self.sheet], sheets, doc.package.as_deref())
         } else {
             Ok(std::borrow::Cow::Borrowed(&doc.print))
+        }
+    }
+
+    fn frozen_title_band(sheet: &Sheet, column: bool) -> Option<String> {
+        let (rows, columns) = sheet.frozen_panes?;
+        match column {
+            true if columns > 0 => Some(PrintRegion::Columns(1, columns).reference(false)),
+            false if rows > 0 => Some(PrintRegion::Rows(1, rows).reference(false)),
+            _ => None,
         }
     }
 
@@ -54259,6 +54305,9 @@ impl App {
                     }
                     (C::Group | C::Ungroup, GridContextTarget::Dimension(axis, _)) => {
                         Message::SetDimensionGroup(axis, command == C::Group)
+                    }
+                    (C::RepeatFrozenAxis, GridContextTarget::Dimension(axis, _)) => {
+                        Message::RepeatTitlesFromFrozen(axis == crate::sheet_edit::Axis::Column)
                     }
                     (C::FreezeThrough | C::UnfreezeAxis, GridContextTarget::Dimension(axis, index)) => {
                         let (rows, cols) = sheet.frozen_panes.unwrap_or_default();
@@ -61444,6 +61493,7 @@ impl App {
             }
             Message::ApplyRepeatTitles(column)
             | Message::RepeatTitlesFromSelection(column)
+            | Message::RepeatTitlesFromFrozen(column)
             | Message::PreviewTitles(column, _) => {
                 if self.doc().read_only || self.doc().kind() != Kind::Spreadsheet {
                     return Task::none();
@@ -61470,6 +61520,12 @@ impl App {
                 let selected;
                 let input = if let Some(input) = preview_input {
                     input
+                } else if matches!(message, Message::RepeatTitlesFromFrozen(_)) {
+                    let Some(band) = Self::frozen_title_band(&sheets[target], column) else {
+                        return Task::none();
+                    };
+                    selected = band;
+                    &selected
                 } else if matches!(message, Message::RepeatTitlesFromSelection(_)) {
                     let (r1, c1, r2, c2) = self.selected_range();
                     let region = if column {

@@ -2436,6 +2436,8 @@ pub extern "C" fn grid_context_label(command: u32, row: i32, editable: i32) -> u
         FreezeThrough => "この列まで固定",
         UnfreezeAxis if row != 0 => "行の固定を解除",
         UnfreezeAxis => "列の固定を解除",
+        RepeatFrozenAxis if row != 0 => "固定行を各頁に印刷",
+        RepeatFrozenAxis => "固定列を各頁に印刷",
         ToggleGroup => "折りたたむ／展開",
         FilterColumn => "値で絞り込む  ›",
     })

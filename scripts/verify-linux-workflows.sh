@@ -151,6 +151,7 @@ run_case roster names
 run_case roster kana
 run_case edge-selection
 run_case range-drag freeze
+run_case range-drag freeze-print
 run_case range-drag edge
 run_case range-drag merged
 run_case range-drag paste

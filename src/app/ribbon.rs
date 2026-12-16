@@ -3336,8 +3336,16 @@ impl App {
                                 options.push(selected);
                             }
                         }
+                        let frozen = Self::frozen_title_band(&sheets[index], column);
+                        let frozen_option = frozen.as_ref().map(|band| format!("固定 {band}"));
+                        if let Some(label) = &frozen_option {
+                            options.insert(1, label.clone());
+                        }
                         let active = if current.is_empty() { options[0].clone() } else { current.clone() };
                         let picker = pick_list(options, Some(active), move |value: String| {
+                            if frozen_option.as_ref() == Some(&value) {
+                                return Message::PreviewTitles(column, frozen.clone().unwrap_or_default());
+                            }
                             Message::PreviewTitles(column, if value == "なし" { String::new() } else { value })
                         })
                         .text_size(ui_runtime::preview_toolbar(kind, 0).text_size)
