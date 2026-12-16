@@ -112,7 +112,7 @@ fn delay(ms: u64) {
     std::thread::sleep(std::time::Duration::from_millis(ms));
 }
 fn paste_mode(mode: &str) -> bool {
-    matches!(mode, "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
+    matches!(mode, "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
 }
 
 // A private desktop alone shares the station clipboard. Never fall back to
@@ -610,7 +610,11 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     let filled = if target.private {
         let rows = mode.starts_with("--heights");
         let (arrow, scan) = if rows { (0x28, 0x150) } else { (0x27, 0x14d) };
-        let copied = chord(0x10, arrow, scan) && ctrl(0x43, 0x2e);
+        let layout = matches!(mode, "--layout" | "--layout-undo");
+        // Make A1 bold and select A1:B2 for the combined paste.
+        let selected = (!layout || ctrl(0x42, 0x30)) && chord(0x10, arrow, scan)
+            && (!layout || chord(0x10, 0x28, 0x150));
+        let copied = selected && ctrl(0x43, 0x2e);
         delay(450);
         let opened = if mode.ends_with("-heading") {
             let (x, y) = if rows { (28, 294) } else { (310, 201) };
@@ -625,12 +629,18 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             let home = ctrl(0x24, 0x147);
             press(arrow, scan);
             press(arrow, scan);
+            if layout {
+                press(0x28, 0x150);
+                press(0x28, 0x150);
+            }
             let menu = chord(0x10, 0x79, 0x44);
-            for _ in 0..if rows { 13 } else { 12 } { press(0x28, 0x150); }
+            let slot = if layout { 14 } else if rows { 13 } else { 12 };
+            for _ in 0..slot { press(0x28, 0x150); }
             home && menu
         };
         press(13, 28);
-        copied && opened
+        copied && opened && (!layout || (ctrl(0x5a, 0x2c)
+            && (mode == "--layout-undo" || ctrl(0x59, 0x15))))
     } else if mode == "--hide-dimensions" {
         chord(0x10, 0x28, 0x150) && chord(0x10, 0x27, 0x14d)
             && ctrl(0x39, 0x0a) && ctrl(0x30, 0x0b)
@@ -763,7 +773,7 @@ fn main() -> io::Result<()> {
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };

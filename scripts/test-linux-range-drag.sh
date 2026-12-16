@@ -102,9 +102,17 @@ if [[ $kind == layout || $kind == widths || $kind == widths-heading || $kind == 
     xdotool key ctrl+s
     sleep 1
     cp "$book" "$layout/linux.xlsx"
+    if [[ $kind == layout ]]; then
+        xdotool key ctrl+z sleep .6 key ctrl+s sleep 1
+        cp "$book" "$layout/undo.xlsx"
+        xdotool key ctrl+y sleep .6 key ctrl+s sleep 1
+        cp "$book" "$layout/redo.xlsx"
+    fi
     fonts=()
     if [[ -n ${3:-} ]]; then fonts=(--portable-fonts); fi
-    for stage in source linux; do
+    stages=(source linux)
+    if [[ $kind == layout ]]; then stages+=(undo redo); fi
+    for stage in "${stages[@]}"; do
         "$1" "${fonts[@]}" --export-print "$layout/$stage.xlsx" "$layout/$stage.pdf"
     done
     python3 -B - "$layout" "$kind" <<'PY'
@@ -112,6 +120,9 @@ import runpy, sys
 from pathlib import Path
 checks = runpy.run_path("scripts/compare-pasted-dimensions.py")
 checks["check_edit"](Path(sys.argv[1]) / "linux.xlsx", sys.argv[2])
+if sys.argv[2] == "layout":
+    checks["check_edit"](Path(sys.argv[1]) / "undo.xlsx", "layout-undo")
+    checks["check_edit"](Path(sys.argv[1]) / "redo.xlsx", "layout")
 dx, dy, _ = checks["check_displacement"](Path(sys.argv[1]), sys.argv[2])
 print(f"E5 moved right {dx:.2f} pt, down {dy:.2f} pt")
 PY
