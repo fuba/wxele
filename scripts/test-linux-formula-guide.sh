@@ -122,6 +122,12 @@ check_formula '=textb' '"東京-本店","-")' 東京
 check_formula '=texta' '"東京-本店","-")' 本店
 check_formula '=agg' '14,6,C2:C5,2)' 300
 check_formula '=agg' '9,6,C2:C5,1/0)' 1000
+# Complete nested array functions and copy the resulting scalar values.
+check_formula '=SUM(vst' 'C2:C3,C4:C5))' 1000
+check_formula '=SUM(tak' 'SORT(C2:C5,1,-1),2))' 700
+check_formula '=INDEX(sortb' 'B2:B5,C2:C5,-1),2,1)' 山田
+check_formula '=INDEX(textsp' '"東京|中文|서울|Việt|😀","|"),1,4)' Việt
+check_formula '=SUM(chooseco' 'B2:C5,2))' 1000
 # With the formula committed, the same spot must offer quick aggregates again.
 xdotool key --delay 120 ctrl+Home Right Right Down Down Down Down Down
 sleep .45

@@ -25717,6 +25717,39 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn stacked_sales_and_multilingual_split_recalculate_after_xlsx_roundtrip() {
+        let mut app = app();
+        let doc = app.doc_mut();
+        let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+        for (row, col, input) in [
+            (1, 1, "5"), (2, 1, "8"), (1, 2, "10"), (2, 2, "40"),
+            (1, 4, "=TAKE(SORT(VSTACK(A1:B2,{9,20}),2,-1),2)"),
+            (1, 7, r#"=TEXTSPLIT("東京|中文|서울|Việt|😀","|")"#),
+            (3, 7, "=SORTBY(A1:B2,B1:B2,-1)"),
+            (6, 7, "=CHOOSECOLS(A1:B2,2,1)"),
+            (9, 7, "=HSTACK(A1:A2,B1:B2)"),
+        ] {
+            ss[0].ensure_cell(row, col).set_input(input.into());
+        }
+        doc.recalculate();
+        for (price, top, second) in [("60", "5", "40"), ("10", "8", "20")] {
+            let package = formats::xlsx::write(doc).unwrap();
+            *doc = formats::xlsx::read(package).unwrap();
+            let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+            ss[0].ensure_cell(1, 2).set_input(price.into());
+            doc.recalculate();
+            let Content::Sheets(ss) = &doc.content else { unreachable!() };
+            assert_eq!(ss[0].spill_ranges.get("D1"), Some(&(1, 4, 2, 5)));
+            for (addr, value) in [
+                ("D1", top), ("E2", second), ("G3", top), ("G6", price), ("H9", price),
+                ("G1", "東京"), ("H1", "中文"), ("I1", "서울"), ("J1", "Việt"), ("K1", "😀"),
+            ] {
+                assert_eq!(ss[0].cells[addr].display, value, "{addr}");
+            }
+        }
+    }
+
+    #[test]
     fn dynamic_sales_rank_extent_changes_after_repeated_xlsx_saves() {
         let mut app = app();
         let doc = app.doc_mut();

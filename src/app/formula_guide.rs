@@ -98,7 +98,7 @@ fn hint(input: &str) -> Option<(String, String)> {
     let label = match parts.get(arg).copied() {
         Some(s) if s != "…" => s.to_owned(),
         _ if parts.last() == Some(&"…") => {
-            let repeat = if name.ends_with("IFS") { 2 } else { 1 };
+            let repeat = if name.ends_with("IFS") || name == "SORTBY" { 2 } else { 1 };
             let offset = parts.len() - 1 - repeat;
             let n = arg - offset;
             parts[offset + n % repeat].replace('1', &(1 + n / repeat).to_string())
@@ -124,6 +124,13 @@ fn guides_follow_nested_calls_and_repeating_pairs() {
     assert_eq!(label("=SUM({1,2;3,4},表[金額,税込],"), "SUM  数値3");
     assert_eq!(label("=_xlfn.XLOOKUP(A1,B:B,C:C,"), "XLOOKUP  [見つからない場合]");
     assert_eq!(label("=_xlfn._xlws.FILTER(A:A,"), "FILTER  条件");
+    assert_eq!(label("=SORTBY(A1:C5,B1:B5,-1,"), "SORTBY  基準配列2");
+    assert_eq!(label("=SORTBY(A1:C5,B1:B5,-1,A1:A5,"), "SORTBY  [順序2]");
+    assert_eq!(label("=CHOOSECOLS(A1:F8,3,5,"), "CHOOSECOLS  列番号3");
+    assert_eq!(label("=TAKE(VSTACK(A1:B2,D1:E2),"), "TAKE  行数");
+    assert_eq!(label(r#"=TEXTSPLIT(A1,",",";",TRUE,0,"#), "TEXTSPLIT  [埋める値]");
+    assert_eq!(suggestions("=TAKE(vst", None), ["VSTACK"]);
+    assert_eq!(suggestions("=textsp", None), ["TEXTSPLIT"]);
     assert_eq!(label("=IFS(A1>0,1,A1<0,"), "IFS  結果2");
     assert_eq!(label(r#"=TEXTJOIN(",",TRUE,A1,B1,"#), "TEXTJOIN  文字列3");
     assert_eq!(label("=MAXIFS(D:D,A:A,1,B:B,"), "MAXIFS  条件2");
