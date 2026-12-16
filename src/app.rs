@@ -4524,6 +4524,67 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn protected_roster_checks_all_targets_before_applying_ruby() {
+        let mut app = app();
+        app.paste_sheet("非表示\tひひょうじ\n氏名\tよみ\n山田\tやまだ\n青木\tあおき", None);
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].hidden_rows.insert(1);
+        ss[0].extended_sheet_lock = true;
+        ss[0].ensure_cell(3, 1).style.unlocked = true;
+        let undo = app.tabs[0].undo.len();
+        let _ = app.update(Message::AddColumnRuby);
+        assert!(app.status.contains("A4"), "{}", app.status);
+        assert_eq!(app.tabs[0].undo.len(), undo);
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        assert!(!ss[0].cells["A3"].has_current_phonetic());
+        ss[0].ensure_cell(4, 1).style.unlocked = true;
+        let _ = app.update(Message::AddColumnRuby);
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        assert!(!ss[0].cells["A1"].has_current_phonetic());
+        assert!(!ss[0].cells["A2"].has_current_phonetic());
+        assert_eq!(ss[0].cells["A3"].phonetic_runs[0].text, "やまだ");
+        assert_eq!(ss[0].cells["A4"].phonetic_runs[0].text, "あおき");
+        ss[0].ensure_cell(4, 1).style.unlocked = false;
+        app.select_cells((4, 1), (4, 1));
+        let undo = app.tabs[0].undo.len();
+        let _ = app.update(Message::SheetShowPhonetics(false));
+        let _ = app.update(Message::RemoveSheetPhonetic);
+        assert_eq!(app.tabs[0].undo.len(), undo);
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        assert!(ss[0].cells["A4"].show_phonetic);
+        ss[0].allow_cell_formatting = true;
+        let _ = app.update(Message::SheetShowPhonetics(false));
+        let _ = app.update(Message::RemoveSheetPhonetic);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert!(!ss[0].cells["A4"].show_phonetic);
+        assert!(ss[0].cells["A4"].has_current_phonetic());
+    }
+
+    #[test]
+    fn roster_ruby_ribbon_and_edits_follow_the_same_filtered_rows() {
+        let mut app = app();
+        app.paste_sheet("氏名\tよみ\n山田\tやまだ\n青木\tあおき", None);
+        app.add_column_ruby().unwrap();
+        app.select_cells((3, 1), (3, 1));
+        let _ = app.update(Message::SheetShowPhonetics(false));
+        app.select_cells((2, 1), (3, 1));
+        app.filter = "山田".into();
+        app.filter_active = true;
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        let (any, all, _, mixed) = app.sheet_phonetic_ribbon_state(&ss[0]);
+        assert_eq!((any, all, mixed), (true, true, false));
+        let _ = app.update(Message::SheetShowPhonetics(false));
+        let _ = app.update(Message::SheetShowPhonetics(true));
+        app.select_cells((3, 1), (3, 1));
+        let _ = app.update(Message::SheetShowActivePhonetics(true));
+        let _ = app.update(Message::RemoveSheetPhonetic);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert!(ss[0].cells["A2"].show_phonetic);
+        assert!(!ss[0].cells["A3"].show_phonetic);
+        assert!(ss[0].cells["A3"].has_current_phonetic());
+    }
+
+    #[test]
     fn roster_column_ruby_roundtrip() {
         let mut app = app();
         app.paste_sheet("氏名\tよみ\n山田\tやまだ\n青木🦀\tあおき", None);
@@ -49970,7 +50031,9 @@ impl App {
                     ((top..=bottom).contains(&row) && (left..=right).contains(&col))
                         || anchors.contains(&position)
                 }),
-        ).filter(move |((row, _), _)| visible.as_ref().is_none_or(|rows| rows.contains(row)))
+        ).filter(move |(pos, _)| {
+            phonetic_passes_filter(sheet, *pos, visible.as_deref())
+        })
     }
 
     fn use_selected_source(&mut self, report_error: bool) {
@@ -50101,6 +50164,9 @@ impl App {
             if ((top..=bottom).contains(&row) && (left..=right).contains(&col))
                 || anchors.contains(&position)
             {
+                if !phonetic_passes_filter(sheet, position, filtered.as_deref()) {
+                    continue;
+                }
                 shown |= cell.show_phonetic;
                 hidden |= !cell.show_phonetic;
             } else if let Some(visible) =
@@ -70122,6 +70188,13 @@ impl App {
                 };
                 let index = self.sheet;
                 let (row, col) = self.selected;
+                if !self.selected_cell_editable(&sheets[index]) {
+                    return Task::none();
+                }
+                if let Err(error) = sheets[index].check_cell_write(row, col) {
+                    self.status = error;
+                    return Task::none();
+                }
                 let Some(cell) = sheets[index]
                     .cell(row, col)
                     .filter(|cell| cell.value_type == 2 && !cell.input.starts_with('='))
@@ -70277,7 +70350,7 @@ impl App {
                 self.sheet_phonetic_font_drafts_dirty[2] = true;
             }
             Message::ToggleSheetPhonetic(emphasis) => {
-                if self.doc().read_only || self.on_chart_sheet() {
+                if self.doc().read_only || self.on_chart_sheet() || self.reject_protected_formatting() {
                     return Task::none();
                 }
                 if let Some(task) = self.rejected_cell_input() {
@@ -70321,7 +70394,7 @@ impl App {
                 self.apply_sheet_phonetic_fonts(changes);
             }
             Message::SetSheetPhoneticDefault => {
-                if self.doc().read_only || self.on_chart_sheet() {
+                if self.doc().read_only || self.on_chart_sheet() || self.reject_protected_formatting() {
                     return Task::none();
                 }
                 if let Some(task) = self.rejected_cell_input() {
@@ -70357,7 +70430,7 @@ impl App {
             | Message::ApplySheetPhoneticFont
             | Message::ApplySheetPhoneticColor
             | Message::ResetSheetPhoneticFont => {
-                if self.doc().read_only || self.on_chart_sheet() {
+                if self.doc().read_only || self.on_chart_sheet() || self.reject_protected_formatting() {
                     return Task::none();
                 }
                 if let Some(task) = self.rejected_cell_input() {
@@ -70485,7 +70558,7 @@ impl App {
                 self.apply_sheet_phonetic_fonts(changes);
             }
             Message::SheetPhoneticAlignment(_) | Message::SheetPhoneticType(_) => {
-                if self.doc().read_only || self.on_chart_sheet() {
+                if self.doc().read_only || self.on_chart_sheet() || self.reject_protected_formatting() {
                     return Task::none();
                 }
                 if let Some(task) = self.rejected_cell_input() {
@@ -70556,7 +70629,7 @@ impl App {
                 self.persist();
             }
             Message::SheetShowPhonetics(value) | Message::SheetShowActivePhonetics(value) => {
-                if self.doc().read_only {
+                if self.doc().read_only || self.reject_protected_formatting() {
                     return Task::none();
                 }
                 if let Some(task) = self.rejected_cell_input() {
@@ -70569,6 +70642,9 @@ impl App {
                 let index = self.sheet;
                 let sheet = &sheets[index];
                 let positions: Vec<_> = if matches!(message, Message::SheetShowActivePhonetics(_)) {
+                    if !self.selected_cell_editable(sheet) {
+                        return Task::none();
+                    }
                     sheet
                         .cell(self.selected.0, self.selected.1)
                         .filter(|cell| cell.has_current_phonetic() && cell.show_phonetic != value)
@@ -75424,6 +75500,15 @@ fn is_phonetic_anchor(sheet: &Sheet, (row, col): (u32, u32)) -> bool {
     sheet
         .merged_area_at(row, col)
         .is_none_or(|(top, left, _, _)| (top, left) == (row, col))
+}
+
+fn phonetic_passes_filter(
+    sheet: &Sheet,
+    position: (u32, u32),
+    filtered: Option<&std::collections::BTreeSet<u32>>,
+) -> bool {
+    // Explicitly hidden rows can still be formatted when no view filter is active.
+    filtered.is_none() || visible_phonetic_position(sheet, position, filtered).is_some()
 }
 
 fn visible_phonetic_position(

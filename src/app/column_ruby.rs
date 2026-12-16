@@ -54,6 +54,10 @@ impl App {
             return Err("両方の列を表示してください".into());
         }
         let visible = self.filtered_sheet_rows(sheet);
+        let first_visible = match &visible {
+            Some(rows) => rows.range(top..=bottom).copied().find(|&row| sheet.row_height(row) > 0.),
+            None => sheet.visible_row_bounds(top, bottom).map(|(row, _)| row),
+        };
         let mut changes = Vec::new();
         for (key, cell) in &sheet.cells {
             let Some((row, col)) = parse_address(key) else {
@@ -75,7 +79,7 @@ impl App {
             let reading = source.display.trim();
             if source.value_type != 2
                 || reading.is_empty()
-                || (row == top
+                || (Some(row) == first_visible
                     && matches!(
                         cell.display.trim(),
                         "氏名" | "名前" | "名称" | "親文字" | "商品名"
@@ -106,6 +110,7 @@ impl App {
             {
                 return Err(format!("{} 行目の結合を解除してください", row));
             }
+            sheet.check_cell_write(row, left)?;
             changes.push((row, runs));
         }
         let count = changes.len();
