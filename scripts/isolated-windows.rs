@@ -112,7 +112,7 @@ fn delay(ms: u64) {
     std::thread::sleep(std::time::Duration::from_millis(ms));
 }
 fn paste_mode(mode: &str) -> bool {
-    matches!(mode, "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
+    matches!(mode, "--paste-formats" | "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
 }
 
 // A private desktop alone shares the station clipboard. Never fall back to
@@ -566,7 +566,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             return false;
         }
     }
-    let modified_key = |modifier: usize, key, scan: isize, shift: bool| {
+    let modified_key = |modifier: usize, key, scan: isize, shift: bool, alt: bool| {
         let (left, code) = match modifier {
             0x10 => (0xa0, 0x2a), // Shift
             0x11 => (0xa2, 0x1d), // Ctrl
@@ -579,6 +579,10 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         let mut keys = [0u8; 256];
         keys[modifier] = 128;
         keys[left] = 128;
+        if alt {
+            keys[0x12] = 128;
+            keys[0xa4] = 128;
+        }
         if shift {
             keys[0x10] = 128;
             keys[0xa0] = 128;
@@ -593,6 +597,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             SendMessageTimeoutW(w, msg, vk, data, 2, 1500, null_mut()) != 0
         };
         let pressed = send(0x100, modifier, 1 | (code << 16))
+            && (!alt || send(0x100, 0x12, 0x380001))
             && (!shift || send(0x100, 0x10, 0x2a0001))
             && SetKeyboardState(keys.as_ptr()) != 0
             && send(0x100, key, 1 | (scan << 16));
@@ -601,13 +606,35 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         let cleared = SetKeyboardState([0; 256].as_ptr()) != 0;
         // Finish releasing the modifier before detaching the private queues.
         let modifier_up = (!shift || send(0x101, 0x10, 0xc02a0001))
+            && (!alt || send(0x101, 0x12, 0xc0380001))
             && send(0x101, modifier, 0xc0000001 | (code << 16));
         delay(350);
         AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared && pressed && released && modifier_up
     };
-    let chord = |modifier, key, scan| modified_key(modifier, key, scan, false);
+    let chord = |modifier, key, scan| modified_key(modifier, key, scan, false, false);
     let ctrl = |key, scan| chord(0x11, key, scan);
-    let filled = if target.private {
+    let filled = if target.private && mode == "--paste-formats" {
+        let copied = (0..3).all(|_| chord(0x10, 0x27, 0x14d))
+            && ctrl(0x43, 0x2e);
+        delay(450);
+        copied && [(2, 1), (4, 3)].into_iter().all(|(row, option)| {
+            if !ctrl(0x24, 0x147) {
+                return false;
+            }
+            for _ in 0..row {
+                press(0x28, 0x150);
+            }
+            if !modified_key(0x11, 0x56, 0x2f, false, true) {
+                return false;
+            }
+            for _ in 0..option {
+                press(0x28, 0x150);
+            }
+            press(13, 28);
+            delay(450);
+            true
+        })
+    } else if target.private {
         let rows = mode.starts_with("--heights");
         let (arrow, scan) = if rows { (0x28, 0x150) } else { (0x27, 0x14d) };
         let layout = matches!(mode, "--layout" | "--layout-undo");
@@ -645,7 +672,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         chord(0x10, 0x28, 0x150) && chord(0x10, 0x27, 0x14d)
             && ctrl(0x39, 0x0a) && ctrl(0x30, 0x0b)
     } else if mode == "--format-percent" {
-        modified_key(0x11, 0x35, 0x06, true)
+        modified_key(0x11, 0x35, 0x06, true, false)
     } else if mode == "--style-date" {
         ctrl(0x42, 0x30)
     } else if mode == "--freeze-dynamic" {
@@ -685,7 +712,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         }
         press(13, 28);
         delay(500);
-        opened && modified_key(0x11, 0x4c, 0x26, true)
+        opened && modified_key(0x11, 0x4c, 0x26, true, false)
     } else if mode == "--sales-filter-key" {
         let opened = chord(0x12, 0x28, 0x150);
         // Home, Down, Enter chooses Tiếng Việt. Edit its quantity in B4.
@@ -773,7 +800,7 @@ fn main() -> io::Result<()> {
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };

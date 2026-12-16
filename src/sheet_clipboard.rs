@@ -793,6 +793,9 @@ impl PartialSource<'_> {
                 }
             }
         }
+        if changed {
+            document.dirty = true;
+        }
         Ok(changed.then_some(area))
     }
 }
@@ -876,8 +879,12 @@ fn internal_paste_converts_dates_and_frozen_results_but_keeps_formulas_and_times
     let copy = CopyBuffer::copy(&source, 0, (1, 1, 1, 6)).unwrap();
     let mut dest = Document::new(Kind::Spreadsheet);
     copy.paste(&mut dest, 0, (2, 1), false).unwrap();
+    dest.dirty = false;
     copy.paste_part(&mut dest, 0, (20, 1, 20, 1), PastePart::ValueFormat, None).unwrap();
+    assert!(dest.dirty);
+    dest.dirty = false;
     copy.paste_part(&mut dest, 0, (21, 1, 21, 1), PastePart::FormulaFormat { same_document: false }, None).unwrap();
+    assert!(dest.dirty);
     copy.paste_part(&mut dest, 0, (3, 1, 4, 6), PastePart::Value, None).unwrap();
     copy.paste_part(&mut dest, 0, (12, 1, 12, 1), PastePart::TransposedValue, None).unwrap();
     copy.paste_transposed(&mut dest, 0, (6, 1, 6, 1), (6, 1), false, None).unwrap();

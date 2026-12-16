@@ -97,6 +97,27 @@ PY
     fi
     exit 0
 fi
+if [[ ${2:-} == number-formats ]]; then
+    folder=${3:-"$scratch/formats"}
+    mkdir "$folder"
+    python3 -B scripts/compare-paste-formats.py create "$folder/source.xlsx"
+    cp "$folder/source.xlsx" "$folder/linux.xlsx"
+    launch "$folder/linux.xlsx"
+    keys ctrl+Home shift+Right shift+Right shift+Right ctrl+c
+    keys ctrl+Home Down Down
+    keys ctrl+alt+v
+    keys Down Return
+    keys ctrl+Home Down Down Down Down
+    xdotool mousemove --window "$window" 34 67 sleep .2 click 3 sleep .45
+    keys Down Down Down Return
+    keys ctrl+s
+    sleep 1
+    fonts=()
+    if [[ -n ${3:-} ]]; then fonts=(--portable-fonts); fi
+    "$binary" "${fonts[@]}" --export-print "$folder/linux.xlsx" "$folder/linux.pdf"
+    python3 -B scripts/compare-paste-formats.py check "$folder/linux.xlsx" "$folder/linux.pdf"
+    exit 0
+fi
 if [[ ${2:-} == date-system ]]; then
     python3 - "$scratch/source.xlsx" <<'PY'
 import sys, zipfile

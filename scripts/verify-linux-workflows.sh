@@ -100,6 +100,7 @@ run_case print-fit titles "" xls
 run_case paste-values keyboard
 run_case paste-values saved-filter
 run_case paste-values date-system
+run_case paste-values number-formats
 run_case paste-values formulas
 for mode in protected protected-format protected-rapid menu-styles menu-layout menu-values menu-values-text menu-nonblank menu-nonblank-text menu-transpose-text menu-transpose menu-transpose-values menu-formulas menu-insert-rows menu-insert-columns; do
     run_case paste-values "$mode"
