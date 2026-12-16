@@ -4551,11 +4551,23 @@ fn normalize_generated_doc_projection(package: &mut Package) -> Result<()> {
     root.children.retain(|n| !matches!(n, Node::Text(t) if t.trim().is_empty()));
     let body = root.child_ns_mut("body", W).ok_or(FALLBACK)?;
     body.children.retain(|n| !matches!(n, Node::Text(t) if t.trim().is_empty()));
-    if body.child_ns("sectPr", W).is_none() {
+    if body.child_ns("sectPr", W).is_none_or(|section| {
+        section.child_ns("pgSz", W).is_none() || section.child_ns("pgMar", W).is_none()
+    }) {
         let defaults = docx::write(&Document::new(Kind::Document))?.get(PART)?;
         let section = defaults.child_ns("body", W)
             .and_then(|b| b.child_ns("sectPr", W)).ok_or(FALLBACK)?;
-        body.push(section.clone());
+        if let Some(explicit) = body.child_ns_mut("sectPr", W) {
+            // Paper size and margins can independently use document defaults.
+            for name in ["pgSz", "pgMar"] {
+                if explicit.child_ns(name, W).is_none() {
+                    explicit.push(section.child_ns(name, W).ok_or(FALLBACK)?.clone());
+                }
+            }
+            docx::order_section_properties(explicit);
+        } else {
+            body.push(section.clone());
+        }
     }
     for paragraph in body
         .elements_mut()
@@ -6702,6 +6714,38 @@ fn generated_doc_writes_wide_styled_table_rows_to_the_data_stream() {
     assert_eq!(cells[15].borders[0].as_ref().unwrap().style, "double");
     assert_eq!(cells[0].margins, [3.; 4]);
     assert_eq!(cells[15].margins, [6.; 4]);
+}
+
+#[test]
+fn generated_table_accepts_missing_paper_or_margins_and_preserves_explicit_geometry() {
+    use crate::formats::docx_tables;
+    for missing in ["pgSz", "pgMar"] {
+        let mut doc = Document::new(Kind::Document);
+        doc.set_text("納品一覧\n以上");
+        docx_tables::insert(&mut doc, 0, 2, 3).unwrap();
+        let mut package = docx::write(&doc).unwrap();
+        let mut root = package.get("word/document.xml").unwrap();
+        let section = root.child_mut("body").unwrap().child_mut("sectPr").unwrap();
+        section.child_mut("pgSz").unwrap().set("w:w", "10500");
+        section.child_mut("pgMar").unwrap().set("w:left", "1140");
+        section.remove_ns(missing, WORD_NS);
+        package.put("word/document.xml", &root);
+        let mut source = docx::read(package).unwrap();
+        let expected = source.print.clone();
+        let path = std::env::temp_dir().join(format!("wxele-{}.doc", new_chart_id()));
+        crate::formats::save(&mut source, &path).unwrap();
+        let saved = crate::formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(saved.print.page_margins(), expected.page_margins());
+        let (w, h) = saved.print.size();
+        let (ew, eh) = expected.size();
+        assert!((w - ew).abs() < 0.026 && (h - eh).abs() < 0.026);
+        if missing == "pgMar" {
+            assert_eq!(w, 525.);
+        } else {
+            assert_eq!(saved.print.page_margins().left, 57.);
+        }
+    }
 }
 
 #[test]

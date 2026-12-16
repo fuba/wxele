@@ -471,6 +471,10 @@
 
 ## 0.4 の文書編集
 
+- e8a59003 の後に、用紙と余白の片方だけが指定された表入り文書の旧 DOC 保存を修正。Linux 仮想画面で `scripts/test-linux-word-gaps.sh` の第3引数に `--default-margins` を指定し、余白を省略した納品一覧の保存と再読込を確認。既定の余白を明記した版と両ページの描画命令とプレビューが一致。
+
+- e8a59003 の Windows・Linux x64 配布版で、同梱フォントと ja-JP を使い PDF 63件の描画命令とプレビュー188枚が一致。うち DOCX と旧 DOC の納品一覧は Linux 仮想画面で別名保存した同じ帳票。1ページ目24行、2ページ目16行の明細、両ページの見出し、左90ポイント・右20％の空き幅を確認。Linux で `bash scripts/test-linux-word-gaps.sh <実行ファイル> <新規出力先>`、Windows で `python -X utf8 -B scripts/check-word-gaps.py <Linux出力先> --binary <実行ファイル> --output <比較出力先> --reference <Linux出力先>` を使う。Microsoft Word の実機出力とは未比較。
+
 - DOCX と旧 DOC の表で、行頭と行末の空き幅を考慮して印刷。テスト `omitted_row_widths_keep_repeated_headings_and_printed_rules_aligned` で、明細40行、左90ポイント、右20％の自動幅の表を DOCX 保存後に開き、旧 DOC に変換して再読込。複数ページの繰り返し見出しと明細の位置、各ページの文字列と罫線の描画指定を Wxele 内で比較する。
 
 - 6041ed1c の Windows x64 配布版で scripts/test-windows-isolated.py --word-history-only を実施。隔離したウィンドウステーションで案内状の宛先を 1 に変更し、取り消して 2 で再置換。取り消しとやり直しの後で 3 を追記し、DOCX と Wxele 生成の DOC を保存して開き直すと宛先だけが 23 になった。Linux x64 では仮想画面で文書の書式操作、部分ルビを含む表貼り付け、PPTX と PPT の編集履歴を確認。両 OS の同梱フォントで印刷命令 61 件とプレビュー画像 184 枚が一致。macOS と Microsoft Office 実機の比較は未実施。
