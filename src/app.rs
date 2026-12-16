@@ -11522,6 +11522,57 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn disjoint_clear_validates_every_area_and_undoes_once() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        let sheet = &mut ss[0];
+        for col in 1..=3 {
+            let cell = sheet.ensure_cell(1, col);
+            cell.set_user_input(col.to_string());
+            cell.style.bold = true;
+            cell.style.unlocked = col == 3;
+        }
+        sheet.extended_sheet_lock = true;
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let pick = |app: &mut App| {
+            let _ = app.update(Message::GridSelect(1, 1));
+            let _ = app.update(Message::GridAddSelection(1, 3));
+            let _ = app.update(Message::GridFinishDrag(None));
+        };
+        let state = |app: &App| {
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            [1,2,3].map(|col| {
+                let cell = ss[0].cell(1,col).unwrap();
+                (cell.input.clone(), cell.style.bold)
+            })
+        };
+        pick(&mut app);
+        let before = state(&app);
+        let history = app.tabs[0].undo.len();
+        let _ = app.update(Message::Clear);
+        assert_eq!(state(&app), before);
+        assert_eq!(app.tabs[0].undo.len(), history);
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].extended_sheet_lock = false;
+        ss[0].result_ranges.insert("A1".into(), (1,1,2,1));
+        let _ = app.update(Message::Clear);
+        assert_eq!(state(&app), before);
+        assert_eq!(app.tabs[0].undo.len(), history);
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].result_ranges.clear();
+        let _ = app.update(Message::Clear);
+        assert_eq!(state(&app), [(String::new(),true), before[1].clone(), (String::new(),true)]);
+        let _ = app.update(Message::Undo);
+        assert_eq!(state(&app), before);
+        pick(&mut app);
+        let _ = app.update(Message::ClearCellFormatting);
+        assert_eq!(state(&app), [("1".into(),false), before[1].clone(), ("3".into(),false)]);
+        let _ = app.update(Message::Undo);
+        assert_eq!(state(&app), before);
+    }
+
+    #[test]
     fn clearing_search_filtered_selection_preserves_nonmatching_rows_and_undo() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -51198,6 +51249,12 @@ impl App {
         };
     }
 
+    fn selected_areas(&self) -> Vec<PrintArea> {
+        let mut areas = self.extra_areas.clone();
+        areas.push(self.selected_range());
+        areas
+    }
+
     fn selected_range(&self) -> (u32, u32, u32, u32) {
         let area = grid_rect(self.selected, self.end);
         if self.selected != self.end
@@ -58256,8 +58313,7 @@ impl App {
                             self.status = "切り取りは連続した範囲を選んでください".into();
                             return Task::none();
                         }
-                        let mut areas = self.extra_areas.clone();
-                        areas.push(self.selected_range());
+                        let areas = self.selected_areas();
                         CopyBuffer::copy_areas(self.doc(), self.sheet, &areas, visible.as_deref(), snapshot)
                     } else if snapshot {
                         CopyBuffer::copy_visible_values(
@@ -60592,25 +60648,31 @@ impl App {
                     return Task::none();
                 };
                 let sheet = &sheets[self.sheet];
-                let (top, left, bottom, right) = self.selected_range();
+                let areas = self.selected_areas();
                 let (rows, columns) = self.doc().sheet_cell_limits();
                 let visible = self.filtered_sheet_rows(sheet);
                 let allowed = |row: &u32, excluded: &std::collections::BTreeSet<u32>| {
                     !excluded.contains(row) && visible.as_ref().is_none_or(|rows| rows.contains(row))
                 };
-                let clear_rows = left == 1 && right == columns;
-                // Removing the column default would also restyle excluded records.
-                let clear_columns = visible.is_none() && sheet.filtered_print_rows.is_empty()
-                    && top == 1 && bottom == rows;
-                let clears_defaults = (clear_rows
-                    && sheet.row_styles.range(top..=bottom).any(|(row, _)| allowed(row, &sheet.filtered_print_rows)))
-                    || (clear_columns && sheet.column_styles.range(left..=right).next().is_some());
+                let clear_row = |row: u32| areas.iter().any(|&(top, left, bottom, right)| {
+                    left == 1 && right == columns && (top..=bottom).contains(&row)
+                });
+                // Removing a column default would also restyle filtered-out records.
+                let clear_column = |col: u32| visible.is_none() && sheet.filtered_print_rows.is_empty()
+                    && areas.iter().any(|&(top, left, bottom, right)| {
+                        top == 1 && bottom == rows && (left..=right).contains(&col)
+                    });
+                let cleared_rows: std::collections::BTreeSet<_> = sheet.row_styles.keys().copied()
+                    .filter(|r| clear_row(*r) && allowed(r, &sheet.filtered_print_rows)).collect();
+                let cleared_columns: std::collections::BTreeSet<_> = sheet.column_styles.keys().copied()
+                    .filter(|c| clear_column(*c)).collect();
+                let clears_defaults = !cleared_rows.is_empty() || !cleared_columns.is_empty();
                 if clears_defaults && sheet.cells_protected() {
                     self.status = "保護中は行・列の既定書式を解除できません".into();
                     return Task::none();
                 }
-                let merge_anchors =
-                    crate::cells::intersecting_merge_anchors(sheet, (top, left, bottom, right));
+                let merge_anchors: std::collections::BTreeSet<_> = areas.iter()
+                    .flat_map(|&area| crate::cells::intersecting_merge_anchors(sheet, area)).collect();
                 let default = Cell::default().style;
                 let updates = sheet
                     .cells
@@ -60618,19 +60680,19 @@ impl App {
                     .filter_map(|(address, cell)| {
                         let (row, col) = parse_address(address)?;
                         if !allowed(&row, &sheet.filtered_print_rows) || !(merge_anchors.contains(&(row, col))
-                            || (top..=bottom).contains(&row) && (left..=right).contains(&col))
+                            || areas.iter().any(|&(t,l,b,r)| (t..=b).contains(&row) && (l..=r).contains(&col)))
                         {
                             return None;
                         }
                         let inherited = sheet
                             .row_styles
                             .get(&row)
-                            .filter(|_| !(clear_rows && (top..=bottom).contains(&row)))
+                            .filter(|_| !cleared_rows.contains(&row))
                             .or_else(|| {
                                 sheet
                                     .column_styles
                                     .get(&col)
-                                    .filter(|_| !(clear_columns && (left..=right).contains(&col)))
+                                    .filter(|_| !cleared_columns.contains(&col))
                             })
                             .unwrap_or(&default);
                         let mut next = inherited.clone();
@@ -60646,15 +60708,11 @@ impl App {
                 let index = self.sheet;
                 if let Content::Sheets(sheets) = &mut self.doc_mut().content {
                     let sheet = &mut sheets[index];
-                    if clear_rows {
-                        sheet
-                            .row_styles
-                            .retain(|row, _| !allowed(row, &sheet.filtered_print_rows) || !(top..=bottom).contains(row));
+                    for row in cleared_rows {
+                        sheet.row_styles.remove(&row);
                     }
-                    if clear_columns {
-                        sheet
-                            .column_styles
-                            .retain(|column, _| !(left..=right).contains(column));
+                    for col in cleared_columns {
+                        sheet.column_styles.remove(&col);
                     }
                     for (address, style) in updates {
                         let cell = sheet.cells.get_mut(&address).expect("existing cell");
@@ -60677,7 +60735,7 @@ impl App {
                     return Task::none();
                 };
                 let anchor = address(top, left);
-                if sheets[si].fixed_arrays.contains(&anchor)
+                if self.extra_areas.is_empty() && sheets[si].fixed_arrays.contains(&anchor)
                     && sheets[si].result_ranges.get(&anchor) == Some(&(top, left, bottom, right))
                 {
                     if let Err(error) = self.commit_array(true) {
@@ -60685,17 +60743,23 @@ impl App {
                     }
                     return self.resume_grid_entry(quick_entry);
                 }
-                if let Err(error) = sheets[si].check_result_range((top, left, bottom, right)) {
-                    self.status = error;
-                    return Task::none();
+                let areas = self.selected_areas();
+                // Validate every rectangle before touching any input or history.
+                for &area in &areas {
+                    if let Err(error) = sheets[si].check_result_range(area) {
+                        self.status = error;
+                        return Task::none();
+                    }
                 }
                 let filtered = self.filtered_sheet_rows(&sheets[si]);
-                let covered = crate::cells::merge_cover(&sheets[si], (top, left, bottom, right));
+                let bounds = areas.iter().fold((top, left, bottom, right), |(a,b,c,d), &(t,l,z,r)| {
+                    (a.min(t), b.min(l), c.max(z), d.max(r))
+                });
+                let covered = crate::cells::merge_cover(&sheets[si], bounds);
                 let target = |address: &str, cell: &Cell, excluded: &std::collections::BTreeSet<u32>| {
                     (!cell.input.is_empty() || cell.phonetic_text.is_some())
                         && parse_address(address).is_some_and(|(row, col)| {
-                            (top..=bottom).contains(&row)
-                                && (left..=right).contains(&col)
+                            areas.iter().any(|&(t,l,b,r)| (t..=b).contains(&row) && (l..=r).contains(&col))
                                 && !covered(row, col)
                                 && !excluded.contains(&row)
                                 && filtered.as_ref().is_none_or(|rows| rows.contains(&row))

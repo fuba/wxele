@@ -71,4 +71,21 @@ assert cells["D3"]["value"] == "100" and styles["D3"] == styles["A3"]
 assert cells["E3"]["value"] == "10" and styles["E3"] == styles["C3"]
 assert styles.get("C2", (False, False)) == (sys.argv[2] == "drag",) * 2
 PY
+# A single Delete must skip B3 and retain the formatting on both cleared cells.
+xdotool key Escape sleep .3 mousemove --window "$window" 80 208 sleep .3 click 1 sleep .5
+xdotool keydown ctrl sleep .3 mousemove --window "$window" 205 208 sleep .3 click 1 sleep .4 keyup ctrl
+xdotool key Delete sleep .6 key ctrl+s sleep 1
+"$1" --inspect "$book" >"$scratch/cleared"
+xdotool key ctrl+z sleep .6 key ctrl+s sleep 1
+"$1" --inspect "$book" >"$scratch/undone"
+python3 - "$scratch/result" "$scratch/cleared" "$scratch/undone" <<'PY'
+import json, sys
+before, cleared, undone = [json.load(open(p))["content"]["Sheets"][0]["cells"] for p in sys.argv[1:]]
+for key in ("A3", "B3", "C3", "D3", "E3"):
+    assert cleared[key]["input"] == ("" if key in ("A3","C3") else before[key]["input"]), key
+    assert cleared[key]["style"] == before[key]["style"], key
+    assert undone[key]["input"] == before[key]["input"], key
+    assert undone[key]["style"] == before[key]["style"], key
+print("Delete cleared only A3 and C3, kept styles and one undo restored both")
+PY
 ISOLATED
