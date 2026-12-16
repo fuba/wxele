@@ -188,6 +188,7 @@ run_case unfilter table
 run_case unfilter protected-sheet
 run_case unfilter protected-table
 run_case auto-sum aggregates
+run_case auto-sum separated
 run_case auto-sum fragmented-average
 run_case auto-sum fragmented-min
 run_case auto-sum fragmented-max

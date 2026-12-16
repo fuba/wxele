@@ -12096,6 +12096,50 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn separated_totals_preserve_intervening_formulas_and_undo_together() {
+        let mut app = app();
+        app.paste_sheet("品名\t数量\t単位\t金額\n桃\t2\t個\t300\n梨\t3\t袋\t750\n合計\t\t=B4+D4\t残す", None);
+        app.select_cells((1, 1), (3, 4));
+        assert!(app.insert_auto_sum().unwrap_err().contains("D4"));
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        assert!(sheets[0].cell(4, 2).is_none_or(|c| c.input.is_empty()));
+        sheets[0].ensure_cell(4, 4).set_input(String::new());
+        app.doc_mut().recalculate();
+        app.insert_auto_sum().unwrap();
+        assert_eq!(app.selected_range(), (4, 2, 4, 2));
+        for ext in ["xlsx", "xls"] {
+            let path = std::env::temp_dir().join(format!("{}.{ext}", crate::model::new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(sheets) = &doc.content else { panic!() };
+            let cells = &sheets[0].cells;
+            assert_eq!(cells["B4"].number(), Some(5.));
+            assert_eq!(cells["C4"].input, if ext == "xls" { "=(B4+D4)" } else { "=B4+D4" });
+            assert_eq!(cells["C4"].number(), Some(1055.));
+            assert_eq!(cells["D4"].number(), Some(1050.));
+        }
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        for col in [2, 4] {
+            assert!(sheets[0].cell(4, col).is_none_or(|c| c.input.is_empty()));
+        }
+        assert_eq!(sheets[0].cells["C4"].input, "=B4+D4");
+    }
+
+    #[test]
+    fn separated_totals_report_only_visible_results() {
+        let mut app = app();
+        app.paste_sheet("East\t2\t個\t300\nWest\t8\t袋\t90\nEast\t3\t箱\t750", None);
+        let _ = app.update(Message::Filter("@A=East".into()));
+        let _ = app.update(Message::ApplyFilter);
+        app.select_cells((1, 1), (3, 4));
+        app.insert_auto_sum().unwrap();
+        assert!(app.status.contains("B4 = 5") && app.status.contains("D4 = 1050"), "{}", app.status);
+        assert!(!app.status.contains("C4"));
+    }
+
+    #[test]
     fn auto_sum_keeps_filtered_references_across_reload() {
         let mut app = app();
         app.paste_sheet("East\t2\t10\nWest\t8\t90\nEast\t3\t20\nEast\t4\t30\nWest\t12\t80\nWest", None);

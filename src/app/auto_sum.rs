@@ -347,9 +347,8 @@ fn plan(
     }
     let mut formulas = Vec::new();
     for (column, start) in starts {
-        if column != first + formulas.len() as u32 {
-            return Err(format!("{item}の列を連続して選択してください"));
-        }
+        // Empty slots identify skipped columns, never empty values to paste.
+        formulas.resize((column - first) as usize, String::new());
         check(dest, column)?;
         inputs[&column].queue_format(op, (dest, column), formats);
         formulas.push(if let Some(rows) = visible {
@@ -360,6 +359,53 @@ fn plan(
         });
     }
     Ok(((dest, first), formulas.join("\t")))
+}
+
+// Write separated totals to the working copy in a single recalculation.
+// Never paste a rectangle across unrelated notes, formulas or locked cells.
+fn write_separated_totals(
+    doc: &mut Document,
+    index: usize,
+    (row, first): PointRC,
+    formulas: &str,
+    targets: &mut Vec<crate::model::PrintArea>,
+) -> crate::Result<()> {
+    let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+    let sheet = &sheets[index];
+    let mut compiler = doc.is_legacy_xls()
+        .then(|| formats::XlsFormulaCompiler::for_document(doc, sheets))
+        .transpose()?;
+    let entries = formulas.split('\t').enumerate()
+        .filter(|(_, formula)| !formula.is_empty())
+        .map(|(offset, formula)| (first + offset as u32, formula));
+    for (column, formula) in entries.clone() {
+        sheet.check_cell_write(row, column)?;
+        if let Some(compiler) = &mut compiler {
+            compiler.check_cell(formula, &sheet.name, row, column)?;
+        }
+    }
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    let sheet = &mut sheets[index];
+    for (column, formula) in entries {
+        let cell = sheet.ensure_cell(row, column);
+        if cell.phonetic_text.is_some() {
+            cell.clear_phonetic();
+        }
+        cell.set_user_input(formula.to_owned());
+        if cell.show_phonetic || cell.style.wrap {
+            sheet.track_cell_autofit_row(row, column);
+        }
+        if let Some(last) = targets.last_mut()
+            && last.0 == row && last.3 + 1 == column
+        {
+            last.3 = column;
+        } else {
+            targets.push((row, column, row, column));
+        }
+    }
+    doc.dirty = true;
+    doc.recalculate();
+    Ok(())
 }
 
 impl App {
@@ -434,7 +480,11 @@ impl App {
                 formulas = format!("{prefix}\t={}", op.expression(&range, subtotal, mixed));
             }
             apply_formats(&mut next, self.sheet, &mut formats);
-            targets.push(crate::sheet_clipboard::paste_text(&mut next, self.sheet, at, &formulas)?);
+            if formulas.contains("\t\t") {
+                write_separated_totals(&mut next, self.sheet, at, &formulas, &mut targets)?;
+            } else {
+                targets.push(crate::sheet_clipboard::paste_text(&mut next, self.sheet, at, &formulas)?);
+            }
         }
         for &target in &targets {
             self.validate_transfer(&next, target, None)?;
@@ -454,7 +504,7 @@ impl App {
             let Content::Sheets(ss) = &self.doc().content else {
                 unreachable!()
             };
-            let totals = (col..=right)
+            let totals = targets.iter().flat_map(|area| area.1..=area.3)
                 .take(4)
                 .map(|c| {
                     format!(
@@ -469,7 +519,7 @@ impl App {
                 .join("、");
             format!(
                 "表示行の{op}（参照行固定） {totals}{}",
-                if right - col >= 4 { " ほか" } else { "" }
+                if targets.iter().map(|a| a.3 - a.1 + 1).sum::<u32>() > 4 { " ほか" } else { "" }
             )
         } else if subtotal {
             "絞り込み済みの列に SUBTOTAL を挿入しました（非表示の行を除く）".into()

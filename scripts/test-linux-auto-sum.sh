@@ -20,6 +20,9 @@ PICKER
 chmod +x "$scratch/zenity"
 printf '商品,数量,金額\n鉛筆,2,300\n手帳,3,750\n' >"$scratch/input.csv"
 book="$scratch/input.csv"
+if [[ ${2:-} == separated ]]; then
+    printf '商品,数量,単位,金額\n鉛筆,2,本,300\n手帳,3,冊,750\n合計,,税込,\n' >"$book"
+fi
 if [[ ${2:-} == saved-filter || ${2:-} == filtered-tail ]]; then
     book="$scratch/filtered.xlsx"
     python3 -B scripts/saved_filter_fixture.py create "$book" "$2"
@@ -97,6 +100,25 @@ xdotool windowsize --sync "$window" "$width" 940
 sum_x=$((width - 40))
 aggregate_x=$((width - 126))
 sleep 1
+if [[ ${2:-} == separated ]]; then
+    xdotool key --delay 170 ctrl+Home shift+Right shift+Right shift+Right shift+Down shift+Down alt+equal
+    sleep .6
+    xdotool key --delay 300 ctrl+z ctrl+y
+    sleep .5
+    xdotool key ctrl+s
+    sleep 1
+    "$binary" --inspect "$scratch/book.xlsx" >"$scratch/book.json"
+    python3 - "$scratch/book.json" <<'CHECK_TOTALS'
+import json, sys
+cells = json.load(open(sys.argv[1]))["content"]["Sheets"][0]["cells"]
+for col, total in [("B", "5"), ("D", "1050")]:
+    cell = cells[col + "4"]
+    assert cell["input"] == f"=SUM({col}2:{col}3)" and cell["value"] == total, cell
+assert cells["A4"]["input"] == "合計" and cells["C4"]["input"] == "税込"
+print("Separated sums, labels and undo/redo verified after reopening")
+CHECK_TOTALS
+    exit 0
+fi
 if [[ ${2:-} == fragmented-* ]]; then
     xdotool windowsize --sync "$window" 1280 720
     sleep .6
