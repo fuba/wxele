@@ -12662,6 +12662,31 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn horizontal_paging_uses_scrollable_columns_and_keeps_the_anchor() {
+        use keyboard::{key::Named, Key, Modifiers};
+        let mut app = app();
+        app.grid_scroll_page.set((12, 3));
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        sheets[0].hidden_columns.insert(3);
+        sheets[0].frozen_panes = Some((0, 1));
+        app.select_cells((2, 2), (2, 2));
+        let page = |key, modifiers| Message::Key(Key::Named(key), modifiers);
+        let _ = app.update(page(Named::PageDown, Modifiers::ALT));
+        assert_eq!((app.selected, app.end), ((2, 6), (2, 6)));
+        assert_eq!(app.col_offset, 5);
+        let _ = app.update(page(Named::PageUp, Modifiers::ALT | Modifiers::SHIFT));
+        assert_eq!((app.selected, app.end), ((2, 6), (2, 2)));
+        assert_eq!(app.col_offset, 1);
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        sheets[0].right_to_left = true;
+        let _ = app.update(page(Named::PageDown, Modifiers::ALT));
+        assert_eq!(app.selected, (2, 2));
+        let _ = app.update(page(Named::PageUp, Modifiers::ALT));
+        assert_eq!(app.selected, (2, 6));
+        assert!(!app.doc().dirty);
+    }
+
+    #[test]
     fn sheet_scrollbar_moves_the_view_without_changing_selection() {
         use crate::sheet_edit::Axis;
         let mut app = app();
@@ -53562,7 +53587,9 @@ impl App {
         {
             use keyboard::key::Named;
             let command = modifiers.control() || modifiers.command();
-            let grid_navigation = !modifiers.alt()
+            let horizontal_page = modifiers.alt() && !command
+                && matches!(key, keyboard::Key::Named(Named::PageUp | Named::PageDown));
+            let grid_navigation = horizontal_page || !modifiers.alt()
                 && match key {
                     keyboard::Key::Named(Named::Home | Named::End) => command,
                     keyboard::Key::Named(Named::PageUp | Named::PageDown) => {
@@ -55196,7 +55223,13 @@ impl App {
                 let start = if extend { self.end } else { self.selected };
                 self.commit();
                 let (page_rows, page_height) = self.grid_page.get();
-                let distance = if page { page_rows } else { 1 };
+                let distance = if !page {
+                    1
+                } else if step.1 != 0 {
+                    self.grid_scroll_page.get().1.max(1) as usize
+                } else {
+                    page_rows
+                };
                 let next = if data_edge {
                     self.grid_data_edge(start, step, extend)
                 } else {
@@ -55205,7 +55238,10 @@ impl App {
                 let Some(next) = next else {
                     return Task::none();
                 };
-                if page {
+                if page && step.1 != 0 {
+                    let _ = self.update(Message::Scroll(0, step.1 * distance as i32));
+                    self.reveal_grid_cell(next);
+                } else if page {
                     let _ = self.update(Message::Scroll(step.0 * distance as i32, 0));
                     let visible = match &self.doc().content {
                         Content::Sheets(sheets) => {
@@ -70657,6 +70693,8 @@ impl App {
                     }
                     return Task::none();
                 }
+                let horizontal_page = modifiers.alt() && !modifiers.control() && !modifiers.command()
+                    && !self.preview && self.doc().kind() == Kind::Spreadsheet;
                 let code = match key.as_ref() {
                     keyboard::Key::Named(keyboard::key::Named::Space) => u32::from(' '),
                     keyboard::Key::Named(keyboard::key::Named::F1) => KEY_F1,
@@ -70664,10 +70702,10 @@ impl App {
                         KEY_HOME
                     }
                     keyboard::Key::Named(keyboard::key::Named::End) if !modifiers.alt() => KEY_END,
-                    keyboard::Key::Named(keyboard::key::Named::PageUp) if !modifiers.alt() => {
+                    keyboard::Key::Named(keyboard::key::Named::PageUp) if !modifiers.alt() || horizontal_page => {
                         KEY_PAGE_UP
                     }
-                    keyboard::Key::Named(keyboard::key::Named::PageDown) if !modifiers.alt() => {
+                    keyboard::Key::Named(keyboard::key::Named::PageDown) if !modifiers.alt() || horizontal_page => {
                         KEY_PAGE_DOWN
                     }
                     keyboard::Key::Named(keyboard::key::Named::F2) if modifiers.is_empty() => {
@@ -70772,7 +70810,15 @@ impl App {
                         if !self.preview && self.doc().kind() == Kind::Spreadsheet =>
                     {
                         Message::MoveGridSelection {
-                            step: (if code == KEY_PAGE_UP { -1 } else { 1 }, 0),
+                            step: {
+                                let direction = if code == KEY_PAGE_UP { -1 } else { 1 };
+                                if horizontal_page {
+                                    let rtl = matches!(&self.doc().content, Content::Sheets(sheets) if sheets[self.sheet].right_to_left);
+                                    (0, if rtl { -direction } else { direction })
+                                } else {
+                                    (direction, 0)
+                                }
+                            },
                             extend: modifiers.shift(),
                             page: true,
                             data_edge: false,
@@ -71392,11 +71438,11 @@ impl App {
             .unwrap_or((row, column, row, column));
         if dx != 0 {
             let visible = |&column: &u32| sheet.column_width(column) > 0.;
-            let mut span = ui_runtime::grid_neighbor_span(left, right, columns, dx < 0)?;
+            let span = ui_runtime::grid_neighbor_span(left, right, columns, dx < 0)?;
             let next = if dx < 0 {
-                span.rfind(visible)
+                span.rev().filter(visible).take(distance).last()
             } else {
-                span.find(visible)
+                span.filter(visible).take(distance).last()
             }?;
             return Some(grid_navigation_destination(sheet, (row, next), extend));
         }

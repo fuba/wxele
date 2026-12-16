@@ -15,6 +15,35 @@ xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1460 940
 sleep 1
 # Read the name box so that a whole-row drag never copies a huge rectangle.
+if [[ ${2:-} == horizontal-page ]]; then
+    read_address() {
+        printf pending | xclip -selection clipboard
+        xdotool mousemove --window "$window" 62 167 click 1 sleep .3 key --delay 130 ctrl+a ctrl+c
+        sleep .4
+        timeout 4 xclip -selection clipboard -o
+        xdotool key Escape
+        sleep .3
+    }
+    for width in 1460 1060; do
+        xdotool windowsize --sync "$window" "$width" 940
+        sleep .6
+        xdotool key --delay 180 ctrl+Home Right Down alt+Page_Down
+        sleep .5
+        cell=$(read_address)
+        echo "$width page right $cell"
+        [[ $cell =~ ^([C-Z]|[A-Z]{2})2$ ]]
+        if [[ $width == 1460 ]]; then wide=$cell; else [[ $cell != "$wide" ]]; fi
+        xdotool key --delay 180 ctrl+Home Right Down alt+Page_Down alt+shift+Page_Up
+        sleep .5
+        selection=$(read_address)
+        echo "$width extend left $selection"
+        [[ $selection == "B2:$cell" || $selection == "$cell:B2" ]]
+        xdotool key --delay 180 ctrl+Home Right Down alt+Page_Down alt+Page_Up
+        sleep .5
+        [[ $(read_address) == B2 ]]
+    done
+    exit 0
+fi
 for mode in down rows right columns; do
     case "$mode" in
         down)    start=(80 252);  via=(80 400);  edge=(80 931);   pattern='^A2:A([0-9]+)$' ;;
