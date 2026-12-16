@@ -169,6 +169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or("選択範囲の繰り返し行・列は0から5で指定してください")
         };
         let mut sheet_indices = Vec::new();
+        let mut selected_areas = Vec::new();
         let scope = if !included_sheets.is_empty() {
             if sheet.is_some() || selection.is_some() || chart.is_some() {
                 return Err(
@@ -217,7 +218,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             } else if let Some(area) = selection {
-                layout::PrintScope::ScaledSelection {
+                for reference in area.split([',', '，', '、']) {
+                    if selected_areas.len() == 128 {
+                        return Err("印刷対象は128範囲までです".into());
+                    }
+                    selected_areas.push(doc.selection_bounds(reference).ok_or("選択範囲が不正です")?);
+                }
+                layout::PrintScope::Selections {
                     repeat: [repeat_count(repeat_rows)?, repeat_count(repeat_columns)?],
                     scale: match selection_scale {
                         None | Some("sheet") => layout::PreviewScale::Sheet,
@@ -227,7 +234,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Some(_) => return Err("選択倍率は sheet / actual / width / page で指定してください".into()),
                     },
                     sheet: index,
-                    area: doc.selection_bounds(area).ok_or("選択範囲が不正です")?,
+                    areas: &selected_areas,
                 }
             } else {
                 layout::PrintScope::Sheet(index)

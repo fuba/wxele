@@ -2504,6 +2504,12 @@ pub enum PrintScope<'a> {
     Sheet(usize),
     Sheets(&'a [usize]),
     Selection { sheet: usize, area: PrintArea },
+    Selections {
+        sheet: usize,
+        areas: &'a [PrintArea],
+        scale: PreviewScale,
+        repeat: [u8; 2],
+    },
     ScaledSelection {
         sheet: usize,
         area: PrintArea,
@@ -2806,6 +2812,7 @@ fn build_pages(
                 PrintScope::Sheet(i)
                 | PrintScope::Selection { sheet: i, .. }
                 | PrintScope::ScaledSelection { sheet: i, .. }
+                | PrintScope::Selections { sheet: i, .. }
                 | PrintScope::Chart { sheet: i, .. }
                 | PrintScope::GroupedChart { sheet: i, .. } => Some(std::slice::from_ref(i)),
                 PrintScope::Sheets([]) => {
@@ -2893,7 +2900,7 @@ fn build_pages(
                     out.push(page);
                     page_scales.push(1.);
                 } else if s.chart_sheet_print.is_some() {
-                    if matches!(scope, PrintScope::Selection { .. } | PrintScope::ScaledSelection { .. }) {
+                    if matches!(scope, PrintScope::Selection { .. } | PrintScope::ScaledSelection { .. } | PrintScope::Selections { .. }) {
                         return Err("グラフシートにセル範囲はありません".into());
                     }
                     if s.charts.len() != 1 {
@@ -2904,66 +2911,54 @@ fn build_pages(
                     page.label.clone_from(&s.name);
                     out.push(page);
                     page_scales.push(1.);
-                } else if let PrintScope::Selection { sheet, area }
-                    | PrintScope::ScaledSelection { sheet, area, .. } = scope
-                    && sheet == i
-                {
+                } else if let Some((selected, scale, repeat)) = match &scope {
+                    PrintScope::Selection { area, .. } =>
+                        Some((std::slice::from_ref(area), PreviewScale::Sheet, [0; 2])),
+                    PrintScope::ScaledSelection { area, scale, repeat, .. } =>
+                        Some((std::slice::from_ref(area), *scale, *repeat)),
+                    PrintScope::Selections { areas, scale, repeat, .. } => Some((*areas, *scale, *repeat)),
+                    _ => None,
+                } {
+                    if selected.is_empty() || selected.len() > 128 {
+                        return Err("印刷対象は1～128範囲で選択してください".into());
+                    }
                     let (rows, columns) = doc.sheet_cell_limits();
-                    let (top, left, bottom, right) = area;
-                    let whole_columns = top == 1
-                        && bottom == rows
-                        && (1..=right).contains(&left)
-                        && right <= columns;
-                    let whole_rows = left == 1
-                        && right == columns
-                        && (1..=bottom).contains(&top)
-                        && bottom <= rows;
-                    let whole_axis = whole_rows || whole_columns;
-                    areas = match (whole_rows, whole_columns) {
-                        (true, true) => Vec::new(),
-                        (true, false) => vec![PrintRegion::Rows(top, bottom)],
-                        (false, true) => vec![PrintRegion::Columns(left, right)],
-                        (false, false) => {
-                            vec![PrintRegion::Cells(selection_area(
-                                s,
-                                area,
-                                (rows, columns),
-                            )?)]
-                        }
-                    };
+                    let mut whole_axis = false;
+                    areas = Vec::new();
+                    for &area @ (top, left, bottom, right) in selected {
+                        let whole_columns = top == 1 && bottom == rows
+                            && (1..=right).contains(&left) && right <= columns;
+                        let whole_rows = left == 1 && right == columns
+                            && (1..=bottom).contains(&top) && bottom <= rows;
+                        whole_axis |= whole_rows || whole_columns;
+                        areas.push(match (whole_rows, whole_columns) {
+                            (true, true) => {
+                                // An empty region list means the entire used sheet.
+                                areas.clear();
+                                break;
+                            }
+                            (true, false) => PrintRegion::Rows(top, bottom),
+                            (false, true) => PrintRegion::Columns(left, right),
+                            (false, false) => PrintRegion::Cells(selection_area(s, area, (rows, columns))?),
+                        });
+                    }
+                    let multiple = selected.len() > 1 && !areas.is_empty();
                     let mut settings = s.print.clone();
-                    if let PrintScope::ScaledSelection { scale, .. } = scope {
-                        match scale {
-                            PreviewScale::Sheet => {}
-                            PreviewScale::Actual => {
-                                settings.fit_width = false;
-                                settings.scale = 1.;
-                            }
-                            PreviewScale::Width | PreviewScale::Page => {
-                                settings.fit_width = true;
-                                settings.fit_pages = Some([1, u32::from(scale == PreviewScale::Page)]);
-                            }
+                    match scale {
+                        PreviewScale::Sheet => {}
+                        PreviewScale::Actual => {
+                            settings.fit_width = false;
+                            settings.scale = 1.;
+                        }
+                        PreviewScale::Width | PreviewScale::Page => {
+                            settings.fit_width = true;
+                            settings.fit_pages = Some([1, u32::from(scale == PreviewScale::Page)]);
                         }
                     }
                     settings.repeat_rows.clear();
                     settings.repeat_columns.clear();
-                    if let PrintScope::ScaledSelection { repeat: [rows, cols], .. } = scope {
-                        if rows > 0 {
-                            let visible = |&row: &u32| s.row_height(row) > 0.;
-                            let (first, last) = if s.has_sparse_visible_rows() {
-                                let indices = s.heights.range(top..=bottom).map(|(&row, _)| row);
-                                selection_title_span(indices.filter(visible), rows)?
-                            } else {
-                                selection_title_span((top..=bottom).filter(visible), rows)?
-                            };
-                            settings.repeat_rows = PrintRegion::Rows(first, last).reference(false);
-                        }
-                        if cols > 0 {
-                            let visible = (left..=right).filter(|&col| !s.column_hidden(col));
-                            let (first, last) = selection_title_span(visible, cols)?;
-                            settings.repeat_columns =
-                                PrintRegion::Columns(first, last).reference(false);
-                        }
+                    if !multiple {
+                        set_selection_titles(s, &mut settings, selected[0], repeat)?;
                     }
                     settings.unsupported_print_titles.clear();
                     let settings = crate::formats::xlsx::worksheet_page_break_settings(
@@ -2976,11 +2971,12 @@ fn build_pages(
                         pivot_field_titles(doc.package.as_deref(), &doc.pivot_record_edits, s);
                     let expanded = sheet_pages(
                         (s, sheets, doc.package.as_deref(), &settings),
-                        (&areas, false, &field_titles, &doc.pivot_record_edits),
+                        (&areas, multiple, &field_titles, &doc.pivot_record_edits),
                         (
                             doc.r1c1_headings,
                             doc.sheet_object_display,
                             whole_axis.then_some((rows, columns)),
+                            (multiple && repeat != [0; 2]).then_some(repeat),
                         ),
                         engine,
                         &mut out,
@@ -3013,7 +3009,7 @@ fn build_pages(
                             &field_titles,
                             &doc.pivot_record_edits,
                         ),
-                        (doc.r1c1_headings, doc.sheet_object_display, None),
+                        (doc.r1c1_headings, doc.sheet_object_display, None, None),
                         engine,
                         &mut out,
                         &mut picture_cache,
@@ -8792,6 +8788,31 @@ fn print_selection_counts_visible_cells_after_expanding_all_merges() {
     );
 }
 
+fn set_selection_titles(
+    s: &Sheet,
+    settings: &mut PrintSettings,
+    (top, left, bottom, right): PrintArea,
+    [rows, cols]: [u8; 2],
+) -> Result<()> {
+    if rows > 0 {
+        let visible = |&row: &u32| s.row_height(row) > 0.;
+        let (first, last) = if s.has_sparse_visible_rows() {
+            let indices = s.heights.range(top..=bottom).map(|(&row, _)| row);
+            selection_title_span(indices.filter(visible), rows)?
+        } else {
+            selection_title_span((top..=bottom).filter(visible), rows)?
+        };
+        settings.repeat_rows = PrintRegion::Rows(first, last).reference(false);
+    }
+    if cols > 0 {
+        let visible = (left..=right).filter(|&col| !s.column_hidden(col));
+        let (first, last) = selection_title_span(visible, cols)?;
+        settings.repeat_columns =
+            PrintRegion::Columns(first, last).reference(false);
+    }
+    Ok(())
+}
+
 fn selection_title_span(
     mut visible: impl Iterator<Item = u32>,
     count: u8,
@@ -9006,10 +9027,11 @@ fn sheet_pages(
         &[PivotFieldTitles],
         &std::collections::BTreeMap<String, String>,
     ),
-    (r1c1_headings, object_display, selection_limits): (
+    (r1c1_headings, object_display, selection_limits, selection_titles): (
         bool,
         SheetObjectDisplay,
         Option<(u32, u32)>,
+        Option<[u8; 2]>,
     ),
     engine: &mut TextEngine,
     out: &mut Vec<Page>,
@@ -9039,10 +9061,18 @@ fn sheet_pages(
         if area != original && !inferred {
             expanded_selection = Some(area);
         }
+        let mut local;
+        let settings = if let Some(repeat) = selection_titles {
+            local = settings.clone();
+            set_selection_titles(sheet, &mut local, area, repeat)?;
+            &local
+        } else {
+            settings
+        };
         let (settings, _) = pivot_area_settings(settings, area, field_titles)
             .map_err(|error| print_title_error_for_sheet(sheet, error))?;
         let area_drawings =
-            if !inferred && (area != original || matches!(settings, std::borrow::Cow::Owned(_))) {
+            if !inferred && (selection_titles.is_some() || area != original || matches!(settings, std::borrow::Cow::Owned(_))) {
                 Some(prepare_sheet_print_drawings(
                     (sheet, sheets, package, &settings),
                     &[PrintRegion::Cells(area)],

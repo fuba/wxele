@@ -25534,6 +25534,34 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn multiple_selected_areas_print_in_order_without_gaps_or_duplicates() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        let sheet = &mut sheets[0];
+        sheet.print.range = "B1:B2".into();
+        for (r,c,v) in [(1,1,"First"), (2,1,"Shared"), (3,1,"Last"), (1,2,"Omit"), (1,3,"Start")] {
+            sheet.ensure_cell(r,c).set_user_input(v.into());
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::GridSelect(1,3));
+        let _ = app.update(Message::GridAddSelection(1,1));
+        let _ = app.update(Message::GridFinishDrag(Some((2,1))));
+        let _ = app.update(Message::GridAddSelection(2,1));
+        let _ = app.update(Message::GridFinishDrag(Some((3,1))));
+        let original = app.settings().clone();
+        let _ = app.update(Message::PreviewTarget(PrintTarget::Selection));
+        assert!(app.preview, "{}", app.status);
+        let labels = app.pages.iter().map(|page| page.draws.iter()
+            .filter_map(|draw| match draw {
+                layout::Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            }).collect::<String>()).collect::<Vec<_>>();
+        assert_eq!(labels, ["Start", "FirstShared", "Last"]);
+        assert_eq!(app.settings(), &original);
+    }
+
+    #[test]
     fn selection_titles_repeat_from_the_selected_corner_only() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
@@ -54704,6 +54732,11 @@ impl App {
         keep_previous: bool,
         start_at_first: bool,
     ) -> bool {
+        let mut selection = Vec::new();
+        if self.print_target == PrintTarget::Selection {
+            selection.extend_from_slice(&self.extra_areas);
+            selection.push(self.selected_range());
+        }
         let mut chosen_sheets = Vec::new();
         let mut scope = if let Content::Sheets(sheets) = &self.doc().content {
             match self.print_target {
@@ -54722,11 +54755,11 @@ impl App {
                     }
                     layout::PrintScope::Sheets(&chosen_sheets)
                 }
-                PrintTarget::Selection => layout::PrintScope::ScaledSelection {
+                PrintTarget::Selection => layout::PrintScope::Selections {
                     scale: self.selection_scale,
                     repeat: self.selection_titles,
                     sheet: self.sheet,
-                    area: self.selected_range(),
+                    areas: &selection,
                 },
                 PrintTarget::SelectedChart => {
                     if let Some(chart) = self.selected_chart {
@@ -54753,6 +54786,9 @@ impl App {
             Kind::Presentation => self.slide_print_target.to_string(),
             Kind::Document => "文書全体".into(),
         };
+        if selection.len() > 1 {
+            label.push_str(&format!("・{}範囲", selection.len()));
+        }
         let slide_selection = match self.slide_print_target {
             SlidePrintTarget::All => layout::SlideSelection::All,
             SlidePrintTarget::Current => layout::SlideSelection::Current(self.slide),
@@ -54800,10 +54836,15 @@ impl App {
                 }
                 filtered = doc.clone();
                 let Content::Sheets(output) = &mut filtered.content else { unreachable!() };
-                let selection = (self.print_target == PrintTarget::Selection).then(|| {
-                    let (top, _, bottom, _) = self.selected_range();
-                    (top, bottom)
-                });
+                let selection = if selection.is_empty() {
+                    None
+                } else {
+                    let matched = selection.iter().find(|&&(top, _, bottom, _)| {
+                        rows.range(top..=bottom).any(|&r| r != 1 || !sheets[self.sheet].view_filter_header)
+                    });
+                    let &(top, _, bottom, _) = matched.unwrap_or(&selection[0]);
+                    Some((top, bottom))
+                };
                 if let Err(error) = row_filter::restrict_print_rows(
                     doc, sheets, &mut output[self.sheet], &rows, selection,
                 ) {
@@ -72469,7 +72510,9 @@ impl App {
                 }
                 if modifiers.is_empty() && !self.ruby_preedit {
                     use keyboard::{Key, key::Named};
-                    if !self.extra_areas.is_empty() && matches!(key, Key::Named(Named::Escape)) {
+                    if !self.extra_areas.is_empty() && self.cell_clipboard_available()
+                        && matches!(key, Key::Named(Named::Escape))
+                    {
                         self.clear_extra_areas();
                         return Task::none();
                     }
