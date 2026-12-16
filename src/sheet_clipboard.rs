@@ -1861,7 +1861,7 @@ fn clipboard_spans(area: PrintArea, merges: &[PrintArea]) -> Vec<Option<(usize, 
     spans
 }
 
-fn field_text(value: &str) -> String {
+pub(crate) fn field_text(value: &str) -> String {
     if value.contains(['\t', '\r', '\n', '"']) {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
@@ -3794,6 +3794,15 @@ fn clipboard_cell(
         }
     }
     Some(imported)
+}
+
+// Reject a lossy transfer before replacing the user's clipboard.
+pub(crate) fn validate_word_table_copy(text: &str, html: &str) -> Result<()> {
+    let rows = rectangular_text(text)?;
+    if clipboard_table(html, &rows).is_none() {
+        return Err("表の結合または文字列を保持できません".into());
+    }
+    Ok(())
 }
 
 fn clipboard_table(html: &str, values: &[Vec<String>]) -> Option<ClipboardTable> {

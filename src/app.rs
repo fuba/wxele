@@ -19205,6 +19205,12 @@ mod format_editor_tests {
         assert_eq!(p[2].text, "芝\n本館");
         assert_eq!(p[3].text, "012");
         assert_eq!(p[5].text, "013");
+        let (text, html) = app.word_table_clipboard(2).unwrap();
+        let mut book = Document::new(Kind::Spreadsheet);
+        crate::sheet_clipboard::paste_text_with_html(&mut book, 0, (1, 1), &text, Some(&html), None).unwrap();
+        let Content::Sheets(sheets) = &book.content else { unreachable!() };
+        assert_eq!(sheets[0].merges, ["A1:A2"]);
+        assert_eq!(text, "\"東京\n芝\n本館\"\t012\n\t013");
         assert!(!app.paste_word_table_cells(2, input).unwrap());
         let _ = app.update(Message::Undo);
         assert_eq!(app.doc().text(), old);
@@ -20260,6 +20266,16 @@ mod format_editor_tests {
         assert_eq!(p[7].text, "");
         assert_eq!(p[8].text, "Tiếng Việt");
         assert_eq!(p[9].text, "=1+2");
+        let (text, html) = app.word_table_clipboard(5).unwrap();
+        let mut book = Document::new(Kind::Spreadsheet);
+        crate::sheet_clipboard::paste_text_with_html(&mut book, 0, (1, 1), &text, Some(&html), None).unwrap();
+        book.recalculate();
+        let Content::Sheets(sheets) = &book.content else { unreachable!() };
+        for (row, value) in [(2, "0012"), (3, "=1+2")] {
+            let cell = sheets[0].cell(row, 3).unwrap();
+            assert_eq!(cell.value_type, 2);
+            assert_eq!(cell.display, value);
+        }
         let after = app.doc().text();
         let _ = app.update(Message::Undo);
         assert_eq!(app.doc().text(), before);
@@ -44358,6 +44374,7 @@ pub enum Message {
     WordTableCellFocus(usize),
     WordTableCellPart(usize, usize),
     WordTableCellInput(usize, String),
+    CopyWordTable(usize),
     PasteWordTableCells(usize),
     WordTableCellStep {
         backwards: bool,
@@ -60651,6 +60668,25 @@ impl App {
             }
             Message::WordTableCellFocus(paragraph) => {
                 return self.jump_to_word_table_cell(paragraph);
+            }
+            Message::CopyWordTable(target) => {
+                if self.document_paragraph_index() != Some(target) {
+                    return Task::none();
+                }
+                let result = self.word_table_clipboard(target).and_then(|(text, html)| {
+                    if self.native_clipboard.is_none() {
+                        self.native_clipboard = arboard::Clipboard::new().ok();
+                    }
+                    self.native_clipboard.as_mut().ok_or("クリップボードを利用できません")?
+                        .set().html(html, Some(text)).map_err(|e| e.to_string())
+                });
+                match result {
+                    Ok(()) => {
+                        self.sheet_clipboard = None;
+                        self.status = "表全体をコピーしました".into();
+                    }
+                    Err(error) => self.status = format!("表をコピーできませんでした（{error}）"),
+                }
             }
             Message::PasteWordTableCells(target) => {
                 if self.doc().read_only || self.preview || self.browser

@@ -276,6 +276,51 @@ PY
             timeout 3 xclip -selection clipboard -o | grep -Fx 品目
             printf '不正\t隠れた値\t不正' | xclip -selection clipboard -silent 2>/dev/null
             xdotool mousemove --window "$window" 352 206 sleep .3 click 1 sleep .7
+            # Copy the entire table, including rows outside the visible window.
+            xdotool mousemove --window "$window" 429 206 sleep .3 click 1 sleep .7
+            timeout 3 xclip -selection clipboard -o > "$scratch/table.tsv"
+            timeout 3 xclip -selection clipboard -t text/html -o > "$scratch/table.html"
+            python3 - "$scratch" <<'CHECK_COPY'
+import csv, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+with (root / "table.tsv").open(encoding="utf8", newline="") as f:
+    rows = list(csv.reader(f, delimiter="\t"))
+assert rows[0] == ["品目", "", "総額"], rows[0]
+assert ["東京支店", "3", "015"] in rows
+assert ["大阪支店", "4", "024"] in rows
+assert rows[-1][0] == "明細102", rows[-1]
+assert b'colspan="2"' in (root / "table.html").read_bytes()
+CHECK_COPY
+            # Paste across processes so this also tests the native HTML clipboard.
+            (
+                target="$scratch/return.xlsx"
+                cp "$scratch/table.xlsx" "$target"
+                launch "$target" 挿入
+                trap 'kill "$app" 2>/dev/null || true; wait "$app" || true' EXIT
+                xdotool key --delay 130 ctrl+Home Right Right Right ctrl+v
+                sleep 1
+                save_changed_workbook "$target"
+                python3 - "$target" <<'CHECK_XLSX'
+import sys, zipfile
+from xml.etree import ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as z:
+    sheet = ET.fromstring(z.read("xl/worksheets/wxele-sheet1.xml"))
+    strings = ET.fromstring(z.read("xl/sharedStrings.xml")) if "xl/sharedStrings.xml" in z.namelist() else []
+def value(cell):
+    if cell.get("t") == "s":
+        return "".join(strings[int(cell.findtext("{*}v"))].itertext())
+    return "".join(cell.itertext())
+cells = {cell.get("r"): value(cell) for cell in sheet.findall(".//{*}c")}
+assert sheet.find(".//{*}mergeCell[@ref='E1:F1']") is not None
+assert cells["E1"] == "品目" and cells["G1"] == "総額"
+row = next(key[1:] for key, text in cells.items() if key.startswith("E") and text == "東京支店")
+assert cells["G" + row] == "015"
+assert cells["G" + str(int(row) + 1)] == "024"
+assert "明細102" in [v for k, v in cells.items() if k.startswith("E")]
+print("Verified Word table pasted into saved XLSX")
+CHECK_XLSX
+            )
+            xdotool windowfocus --sync "$window"
         fi
         check_jump 289 明細102
         printf '最終明細102' | xclip -selection clipboard -silent 2>/dev/null

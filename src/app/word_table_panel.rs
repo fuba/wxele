@@ -262,6 +262,63 @@ impl App {
         }));
     }
 
+    pub(super) fn word_table_clipboard(&self, target: usize) -> crate::Result<(String, String)> {
+        let plan = self.word_table_plan().ok_or("表がありません")?;
+        let table = table_near(&plan, target).ok_or("表がありません")?;
+        let Content::Text(parts) = &self.doc().content else {
+            return Err("文書がありません".into());
+        };
+        let width = table.rows.iter().flat_map(|row| &row.cells)
+            .map(|cell| cell.column.saturating_add(cell.span)).max().unwrap_or(0);
+        if width == 0 || width.saturating_mul(table.rows.len()) > crate::sheet_clipboard::MAX_CELLS as usize {
+            return Err("空の表や10万セルを超える表はコピーできません".into());
+        }
+        let mut text = String::new();
+        let mut html = String::from(r#"<table data-wxele-copy="word">"#);
+        for (index, row) in table.rows.iter().enumerate() {
+            if index > 0 {
+                text.push('\n');
+            }
+            html.push_str("<tr>");
+            // Keep covered positions empty so a rectangular paste aligns later columns.
+            let mut values = vec![String::new(); width];
+            let mut spans = vec![Some((1, 1)); width];
+            for cell in &row.cells {
+                let covered = spans.get_mut(cell.column..cell.column + cell.span)
+                    .ok_or("表の列が見つかりません")?;
+                covered.fill(None);
+                if !cell.continuation {
+                    covered[0] = Some((cell.row_span, cell.span));
+                }
+            }
+            for cell in row.cells.iter().filter(|cell| !cell.continuation) {
+                let paragraphs = parts.get(cell.paragraphs.clone()).ok_or("表の段落が見つかりません")?;
+                let value = values.get_mut(cell.column).ok_or("表の列が見つかりません")?;
+                *value = paragraphs.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
+            }
+            for (column, value) in values.iter().enumerate() {
+                if column > 0 {
+                    text.push('\t');
+                }
+                text.push_str(&crate::sheet_clipboard::field_text(value));
+                let Some((rows, cols)) = spans[column] else { continue };
+                html.push_str(&format!(
+                    r#"<td rowspan="{rows}" colspan="{cols}" data-wxele-text-format="General">"#
+                ));
+                html.push_str(&value.replace('&', "&amp;").replace('<', "&lt;")
+                    .replace('>', "&gt;").replace('\n', "<br>"));
+                html.push_str("</td>");
+            }
+            html.push_str("</tr>");
+        }
+        if width == 1 && (text.is_empty() || text.ends_with('\n')) {
+            text.push_str("\"\"");
+        }
+        html.push_str("</table>");
+        crate::sheet_clipboard::validate_word_table_copy(&text, &html)?;
+        Ok((text, html))
+    }
+
     pub(super) fn paste_word_table_cells(
         &mut self, target: usize, text: &str,
     ) -> crate::Result<bool> {
@@ -548,6 +605,10 @@ impl App {
                 .push(text(format!("セル内 {} / {count}", index + 1)).size(spec.label_text_size))
                 .push(jump("次 ›", (index + 1 < count).then_some(index + 1)));
         }
+        heading = heading.push(button(text("表をコピー").size(spec.label_text_size))
+            .padding([2, 7])
+            .style(button::secondary)
+            .on_press(Message::CopyWordTable(current)));
         let mut grid = column![].spacing(spec.cell_spacing);
         for row_number in window {
             let mut cells = row![
