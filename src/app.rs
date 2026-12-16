@@ -44482,6 +44482,7 @@ pub enum Message {
     Undo,
     Redo,
     Copy,
+    CopyVisibleValues,
     Cut,
     Paste,
     PasteCellStyles,
@@ -48793,6 +48794,10 @@ impl App {
                 }
             }
             commands = options;
+        } else if matches!(target, GridContextTarget::Cell(_)) {
+            let at = commands.iter().position(|&(cmd, _)| cmd == C::Clear)
+                .unwrap_or(commands.len());
+            commands.insert(at, (C::CopyVisibleValues, true));
         }
         GridContextCommands {
             axis: axis.map(|(axis, _)| axis),
@@ -53994,6 +53999,7 @@ impl App {
         if matches!(
             message,
             Message::Copy
+                | Message::CopyVisibleValues
                 | Message::Cut
                 | Message::AddItem
                 | Message::RemoveItem
@@ -55243,6 +55249,7 @@ impl App {
                     }
                     (C::Cut, GridContextTarget::Cell(_)) => Message::Cut,
                     (C::Copy, GridContextTarget::Cell(_)) => Message::Copy,
+                    (C::CopyVisibleValues, GridContextTarget::Cell(_)) => Message::CopyVisibleValues,
                     (C::Paste, GridContextTarget::Cell(_)) => Message::Paste,
                     (C::PasteWidths, GridContextTarget::Cell(_)) => Message::PasteDimension(Axis::Column, None),
                     (C::PasteHeights, GridContextTarget::Cell(_)) => Message::PasteDimension(Axis::Row, None),
@@ -56653,7 +56660,8 @@ impl App {
                 self.status = format!("{label}をコピーしました");
                 return iced::clipboard::write(value);
             }
-            Message::Copy | Message::Cut => {
+            Message::Copy | Message::CopyVisibleValues | Message::Cut => {
+                let snapshot = matches!(message, Message::CopyVisibleValues);
                 let cut = matches!(message, Message::Cut);
                 if cut && (!self.cell_clipboard_available() || self.doc().read_only) {
                     return Task::none();
@@ -56661,13 +56669,17 @@ impl App {
                 self.commit();
                 if let Content::Sheets(sheets) = &self.doc().content {
                     let visible = self.filtered_sheet_rows(&sheets[self.sheet]);
-                    match crate::sheet_clipboard::CopyBuffer::copy_selection(
-                        self.doc(),
-                        self.sheet,
-                        self.selected_range(),
-                        visible.as_deref(),
-                        cut,
-                    ) {
+                    use crate::sheet_clipboard::CopyBuffer;
+                    let result = if snapshot {
+                        CopyBuffer::copy_visible_values(
+                            self.doc(), self.sheet, self.selected_range(), visible.as_deref(),
+                        )
+                    } else {
+                        CopyBuffer::copy_selection(
+                            self.doc(), self.sheet, self.selected_range(), visible.as_deref(), cut,
+                        )
+                    };
+                    match result {
                         Ok(mut buffer) => {
                             buffer.cut = cut;
                             let token = new_chart_id();
@@ -56700,6 +56712,8 @@ impl App {
                                 Some((self.tabs[self.active].id.clone(), token, buffer));
                             self.status = if cut {
                                 "移動先を選んで貼り付けてください"
+                            } else if snapshot {
+                                "表示セルの値と書式をコピーしました"
                             } else {
                                 "書式・数式を含めてコピーしました"
                             }

@@ -1986,7 +1986,7 @@ impl CopyBuffer {
     ) -> Result<Self> {
         let sheet = sheets(doc)?.get(index).ok_or("シートがありません")?;
         let original = Self::expand_visible(sheet, area, doc.sheet_cell_limits(), visible, None)?;
-        Self::collect_rows(doc, index, original, visible, None)
+        Self::collect_rows(doc, index, original, visible, None, false)
     }
 
     // Explicit clipboard operations respect saved AutoFilters. Internal
@@ -2011,38 +2011,63 @@ impl CopyBuffer {
         {
             return Err("切り取る範囲は連続した表示行を選んでください".into());
         }
-        Self::collect_rows(doc, index, original, visible, excluded)
+        Self::collect_rows(doc, index, original, visible, excluded, false)
+    }
+
+    pub(crate) fn copy_visible_values(
+        doc: &Document, index: usize, area: PrintArea,
+        visible: Option<&std::collections::BTreeSet<u32>>,
+    ) -> Result<Self> {
+        validate_bounds(area, doc.sheet_cell_limits())?;
+        let sheet = sheets(doc)?.get(index).ok_or("シートがありません")?;
+        Self::collect_rows(doc, index, area, visible, Some(&sheet.filtered_print_rows), true)
     }
 
     fn collect_rows(
         doc: &Document, index: usize, original: PrintArea,
         visible: Option<&std::collections::BTreeSet<u32>>,
         excluded: Option<&std::collections::BTreeSet<u32>>,
+        visible_values: bool,
     ) -> Result<Self> {
         let ss = sheets(doc)?;
         let s = ss.get(index).ok_or("シートがありません")?;
         let limits = doc.sheet_cell_limits();
-        let limit = MAX_CELLS as usize / (original.3 - original.1 + 1) as usize + 1;
+        let columns: Vec<_> = (original.1..=original.3)
+            .filter(|&col| !visible_values || !s.column_hidden(col))
+            .collect();
+        let &left = columns.first().ok_or("選択範囲に表示列がありません")?;
+        let limit = MAX_CELLS as usize / columns.len() + 1;
+        let include = |r: &u32| excluded.is_none_or(|rows| !rows.contains(r))
+            && (!visible_values || !s.row_hidden(*r));
         let source_rows: Vec<u32> = match visible {
-            Some(rows) => rows.range(original.0..=original.2).copied().take(limit).collect(),
-            None => (original.0..=original.2)
-                .filter(|r| excluded.is_none_or(|rows| !rows.contains(r)))
-                .take(limit).collect(),
+            Some(rows) => rows.range(original.0..=original.2).copied()
+                .filter(include).take(limit).collect(),
+            None => (original.0..=original.2).filter(include).take(limit).collect(),
         };
         let &first = source_rows.first().ok_or("選択範囲に表示行がありません")?;
-        let area = (first, original.1, first + source_rows.len() as u32 - 1, original.3);
+        let area = (first, left, first + source_rows.len() as u32 - 1, left + columns.len() as u32 - 1);
         validate(area, limits)?;
         let mut merges = Vec::new();
         let mut compact_merges = Vec::new();
-        for m in merge_ranges(s)?.into_iter().filter(|&m| contains(original, m)) {
+        for m in merge_ranges(s)?.into_iter().filter(|&m| {
+            if visible_values { overlaps(original, m) } else { contains(original, m) }
+        }) {
             let start = source_rows.partition_point(|r| *r < m.0);
             let end = source_rows.partition_point(|r| *r <= m.2);
-            if start == end { continue; }
+            let x = columns.partition_point(|c| *c < m.1);
+            let y = columns.partition_point(|c| *c <= m.3);
+            if start == end || x == y { continue; }
+            if visible_values && (end - start != (m.2 - m.0 + 1) as usize
+                || y - x != (m.3 - m.1 + 1) as usize)
+            {
+                return Err("結合セルの一部だけをコピーできません".into());
+            }
             if end - start != (m.2 - m.0 + 1) as usize {
                 return Err("絞り込みで結合セルの一部が隠れています".into());
             }
             merges.push(m);
-            compact_merges.push((first + start as u32, m.1, first + end as u32 - 1, m.3));
+            compact_merges.push((first + start as u32, left + x as u32,
+                first + end as u32 - 1, left + y as u32 - 1));
         }
         let spans = clipboard_spans(area, &compact_merges);
         let mut cells = vec![];
@@ -2050,9 +2075,14 @@ impl CopyBuffer {
         let mut length = 0;
         for &r in &source_rows {
             let mut row = vec![];
-            for c in area.1..=area.3 {
+            for &c in &columns {
                 let mut cell = effective(s, r, c);
-                if s.cells_protected() && cell.style.formula_hidden && cell.input.starts_with('=') {
+                if visible_values && spans[cells.len()].is_none() {
+                    // A covered merge follower can contain data in imported workbooks.
+                    cell = Cell { style: cell.style, ..Cell::default() };
+                } else if visible_values
+                    || (s.cells_protected() && cell.style.formula_hidden && cell.input.starts_with('='))
+                {
                     freeze_result(&mut cell);
                 }
                 let display = if spans[cells.len()].is_some() {
@@ -2076,7 +2106,11 @@ impl CopyBuffer {
             }
             lines.push(row.join("\t"));
         }
-        let spill_anchors = snapshot_partial_spills(s, original, &source_rows, &mut cells);
+        let spill_anchors = if visible_values {
+            Vec::new()
+        } else {
+            snapshot_partial_spills(s, original, &source_rows, &mut cells)
+        };
         // Word can repeat only a leading block of rows. Count the rows actually
         // copied, since a filter can omit rows from either end of the titles.
         let titles = crate::model::print_title_ranges(&s.print.repeat_rows, false)
@@ -2104,7 +2138,7 @@ impl CopyBuffer {
         };
         let mut arrays = Vec::new();
         let mut incomplete_array = false;
-        for (anchor, &group) in &s.result_ranges {
+        for (anchor, &group) in s.result_ranges.iter().filter(|_| !visible_values) {
             if !overlaps(original, group) {
                 continue;
             }
@@ -2141,7 +2175,7 @@ impl CopyBuffer {
             source_rows,
             transpose_source: None,
             compact_merges,
-            column_widths: (area.1..=area.3).map(|c| s.stored_column_width(c)).collect(),
+            column_widths: columns.into_iter().map(|c| s.stored_column_width(c)).collect(),
             sheet_name: s.name.clone(),
             names: ss.iter().map(|s| s.name.clone()).collect(),
             cells,
@@ -2154,7 +2188,14 @@ impl CopyBuffer {
             cut: false,
             cut_finished: false,
         };
-        buffer.rules = rules::copy(s, original, &buffer.names, doc.sheet_cell_limits())?;
+        if visible_values {
+            // The snapshot is a new contiguous rectangle. No references to
+            // skipped source cells may be translated during paste or transpose.
+            buffer.source_rows = (area.0..=area.2).collect();
+            buffer.merges.clone_from(&buffer.compact_merges);
+        } else {
+            buffer.rules = rules::copy(s, original, &buffer.names, doc.sheet_cell_limits())?;
+        }
         Ok(buffer)
     }
     pub(crate) fn validate_cut_source(&self, doc: &Document, index: usize) -> Result<()> {
@@ -5238,4 +5279,47 @@ fn external_values_preserve_ids_and_do_not_evaluate_formulas() {
     for text in ["", "-120", "0.5", "100", "-0.75"] {
         assert_eq!(plain_value_input(text), text);
     }
+}
+
+#[test]
+fn visible_value_copy_compacts_both_axes_and_freezes_references() {
+    let mut source = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut source.content else { unreachable!() };
+    let s = &mut ss[0];
+    s.ensure_cell(1, 1).input = "'0012".into();
+    s.ensure_cell(1, 2).input = "非公開列".into();
+    s.ensure_cell(1, 3).input = "=A1*2".into();
+    s.ensure_cell(1, 3).style.bold = true;
+    s.ensure_cell(2, 1).input = "非公開行".into();
+    s.ensure_cell(3, 1).input = "保存フィルター".into();
+    s.ensure_cell(4, 1).input = "画面フィルター".into();
+    s.ensure_cell(5, 3).input = "東京".into();
+    s.hidden_columns.insert(2);
+    s.hidden_rows.insert(2);
+    s.ensure_cell(5, 4).input = "結合の裏".into();
+    s.merges.push("C5:D5".into());
+    source.recalculate();
+    let Content::Sheets(ss) = &mut source.content else { unreachable!() };
+    ss[0].filtered_print_rows.insert(3);
+    let view = [1, 2, 3, 5].into_iter().collect();
+    let copy = CopyBuffer::copy_visible_values(&source, 0, (1, 1, 5, 4), Some(&view)).unwrap();
+    assert_eq!(copy.text(), "0012\t24\t\n\t東京\t");
+    let html = copy.html("sample");
+    assert!(!html.contains("非公開") && !html.contains("フィルター"));
+    assert!(html.contains("東京"));
+    assert!(copy.cells.last().unwrap().input.is_empty());
+    let mut destination = Document::new(Kind::Spreadsheet);
+    assert_eq!(copy.paste(&mut destination, 0, (7, 2), false).unwrap(), (7, 2, 8, 4));
+    let Content::Sheets(ss) = &destination.content else { unreachable!() };
+    let s = &ss[0];
+    assert_eq!(s.cell(7, 2).unwrap().value, "0012");
+    assert_eq!(s.cell(7, 3).unwrap().input, "24");
+    assert!(s.cell(7, 3).unwrap().style.bold);
+    assert_eq!(s.cell(8, 3).unwrap().value, "東京");
+    assert!(s.merges.iter().any(|m| m == "C8:D8"));
+    for area in [(2, 1, 2, 4), (1, 2, 5, 2), (5, 1, 5, 3)] {
+        assert!(CopyBuffer::copy_visible_values(&source, 0, area, None).is_err());
+    }
+    let ordinary = CopyBuffer::copy_selection(&source, 0, (1, 1, 2, 3), None, false).unwrap();
+    assert!(ordinary.text().contains("非公開列") && ordinary.text().contains("非公開行"));
 }

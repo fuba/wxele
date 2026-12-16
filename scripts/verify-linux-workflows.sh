@@ -245,7 +245,7 @@ for name in session-recovery previous-version product-list household; do
 done
 for name in text-table column-filter filter-search search-options word-width slide-width validation numeric-validation range-entry sequential-entry invoice roster monthly-sales \
     invitation report word-shortcuts word-outline word-lists word-paste-table word-picture slide-show slide-navigation excel-pivots pivot-duplicate excel-charts chart-drag shape-drag drawing-ribbon frozen-xls-chart legacy-estimate \
-    new-summary data-pages filtered-summary date-entry print-fit print-criteria paste-values auto-sum reading-order duplicates split-column convert-numbers convert-dates fill-blanks calendar-fill range-drag filter-months split-ruby font-preference current-region formula-guide filtered-pdf picture-fit estimate stamped-estimate; do
+    new-summary data-pages filtered-summary date-entry print-fit print-criteria paste-values visible-copy auto-sum reading-order duplicates split-column convert-numbers convert-dates fill-blanks calendar-fill range-drag filter-months split-ruby font-preference current-region formula-guide filtered-pdf picture-fit estimate stamped-estimate; do
     run_case "$name"
 done
 if [[ ${WXELE_TEST_JAPANESE_IME:-0} == 1 ]]; then

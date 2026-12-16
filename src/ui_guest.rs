@@ -2400,6 +2400,7 @@ pub extern "C" fn grid_context_label(command: u32, row: i32, editable: i32) -> u
         PivotDetails => "明細を表示",
         Cut => "切り取り",
         Copy => "コピー",
+        CopyVisibleValues => "表示セルの値をコピー",
         Paste => "貼り付け",
         PasteStyles => "書式のみ貼り付け",
         PasteWidths => "列幅のみ貼り付け",
