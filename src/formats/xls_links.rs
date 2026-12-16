@@ -145,6 +145,65 @@ const URL_ID: [u8; 16] = [
     0xe0, 0xc9, 0xea, 0x79, 0xf9, 0xba, 0xce, 0x11, 0x8c, 0x82, 0, 0xaa, 0, 0x4b, 0xa9, 0x0b,
 ];
 
+const FILE_ID: [u8; 16] = [
+    0x03, 0x03, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46,
+];
+
+// MS-OSHARED 2.3.7.8. These are Windows paths even on Linux and macOS.
+// Never canonicalize on the host or access the destination.
+fn file_moniker(input: &mut &[u8]) -> Option<String> {
+    let parents = u16::from_le_bytes(input.split_off(..2)?.try_into().ok()?) as usize;
+    let len = number(input)? as usize;
+    if len > 32767 { return None; }
+    let ansi = input.split_off(..len)?.strip_suffix(&[0])?;
+    if ansi.contains(&0) { return None; }
+    let header = input.split_off(..24)?;
+    if header[2..4] != [0xad, 0xde] { return None; }
+    let extra = number(input)? as usize;
+    let path = if extra == 0 {
+        // The host code page is not evidence of the producer's code page.
+        if !ansi.is_ascii() { return None; }
+        std::str::from_utf8(ansi).ok()?.to_owned()
+    } else {
+        let bytes = number(input)? as usize;
+        if bytes.checked_add(6)? != extra || bytes % 2 != 0 || input.split_off(..2)? != [3, 0] {
+            return None;
+        }
+        let units = input.split_off(..bytes)?.chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+        char::decode_utf16(units).collect::<std::result::Result<String, _>>().ok()?
+    };
+    file_target(&path, parents)
+}
+
+fn file_target(path: &str, parents: usize) -> Option<String> {
+    use std::fmt::Write;
+    if path.is_empty() || path.chars().any(char::is_control) { return None; }
+    let path = path.replace('\\', "/");
+    let (mut uri, rest) = if let Some(network) = path.strip_prefix("//") {
+        let (host, share) = network.split_once('/')?;
+        if parents != 0 || host.is_empty() || host == "." || host == ".."
+            || !host.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            || share.is_empty() || share.starts_with('/') { return None; }
+        (format!("file://{host}/"), share)
+    } else if path.as_bytes()[0].is_ascii_alphabetic() && path.get(1..3) == Some(":/") {
+        if parents != 0 { return None; }
+        (format!("file:///{}", &path[..3]), &path[3..])
+    } else {
+        if path.starts_with('/') || parents > 32767 { return None; }
+        ("../".repeat(parents), path.as_str())
+    };
+    if rest.contains(':') { return None; }
+    for byte in rest.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            uri.push(char::from(byte));
+        } else {
+            write!(uri, "%{byte:02X}").ok()?;
+        }
+    }
+    Some(uri)
+}
+
 struct Fields {
     display: Option<String>,
     frame: Option<String>,
@@ -185,10 +244,21 @@ fn decode(link: &XlsHyperlink) -> Option<Fields> {
     if flags & !0x3ff != 0 { return None; }
     let display = if flags & 0x10 != 0 { Some(string(&mut input)?) } else { None };
     let frame = if flags & 0x80 != 0 { Some(string(&mut input)?) } else { None };
+    let mut from_file = false;
     let target = if flags & 1 == 0 {
         None
     } else if flags & 0x100 != 0 {
-        Some(string(&mut input)?)
+        let target = string(&mut input)?;
+        if target.starts_with(r"\\") || target.as_bytes().get(1) == Some(&b':') {
+            from_file = true;
+            Some(file_target(&target, 0)?)
+        } else {
+            Some(target)
+        }
+    } else if let Some(rest) = input.strip_prefix(&FILE_ID) {
+        input = rest;
+        from_file = true;
+        Some(file_moniker(&mut input)?)
     } else {
         input = input.strip_prefix(&URL_ID)?;
         let len = number(&mut input)? as usize;
@@ -197,7 +267,7 @@ fn decode(link: &XlsHyperlink) -> Option<Fields> {
         if !matches!(len - end, 0 | 24) { return None; }
         Some(terminated(&url[..end])?)
     };
-    if let Some(url) = &target {
+    if !from_file && let Some(url) = &target {
         let (scheme, path) = url.split_once(':')?;
         if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "mailto")
             || path.is_empty() || url.chars().any(char::is_control) { return None; }
@@ -352,6 +422,79 @@ mod conversion {
             let rel = rels.elements().find(|r| r.attr("Id") == Some(id)).unwrap();
             assert_eq!(rel.attr("TargetMode"), Some("External"));
             assert_eq!(rel.attr("Target"), Some(expected));
+        }
+    }
+
+    fn file_body(parents: u16, ansi: &[u8], unicode: Option<&str>) -> Vec<u8> {
+        let mut body = FILE_ID.to_vec();
+        body.extend(parents.to_le_bytes());
+        body.extend(((ansi.len() + 1) as u32).to_le_bytes());
+        body.extend(ansi);
+        body.push(0);
+        body.extend([0xff, 0xff, 0xad, 0xde]);
+        body.extend([0; 20]);
+        if let Some(path) = unicode {
+            let mut bytes = wide(path);
+            bytes.truncate(bytes.len() - 2);
+            body.extend((bytes.len() as u32 + 6).to_le_bytes());
+            body.extend((bytes.len() as u32).to_le_bytes());
+            body.extend(3u16.to_le_bytes());
+            body.extend(bytes);
+        } else {
+            body.extend(0u32.to_le_bytes());
+        }
+        body
+    }
+
+    #[test]
+    fn file_links_preserve_parent_steps_unicode_and_separate_locations() {
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        let mut body = file_body(2, b"??\\# 50%.xls", Some(r"東京\# 50%.xls"));
+        append(&mut body, "'原価'!D5");
+        sheet.xls_hyperlinks.push(link(1, 9, &body));
+        sheet.xls_hyperlinks.push(link(2, 3, &file_body(0, br"C:\reports\file 1.pdf", None)));
+        let mut network = Vec::new();
+        append(&mut network, r"\\server\share\A&B.xlsx");
+        sheet.xls_hyperlinks.push(link(3, 0x103, &network));
+        for row in 1..=3 { sheet.ensure_cell(row, 1).input = format!("資料{row}"); }
+        let path = std::env::temp_dir().join(format!("wxele-files-{}.xls", new_chart_id()));
+        let output = path.with_extension("xlsx");
+        formats::save(&mut doc, &path).unwrap();
+        let mut doc = formats::open(&path).unwrap();
+        formats::save(&mut doc, &output).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let doc = formats::open(&output).unwrap();
+        std::fs::remove_file(output).unwrap();
+        let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+        let package = doc.package.as_deref().unwrap();
+        let part = sheets[0].source_part.as_deref().unwrap();
+        let xml = package.get(part).unwrap();
+        let links: Vec<_> = xml.child("hyperlinks").unwrap().elements().collect();
+        assert_eq!(links.len(), 3);
+        assert_eq!(links[0].attr("location"), Some("'原価'!D5"));
+        let rels = package.get(&formats::relpath(part)).unwrap();
+        for (item, expected) in links.iter().zip([
+            "../../%E6%9D%B1%E4%BA%AC/%23%2050%25.xls",
+            "file:///C:/reports/file%201.pdf",
+            "file://server/share/A%26B.xlsx",
+        ]) {
+            let id = item.attr("r:id").unwrap();
+            let rel = rels.elements().find(|r| r.attr("Id") == Some(id)).unwrap();
+            assert_eq!(rel.attr("TargetMode"), Some("External"));
+            assert_eq!(rel.attr("Target"), Some(expected));
+        }
+    }
+
+    #[test]
+    fn invalid_file_monikers_never_become_web_links() {
+        for path in [br"\\?\C:\a".as_slice(), b"https://example.org", b"C:relative", b"\x82\xa0"] {
+            assert!(decode(&link(1, 1, &file_body(0, path, None))).is_none());
+        }
+        let valid = file_body(1, b"abc", Some("東京😀"));
+        for len in 0..valid.len() {
+            assert!(decode(&link(1, 1, &valid[..len])).is_none(), "{len}");
         }
     }
 

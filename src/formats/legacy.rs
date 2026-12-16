@@ -156,7 +156,7 @@ pub fn read_xls(path: &Path) -> Result<Document> {
         })
     );
     if sheets.iter().any(|sheet| !sheet.xls_hyperlinks.is_empty()) {
-        d.warnings.push("旧 XLS のセルリンクは XLS で再保存すると保持されます。リンク先は開きません。XLSX への変換はブック内・Web・メールのリンクに対応します。".into());
+        d.warnings.push("旧 XLS のセルリンクは XLS で再保存すると保持されます。リンク先は開きません。XLSX への変換はブック内・Web・メール・ファイルのリンクに対応します。".into());
     }
     d.warnings.extend(sheets.iter().filter(|sheet| sheet.unsupported_xls_conditional).map(|sheet| {
             format!(
