@@ -896,17 +896,15 @@ pub(crate) fn cell_rich_text_slice(
         })
 }
 
-fn remap_cell_rich_text(old: &str, new: &str, runs: &[CellTextRun]) -> Vec<CellTextRun> {
-    use unicode_segmentation::UnicodeSegmentation;
+// Consecutive matching graphemes, indexed before and after a cell edit.
+// Keep the edges first. Inside the edit, only use unique, ordered anchors:
+// never guess which occurrence inherited a reading when text is reordered.
+fn cell_text_blocks(old_clusters: &[(usize, &str)], new_clusters: &[(usize, &str)]) -> Vec<(usize, usize, usize)> {
+    use unicode_normalization::UnicodeNormalization;
 
-    if runs.is_empty() {
-        return Vec::new();
-    }
-    let old_clusters: Vec<_> = old.grapheme_indices(true).collect();
-    let new_clusters: Vec<_> = new.grapheme_indices(true).collect();
     let prefix = old_clusters
         .iter()
-        .zip(&new_clusters)
+        .zip(new_clusters)
         .take_while(|((_, a), (_, b))| equivalent_cell_graphemes(a, b))
         .count();
     let suffix = old_clusters[prefix..]
@@ -915,22 +913,79 @@ fn remap_cell_rich_text(old: &str, new: &str, runs: &[CellTextRun]) -> Vec<CellT
         .zip(new_clusters[prefix..].iter().rev())
         .take_while(|((_, a), (_, b))| equivalent_cell_graphemes(a, b))
         .count();
+    let mut blocks = Vec::new();
+    if prefix > 0 {
+        blocks.push((0, 0, prefix));
+    }
+    let old_end = old_clusters.len() - suffix;
+    let new_end = new_clusters.len() - suffix;
+    if prefix < old_end && prefix < new_end {
+        let mut positions = BTreeMap::<String, [Option<usize>; 2]>::new();
+        for (side, clusters) in [old_clusters, new_clusters].into_iter().enumerate() {
+            for (index, &(_, cluster)) in clusters.iter().enumerate() {
+                let pair = positions.entry(cluster.nfc().collect()).or_default();
+                pair[side] = Some(if pair[side].is_some() { usize::MAX } else { index });
+            }
+        }
+        let mut anchors: Vec<_> = positions.into_values().filter_map(|pair| {
+            let (i, j) = (pair[0]?, pair[1]?);
+            ((prefix..old_end).contains(&i) && (prefix..new_end).contains(&j)).then_some((i, j))
+        }).collect();
+        anchors.sort_unstable();
+        if anchors.windows(2).all(|w| w[0].1 < w[1].1) {
+            for (i, j) in anchors {
+                if let Some((x, y, len)) = blocks.last_mut() {
+                    let (a, b) = (*x + *len, *y + *len);
+                    // Repeated characters between two anchors are unambiguous
+                    // when the entire intervening sequence is unchanged.
+                    if i - a == j - b && old_clusters[a..i].iter().zip(&new_clusters[b..j])
+                        .all(|((_, l), (_, r))| equivalent_cell_graphemes(l, r))
+                    {
+                        *len += i - a + 1;
+                        continue;
+                    }
+                }
+                blocks.push((i, j, 1));
+            }
+        }
+    }
+    if suffix > 0 {
+        blocks.push((old_end, new_end, suffix));
+    }
+    blocks
+}
+
+fn remap_cell_rich_text(old: &str, new: &str, runs: &[CellTextRun]) -> Vec<CellTextRun> {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    if runs.is_empty() {
+        return Vec::new();
+    }
+    let old_clusters: Vec<_> = old.grapheme_indices(true).collect();
+    let new_clusters: Vec<_> = new.grapheme_indices(true).collect();
+    let blocks = cell_text_blocks(&old_clusters, &new_clusters);
     // Extend a run across an insertion only when its formatting survives on both sides.
-    let insertion = (prefix + suffix == old_clusters.len()
-        && prefix > 0
-        && suffix > 0
-        && old_clusters.len() < new_clusters.len())
-        .then(|| new_clusters[prefix].0..new_clusters[new_clusters.len() - suffix].0);
+    let insertion = match blocks.as_slice() {
+        &[(0, 0, prefix), (a, b, suffix)]
+            if a == prefix && a < b && a + suffix == old_clusters.len() =>
+        {
+            Some(new_clusters[a].0..new_clusters[b].0)
+        }
+        _ => None,
+    };
     let mut result: Vec<CellTextRun> = Vec::new();
     for run in runs {
         let first_result = result.len();
-        for (from, to) in [
-            (&old_clusters[..prefix], &new_clusters[..prefix]),
-            (
-                &old_clusters[old_clusters.len() - suffix..],
-                &new_clusters[new_clusters.len() - suffix..],
-            ),
-        ] {
+        let first_block = blocks.partition_point(|&(i, _, n)| {
+            let (start, text) = old_clusters[i + n - 1];
+            start + text.len() <= run.range.start
+        });
+        for &(i, j, n) in &blocks[first_block..] {
+            if old_clusters[i].0 >= run.range.end {
+                break;
+            }
+            let from = &old_clusters[i..i + n];
+            let to = &new_clusters[j..j + n];
             let first =
                 from.partition_point(|&(start, cluster)| start + cluster.len() <= run.range.start);
             for (&(old_start, old_cluster), &(new_start, new_cluster)) in
@@ -1024,45 +1079,29 @@ fn remap_phonetic_runs(old: &str, new: &str, runs: &[PhoneticRun]) -> Vec<Phonet
     if runs.is_empty() {
         return Vec::new();
     }
-    let mut prefix = BTreeMap::from([(0, 0)]);
-    let (mut old_bytes, mut new_bytes) = (0, 0);
-    let (mut old_offset, mut new_offset) = (0, 0);
-    for (a, b) in old.graphemes(true).zip(new.graphemes(true)) {
-        if !equivalent_cell_graphemes(a, b) {
-            break;
-        }
-        old_bytes += a.len();
-        new_bytes += b.len();
-        old_offset += a.encode_utf16().count();
-        new_offset += b.encode_utf16().count();
-        prefix.insert(old_offset, new_offset);
-    }
-
-    let old_tail = &old[old_bytes..];
-    let new_tail = &new[new_bytes..];
-    old_offset += old_tail.encode_utf16().count();
-    new_offset += new_tail.encode_utf16().count();
-    let mut suffix = BTreeMap::from([(old_offset, new_offset)]);
-    for (a, b) in old_tail
-        .graphemes(true)
-        .rev()
-        .zip(new_tail.graphemes(true).rev())
-    {
-        if !equivalent_cell_graphemes(a, b) {
-            break;
-        }
-        old_offset -= a.encode_utf16().count();
-        new_offset -= b.encode_utf16().count();
-        suffix.insert(old_offset, new_offset);
-    }
-
+    let old_clusters: Vec<_> = old.grapheme_indices(true).collect();
+    let new_clusters: Vec<_> = new.grapheme_indices(true).collect();
+    let blocks = cell_text_blocks(&old_clusters, &new_clusters);
+    let offsets = |clusters: &[(usize, &str)]| {
+        let mut units = 0;
+        std::iter::once(0).chain(clusters.iter().map(|(_, cluster)| {
+            units += cluster.encode_utf16().count();
+            units
+        })).collect::<Vec<_>>()
+    };
+    let old_units = offsets(&old_clusters);
+    let new_units = offsets(&new_clusters);
     runs.iter()
         .filter_map(|run| {
-            let bounds = |map: &BTreeMap<usize, usize>| {
-                map.get(&run.start).copied().zip(map.get(&run.end).copied())
-            };
-            // An insertion can give one old boundary distinct prefix and suffix positions.
-            let (start, end) = bounds(&prefix).or_else(|| bounds(&suffix))?;
+            let first = old_units.binary_search(&run.start).ok()?;
+            let last = old_units.binary_search(&run.end).ok()?;
+            let block = blocks.partition_point(|&(i, _, n)| i + n <= first);
+            let &(i, j, n) = blocks.get(block)?;
+            if first < i || first >= last || last > i + n {
+                return None;
+            }
+            let start = new_units[j + first - i];
+            let end = new_units[j + last - i];
             Some(PhoneticRun {
                 start,
                 end,
@@ -1070,6 +1109,60 @@ fn remap_phonetic_runs(old: &str, new: &str, runs: &[PhoneticRun]) -> Vec<Phonet
             })
         })
         .collect()
+}
+
+#[test]
+fn editing_both_sides_keeps_only_unambiguous_readings() {
+    let reading = |start, end| PhoneticRun { start, end, text: "よみ".into() };
+    let old = "旧か\u{3099}中中山様";
+    let new = "👩‍💻が中中山さん";
+    let shifted = remap_phonetic_runs(old, new, &[reading(1, 6)]);
+    assert_eq!(shifted, [reading(5, 9)]);
+    for (old, new) in [
+        ("旧生生様", "新生さん"),
+        ("旧生様", "新生生さん"),
+        ("旧東京様", "新京東さん"),
+        ("旧東京様", "新東🦀京さん"),
+    ] {
+        assert!(remap_phonetic_runs(old, new, &[reading(1, 3)]).is_empty());
+        if !old.contains("東京") {
+            assert!(remap_phonetic_runs(old, new, &[reading(1, 2)]).is_empty());
+        }
+    }
+}
+
+#[test]
+fn name_surrounded_by_two_edits_keeps_ruby_and_bold_in_xls_and_xlsx() {
+    let old = "旧𠮷野様";
+    let new = "営業🦀𠮷野さん";
+    let mut book = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut book.content else { unreachable!() };
+    let cell = sheets[0].ensure_cell(1, 1);
+    cell.set_input(old.into());
+    cell.original_input = Some(old.into());
+    cell.phonetic_text = Some("よしの".into());
+    cell.phonetic_runs = vec![PhoneticRun { start: 1, end: 4, text: "よしの".into() }];
+    cell.show_phonetic = true;
+    cell.rich_text_runs = vec![CellTextRun {
+        range: "旧".len().."旧𠮷野".len(),
+        bold: Some(true),
+        ..Default::default()
+    }];
+    cell.set_user_input(new.into());
+    book.recalculate();
+    for ext in ["xls", "xlsx"] {
+        let path = std::env::temp_dir().join(format!("{}.{ext}", new_chart_id()));
+        crate::formats::save(&mut book.clone(), &path).unwrap();
+        let result = crate::formats::open(&path);
+        std::fs::remove_file(path).unwrap();
+        let Content::Sheets(ss) = result.unwrap().content else { panic!() };
+        let cell = &ss[0].cells["A1"];
+        assert_eq!(cell.display, new);
+        assert_eq!(cell.phonetic_runs, [PhoneticRun { start: 4, end: 7, text: "よしの".into() }]);
+        assert!(cell.rich_text_runs.iter().any(|run|
+            run.bold == Some(true) && &new[run.range.clone()] == "𠮷野"
+        ), "{ext}: {:?}", cell.rich_text_runs);
+    }
 }
 
 #[test]
