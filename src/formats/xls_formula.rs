@@ -23,6 +23,7 @@ struct Code<'a> {
     actual_extra: usize,
     stack: usize,
     max_stack: usize,
+    volatile_calls: usize,
 }
 impl Compiler {
     pub(crate) fn for_document(doc: &Document, sheets: &[Sheet]) -> Result<Self> {
@@ -266,6 +267,7 @@ impl Compiler {
             actual_extra: 0,
             stack: 0,
             max_stack: 0,
+            volatile_calls: 0,
         };
         if let Some((start, arguments)) = index_range {
             if let Some(start) = start {
@@ -657,11 +659,20 @@ impl Code<'_> {
                     return Err("xls 数式の関数は8階層以内です".into());
                 }
                 let name = kind.to_xlsx_string();
-                if matches!(name.as_str(), "_xlfn.IFNA" | "IFERROR") && self.name_sheet.is_some() {
+                if matches!(name.as_str(), "RAND" | "NOW" | "TODAY") {
+                    self.volatile_calls += 1;
+                }
+                if matches!(name.as_str(), "_xlfn.IFNA" | "IFERROR") {
                     let [value, fallback] = args.as_slice() else {
                         return Err(format!("xls {name} の引数個数が範囲外です"));
                     };
+                    // BIFF8 IF(ISERROR(value), fallback, value) evaluates a
+                    // successful expression twice. Don't duplicate volatile calls.
+                    let before = self.volatile_calls;
                     self.node(value, false, depth + 2)?;
+                    if self.volatile_calls != before {
+                        return Err(format!("xls {name} の第1引数に乱数・現在日時の関数があります"));
+                    }
                     let predicate = if name == "IFERROR" { 3 } else { 2 }; // ISERROR or ISNA
                     self.bytes.extend([0x41, predicate, 0]);
                     self.if_branches(fallback, Some(value), depth + 1, class)?;

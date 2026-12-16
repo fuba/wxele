@@ -150,12 +150,8 @@ fn find_element(
         return Err(Error::VALUE);
     }
     let position = if is_search {
-        // SEARCH is case insensitive
-        search(
-            &find_text.to_lowercase(),
-            &within_text.to_lowercase(),
-            start_num,
-        )
+        // Lowercasing may expand a character (e.g. İ) and shift the result.
+        search(&find_text, &within_text, start_num)
     } else {
         find(&find_text, &within_text, start_num)
     };
@@ -283,23 +279,11 @@ fn find(search_for: &str, text: &str, start: usize) -> Option<i32> {
 /// * An asterisk matches any sequence of characters.
 /// * If you want to find an actual question mark or asterisk, type a tilde (~) before the character.
 fn search(search_for: &str, text: &str, start: usize) -> Option<i32> {
-    let re = match from_wildcard_to_regex(search_for, false) {
-        Ok(r) => r,
-        Err(_) => return None,
-    };
-
-    let ch = text.chars();
-    let mut byte_index = 0;
-    for (char_index, c) in ch.enumerate() {
-        if char_index + 1 >= start {
-            {
-                let m = re.find(&text[byte_index..])?;
-                return Some((text[0..(m.start() + byte_index)].chars().count() as i32) + 1);
-            }
-        }
-        byte_index += c.len_utf8();
-    }
-    None
+    let (offset, _) = text.char_indices().nth(start.checked_sub(1)?)?;
+    let suffix = &text[offset..];
+    let re = from_wildcard_to_regex(search_for, false).ok()?;
+    let found = re.find(suffix)?;
+    i32::try_from(start + suffix[..found.start()].chars().count()).ok()
 }
 
 impl<'a> Model<'a> {

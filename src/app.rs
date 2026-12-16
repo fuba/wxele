@@ -26807,6 +26807,69 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn xls_error_fallback_does_not_duplicate_volatile_expressions() {
+        let mut app = app();
+        let path = std::env::temp_dir().join(format!("wxele-volatile-{}.xls", new_chart_id()));
+        for formula in ["=IFERROR(1/RAND(),0)", "=IFNA(NOW(),0)", "=IFERROR(TODAY()+1,0)"] {
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+            sheets[0].ensure_cell(1, 1).input = formula.into();
+            let error = formats::save(app.doc_mut(), &path).unwrap_err();
+            assert!(error.contains("乱数・現在日時"), "{formula}: {error}");
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn search_preserves_unicode_offsets_and_multiline_wildcards_after_save() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].ensure_cell(1, 1).input = "İ😀東京a\nB*東京".into();
+        let cases = [
+            (r#"=SEARCH("東京",A1)"#, 3.),
+            (r#"=SEARCH("東京",A1,4)"#, 9.),
+            (r#"=SEARCH("東京",A1,9)"#, 9.),
+            (r#"=SEARCH("A?b",A1)"#, 5.),
+            (r#"=SEARCH("A*b",A1)"#, 5.),
+            (r#"=SEARCH("~*",A1)"#, 8.),
+            (r#"=SEARCH("?東京",A1,2)"#, 2.),
+            (r#"=FIND("東京",A1)"#, 3.),
+            (r#"=IFERROR(FIND("A",A1),-1)"#, -1.),
+            (r#"=IFERROR(SEARCH("A",A1),-1)"#, 5.),
+            (r#"=IFNA(NA(),42)"#, 42.),
+            (r#"=IFNA(SEARCH("東京",A1),42)"#, 3.),
+        ];
+        for (idx, (formula, _)) in cases.iter().enumerate() {
+            sheets[0].ensure_cell(idx as u32 + 1, 2).input = formula.to_string();
+        }
+        app.doc_mut().recalculate();
+        for ext in ["xlsx", "xls"] {
+            let path = std::env::temp_dir().join(format!("wxele-search-{}.{ext}", new_chart_id()));
+            formats::save(app.doc_mut(), &path).unwrap();
+            let mut doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            doc.recalculate();
+            let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+            for (idx, (formula, expected)) in cases.iter().enumerate() {
+                let cell = sheets[0].cell(idx as u32 + 1, 2).unwrap();
+                assert!(cell.input.starts_with('='), "{ext} {formula}: {}", cell.input);
+                assert_eq!(cell.number(), Some(*expected), "{ext} {formula}: {}", cell.display);
+            }
+            // Changing the source must swap the two IFERROR branches, even
+            // when BIFF8 has stored the equivalent IF(ISERROR(...), ...) form.
+            let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+            sheets[0].ensure_cell(1, 1).input = "新A東京".into();
+            doc.recalculate();
+            let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+            assert_eq!(sheets[0].cell(9, 2).unwrap().number(), Some(2.), "{ext}");
+            sheets[0].ensure_cell(1, 1).input = "東京".into();
+            doc.recalculate();
+            let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+            assert_eq!(sheets[0].cell(10, 2).unwrap().number(), Some(-1.), "{ext}");
+            assert_eq!(sheets[0].cell(12, 2).unwrap().number(), Some(1.), "{ext}");
+        }
+    }
+
+    #[test]
     fn aggregate_filters_errors_hidden_rows_and_nested_totals_after_xlsx_reopen() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };

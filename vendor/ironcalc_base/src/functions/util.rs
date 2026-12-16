@@ -167,7 +167,12 @@ pub(crate) fn from_wildcard_to_regex(
     if exact {
         return regex::Regex::new(&format!("^{reg}$"));
     }
-    regex::Regex::new(reg)
+    // Unanchored SEARCH needs offsets into the original string. A wildcard
+    // can also span a line break inside a worksheet cell.
+    regex::RegexBuilder::new(reg)
+        .case_insensitive(true)
+        .dot_matches_new_line(true)
+        .build()
 }
 
 // NUMBERS ///

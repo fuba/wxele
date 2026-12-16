@@ -96,3 +96,7 @@ The application tests XLS and XLSX round trips in `src/app.rs` and
 The defined-name validator accepts the spill operator on a single absolute
 cell reference. This allows INDEX column projections of a live XLSX spill
 in chart sources without accepting relative or computed anchors.
+
+SEARCH uses Unicode case-insensitive matching on the original cell text so
+case conversion cannot shift character positions. Unanchored wildcards include
+in-cell line breaks. Anchored lookup criteria keep their existing behavior.
