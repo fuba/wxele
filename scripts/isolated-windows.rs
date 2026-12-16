@@ -84,6 +84,9 @@ extern "system" {
         hwnd: Handle, msg: u32, key: usize, data: isize,
         flags: u32, timeout: u32, result: *mut usize,
     ) -> isize;
+    fn GetKeyboardLayout(thread: u32) -> Handle;
+    fn VkKeyScanExW(ch: u16, layout: Handle) -> i16;
+    fn MapVirtualKeyExW(code: u32, kind: u32, layout: Handle) -> u32;
     fn PostMessageW(hwnd: Handle, msg: u32, key: usize, data: isize) -> i32;
     fn SetProcessDpiAwarenessContext(value: isize) -> i32;
     fn GetThreadDesktop(id: u32) -> Handle;
@@ -115,8 +118,12 @@ fn resize_mode(mode: &str) -> bool {
     matches!(mode, "--resize-both" | "--resize-width" | "--resize-original"
         | "--resize-redo-width" | "--resize-redo-both")
 }
+fn merged_mode(mode: &str) -> bool {
+    matches!(mode, "--merged-entry" | "--merged-formula")
+}
+
 fn private_mode(mode: &str) -> bool {
-    resize_mode(mode) || matches!(mode, "--merged-entry" | "--spill-four" | "--spill-two" | "--spill-price" | "--paste-formats" | "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
+    resize_mode(mode) || merged_mode(mode) || matches!(mode, "--spill-four" | "--spill-two" | "--spill-price" | "--paste-formats" | "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
 }
 
 // A private desktop alone shares the station clipboard. Never fall back to
@@ -185,7 +192,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     let mode = mode.strip_suffix("-compact").unwrap_or(mode);
     let wildcard = mode == "--sheet-wildcard";
     let freeze = matches!(mode, "--freeze-dynamic" | "--freeze-print" | "--sheet-freeze" | "--freeze-short" | "--freeze-hold" | "--fill-hold");
-    if compact || wildcard || freeze || (private_mode(mode) && mode != "--merged-entry") {
+    if compact || wildcard || freeze || (private_mode(mode) && !merged_mode(mode)) {
         let mut owner = 0;
         GetWindowThreadProcessId(w, &mut owner);
         let mut frame = [0; 4];
@@ -623,14 +630,44 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     };
     let chord = |modifier, key, scan| modified_key(modifier, key, scan, false, false);
     let ctrl = |key, scan| chord(0x11, key, scan);
-    let filled = if mode == "--merged-entry" {
+    let filled = if merged_mode(mode) {
         // Select both groups of merged fields in the estimate header A3:F7.
         let home = ctrl(0x24, 0x147);
         for _ in 0..2 { press(0x28, 0x150); }
         let selected = home && chord(0x10, 0x27, 0x14d)
             && (0..4).all(|_| chord(0x10, 0x28, 0x150));
-        if selected { press(0x37, 8); }
-        selected && ctrl(13, 28)
+        let typed = selected && if mode == "--merged-formula" {
+            // '=' needs Shift on a Japanese keyboard and is unshifted on US layouts.
+            let layout = GetKeyboardLayout(tid);
+            "=a13*2".encode_utf16().all(|ch| {
+                let mapping = VkKeyScanExW(ch, layout);
+                let key = (mapping & 0xff) as usize;
+                let scan = MapVirtualKeyExW(key as u32, 0, layout) as isize;
+                if mapping < 0 || scan == 0 { return false; }
+                match mapping >> 8 {
+                    0 => { press(key, scan); true }
+                    1 => {
+                        // Printable keys must pass through the message queue for
+                        // TranslateMessage. Keep Shift local to the private pair.
+                        if AttachThreadInput(GetCurrentThreadId(), tid, 1) == 0 {
+                            return false;
+                        }
+                        let mut keys = [0u8; 256];
+                        keys[0x10] = 128;
+                        keys[0xa0] = 128;
+                        let ready = SetKeyboardState(keys.as_ptr()) != 0;
+                        if ready { press(key, scan); }
+                        let cleared = SetKeyboardState([0; 256].as_ptr()) != 0;
+                        AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && ready && cleared
+                    }
+                    _ => false,
+                }
+            })
+        } else {
+            press(0x37, 8);
+            true
+        };
+        typed && ctrl(13, 28)
     } else if matches!(mode, "--spill-four" | "--spill-two" | "--spill-price") {
         // The second run reopens the first save, which may have moved to A2.
         let home = ctrl(0x24, 0x147);
@@ -844,7 +881,7 @@ fn main() -> io::Result<()> {
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--merged-entry|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };
@@ -858,7 +895,7 @@ fn main() -> io::Result<()> {
     env::set_var("ICED_BACKEND", "tiny-skia");
     let image = out.join("view.png");
     let mut command = if editing {
-        let copy = if matches!(args[4].as_str(), "--estimate" | "--merged-entry") {
+        let copy = if args[4] == "--estimate" || merged_mode(&args[4]) {
             let ext = input.extension().filter(|ext| *ext == "xlsx" || *ext == "xls")
                 .ok_or_else(|| io::Error::other("Expected an XLS or XLSX estimate"))?;
             out.join("estimate").with_extension(ext)

@@ -1132,7 +1132,9 @@ rustc --edition 2021 -O scripts/isolated-windows.rs -o isolated-windows.exe
 python -B scripts/test-windows-isolated.py ./isolated-windows.exe ./wxele-0.1.0-windows-x64 ./fixtures ./windows-gui-check
 ```
 
-結合欄の一括入力だけを確認するには、上の Python コマンドの末尾に `--merged-entry-only` を付けます。この場合は fixtures のファイルを読みません。テスト専用のウィンドウステーションとデスクトップで同梱の見積書のコピーを開き、A3:F7 に Ctrl+Enter で 7 を入力します。再読込後に XLSX の11欄・XLS の10欄、その他のセル入力、結合範囲、元の欄の書式を照合し、A4 縦1ページの PDF に同じ個数の 7 と税込143,000円があることを確認します。
+結合欄の一括入力だけを確認するには、上の Python コマンドの末尾に `--merged-entry-only` を付けます。この場合は fixtures のファイルを読みません。専用のウィンドウステーションとデスクトップで同梱の見積書を複製し、A3:F7 に Ctrl+Enter で定数 `7` と数式 `=A13*2` を別々に入力します。再読込後に XLSX の11欄・XLS の10欄の相対参照と計算結果、その他のセル入力、結合範囲、元の欄の書式を照合し、A4 縦1ページの PDF に入力結果と税込143,000円があることを確認します。
+
+同じ版の Linux 配布物と Windows のテスト出力がある場合は、Linux のプロジェクト直下で `bash scripts/test-linux-merged-entry.sh ./wxele-0.1.0-linux-x64/wxele ./windows-gui-check` を実行します。両 OS で別々に数式を入力した場合と Windows の保存結果を Linux で開き直した場合の PDF 描画命令を照合します。第2引数を省くと Linux 単独で編集・保存・取り消しを検査します。
 
 Windows の隔離テストでは配布版に同梱した XLSX・XLS の見積書をそれぞれコピーし、キーボードで数量を 6、単価を 12,000 円に変更します。同形式で保存して開き直し、税込 156,200 円、元の数式・書式・印刷設定の維持、A4 縦 1 ページ、両形式の PDF の文字列一致を確認します。罫線位置や字形の一致はこのテストの判定に含みません。
 

@@ -18,7 +18,7 @@ import protected_sheet
 import column_filter_fixture
 
 
-def verify_merged_entry(bundle, source, saved):
+def verify_merged_entry(bundle, source, saved, formula):
     binary = bundle / "wxele.exe"
 
     def inspect(path):
@@ -31,8 +31,22 @@ def verify_merged_entry(bundle, source, saved):
     if source.suffix == ".xlsx":
         targets.add("C4")
     expected = {ref: cell["input"] for ref, cell in before["cells"].items() if cell["input"]}
-    expected.update({ref: "7" for ref in targets})
     actual = {ref: cell["input"] for ref, cell in after["cells"].items() if cell["input"]}
+    printed = []
+    for ref in sorted(targets, key=lambda addr: (int(addr[1:]), addr[0])):
+        value = "7"
+        if formula:
+            relative = ref[0] + str(int(ref[1:]) + 10)
+            expr = actual.get(ref, "").upper()
+            if expr not in (f"={relative}*2", f"=({relative}*2)"):
+                raise ValueError(f"{saved}: expected ={relative}*2 at {ref}, got {expr}")
+            expected[ref] = actual[ref]
+            value = str(2 * int(before["cells"][relative]["value"] or "0"))
+        else:
+            expected[ref] = value
+        if after["cells"].get(ref, {}).get("value") != value:
+            raise ValueError(f"{saved}: expected {value} at {ref}")
+        printed.append(value)
     if expected != actual:
         diff = sorted(ref for ref in expected.keys() | actual.keys() if expected.get(ref) != actual.get(ref))
         raise ValueError(f"{saved}: unexpected edits or missing fields at {diff[:20]}")
@@ -49,7 +63,7 @@ def verify_merged_entry(bundle, source, saved):
     if sum(isinstance(op, tuple) and op[0] == "page" for op in ops) != 1 or ops[1] != b"0 0 595.28 841.89":
         raise ValueError(f"{saved}: expected a single A4 page")
     text = "".join(op for op in ops if isinstance(op, str))
-    if "2026-001" + "7" * len(targets) + "お見積金額（税込）¥143,000" not in text:
+    if "2026-001" + "".join(printed) + "お見積金額（税込）¥143,000" not in text:
         raise ValueError(f"{saved}: printed header values or total do not match")
     print(f"{saved}: {len(targets)} merged fields, source expressions, styles and A4 verified")
 
@@ -249,11 +263,13 @@ def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False):
     check_errors = (AssertionError, ValueError, OSError, subprocess.SubprocessError)
     for ext in ("xlsx", "xls"):
         source = bundle / "examples" / f"見積書.{ext}"
-        try:
-            saved = run(source, "merged-" + ext, "--merged-entry") / f"estimate.{ext}"
-            verify_merged_entry(bundle, source, saved)
-        except check_errors as error:
-            failures.append(f"merged entry {ext}: {error}")
+        for mode in ("merged-entry", "merged-formula"):
+            try:
+                name = "merged-" + ext if mode == "merged-entry" else mode + "-" + ext
+                saved = run(source, name, "--" + mode) / f"estimate.{ext}"
+                verify_merged_entry(bundle, source, saved, mode == "merged-formula")
+            except check_errors as error:
+                failures.append(f"{mode} {ext}: {error}")
     if merged_entry_only:
         if failures:
             raise SystemExit("\n".join(failures))
