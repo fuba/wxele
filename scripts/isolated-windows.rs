@@ -127,7 +127,7 @@ fn sort_mode(mode: &str) -> bool {
 }
 
 fn private_mode(mode: &str) -> bool {
-    if sort_mode(mode) || matches!(mode, "--word-history" | "--grid-links") { return true; }
+    if sort_mode(mode) || matches!(mode, "--word-history" | "--grid-links" | "--stamp") { return true; }
     resize_mode(mode) || merged_mode(mode) || matches!(mode, "--spill-four" | "--spill-two" | "--spill-price" | "--paste-formats" | "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
 }
 
@@ -692,9 +692,10 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
                 && (1..columns).all(|_| chord(0x10, 0x27, 0x14d))
         };
         if !select(2) { return false; }
-        // Insert readings from column B, then sort the complete records.
+        // Add missing readings, update the stale one and sort the complete records.
         if short { click(974, 111); } else { click(1154, 158); }
-        if !select(3) { return false; }
+        if short { click(890, 111); } else { click(1070, 158); }
+        if !ctrl(0x5a, 0x2c) || !ctrl(0x59, 0x15) || !select(3) { return false; }
         click(357, 71);
         if short { click(416, 71); } else { click(357, 92); }
         click(273, 63);
@@ -710,6 +711,14 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         } else {
             click(273, 63);
         }
+        ctrl(0x5a, 0x2c) && ctrl(0x59, 0x15)
+    } else if mode == "--stamp" {
+        // The source can reopen with the last edited cell active.
+        if !ctrl(0x24, 0x147) { return false; }
+        for _ in 0..13 { press(0x28, 0x150); }
+        for _ in 0..2 { press(0x27, 0x14d); }
+        press(0x38, 9);
+        press(13, 28);
         ctrl(0x5a, 0x2c) && ctrl(0x59, 0x15)
     } else if merged_mode(mode) {
         // Select both groups of merged fields in the estimate header A3:F7.
@@ -962,7 +971,7 @@ fn main() -> io::Result<()> {
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--roster-short|--roster-tall|--saved-filter|--cleared-unique|--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--grid-links|--word-history|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--stamp|--roster-short|--roster-tall|--saved-filter|--cleared-unique|--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--grid-links|--word-history|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };
@@ -980,7 +989,7 @@ fn main() -> io::Result<()> {
             let ext = input.extension().filter(|ext| *ext == "docx" || *ext == "doc")
                 .ok_or_else(|| io::Error::other("Expected Word document"))?;
             out.join("notice").with_extension(ext)
-        } else if args[4] == "--estimate" || merged_mode(&args[4]) {
+        } else if matches!(args[4].as_str(), "--estimate" | "--stamp") || merged_mode(&args[4]) {
             let ext = input.extension().filter(|ext| *ext == "xlsx" || *ext == "xls")
                 .ok_or_else(|| io::Error::other("Expected an XLS or XLSX estimate"))?;
             out.join("estimate").with_extension(ext)

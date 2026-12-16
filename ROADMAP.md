@@ -353,6 +353,9 @@
 
 ## 0.3 の現状
 
+- 2026-12-17 c1859d27 の Windows・Linux x64 配布版で、同梱フォントと ja-JP を使い、PDF 63件の描画命令とプレビュー186枚が一致。うち2件は透過印影付き見積書の XLS と XLSX。両環境の仮想画面で C14 を 8 に変更し、取り消し・やり直し・保存後に税込 182,600 円、書式、結合、印影の位置と透過を確認した。再検証には Linux で `bash scripts/test-linux-stamped-estimate.sh <実行ファイル> <出力先> xls` を実行し、Windows で `python -B scripts/check-stamped-edit.py <実行ファイル> <元帳票> <新規出力先> --driver <isolated-windows.exe> --reference <Linux側のedited-xlsまたはedited-xlsx>` を使う。
+- Windows の隔離画面（1280×720、1460×940）で名簿のルビ追加と既存の読みの更新、取り消し・やり直し、並べ替え、XLSX 再読込後の読みと住所、印刷結果を確認。
+
 - 2026-12-17 Linux 仮想画面で見積書 C4:D6 に透過印影を挿入し、XLSX 別名保存、XLS 変換、再読込、数量変更、XLS 上書きを確認。税込169,400円、A4 1ページ、透過マスク一致。印影の幅は64.350 ptから64.328 ptに丸められた。再検査は `bash scripts/test-linux-stamped-estimate.sh 実行ファイル "" xls`。Windows・macOSと実機印刷は未確認。
 - [Apache POI の SimpleWithImages.xls](https://github.com/apache/poi/blob/f66927954a29cf1f5b86614fdf1816e6321c8aea/test-data/spreadsheet/SimpleWithImages.xls) を使い、`python3 scripts/check-xls-pictures.py 実行ファイル SimpleWithImages.xls` で JPEG・PNG の元データ、セルに追従する配置と未対応の WMF・EMF の警告を確認。外部ブックは配布物に含めない。
 

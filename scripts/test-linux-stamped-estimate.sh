@@ -186,5 +186,22 @@ assert seal == printed and seal[3] is not None
 assert max(abs(a-b) for a,b in zip(before, after)) < .25, (before, after)
 print("XLS resave: verified A4, transparency, placement and 169400 total", after)
 CHECK
+    for ext in xls xlsx; do
+        if [[ $ext == xls ]]; then source_book=$OUT/legacy.xls; else source_book=$OUT/revised.xlsx; fi
+        dest="$OUT/edited-$ext"
+        mkdir "$dest"
+        book="$dest/estimate.$ext"
+        cp "$source_book" "$book"
+        launch ホーム "edited-$ext/estimate.$ext"
+        xdotool key --delay 150 ctrl+Home
+        xdotool key --delay 125 --repeat 13 Down
+        xdotool key --delay 150 Right Right 8 Return
+        sleep .5
+        xdotool key --delay 300 ctrl+z ctrl+y
+        sleep .6
+        save_changed_workbook "$book"
+        stop
+        python3 -B scripts/check-stamped-edit.py "$binary" "$source_book" "$book"
+    done
 fi
 ISOLATED

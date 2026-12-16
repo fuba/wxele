@@ -267,7 +267,7 @@ def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False, filte
     check_errors = (AssertionError, ValueError, OSError, subprocess.SubprocessError)
     if not any((merged_entry_only, filtered_sort_only, word_history_only, grid_links_only)):
         source = output / "roster.xlsx"
-        roster_fixture.create(source)
+        roster_fixture.create(source, stale=True)
         for mode in ("roster-short", "roster-tall"):
             try:
                 saved = run(source, mode, "--" + mode) / "sales.xlsx"

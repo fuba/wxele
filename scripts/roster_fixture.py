@@ -15,14 +15,20 @@ ORDER = [0, 3, 1, 2]
 SHEET = "xl/worksheets/wxele-sheet1.xml"
 
 
-def create(path):
+def create(path, *, stale=False):
     sheet = ET.Element("worksheet", xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main")
     data = ET.SubElement(sheet, "sheetData")
     for number, values in enumerate(ROWS, 1):
         row = ET.SubElement(data, "row", r=str(number))
         for column, value in zip("ABC", values):
             cell = ET.SubElement(row, "c", r=f"{column}{number}", t="inlineStr")
-            ET.SubElement(ET.SubElement(cell, "is"), "t").text = value
+            inline = ET.SubElement(cell, "is")
+            ET.SubElement(inline, "t").text = value
+            if stale and number == 2 and column == "A":
+                # Right column contains the correction. Add alone must not replace it.
+                cell.set("ph", "1")
+                ET.SubElement(ET.SubElement(inline, "rPh", sb="0", eb="2"), "t").text = "こまづ"
+                ET.SubElement(inline, "phoneticPr", fontId="0", type="Hiragana", alignment="center")
     with ZipFile(Path("examples") / "売上集計.xlsx") as source, ZipFile(path, "x") as output:
         assert SHEET in source.namelist()
         for part in source.namelist():
