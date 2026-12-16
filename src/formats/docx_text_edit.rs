@@ -35,6 +35,7 @@ pub(crate) fn synchronize(
 pub(crate) fn synchronize_table_cells(
     original: &crate::model::Document,
     staged: &mut crate::model::Document,
+    ruby: &std::collections::BTreeMap<usize, Vec<crate::model::PhoneticRun>>,
 ) -> crate::Result<()> {
     use crate::model::Content;
     let (Content::Text(old), Content::Text(new)) = (&original.content, &staged.content) else {
@@ -48,7 +49,7 @@ pub(crate) fn synchronize_table_cells(
     }
     let mut ranges = vec![Vec::new(); old.len()];
     for (i, ((before, after), node)) in old.iter().zip(new).zip(source.iter()).enumerate() {
-        if before.text == after.text {
+        if before.text == after.text && !ruby.contains_key(&i) {
             continue;
         }
         // Empty cells often have no text runs at all. Allow ordinary empty
@@ -73,8 +74,44 @@ pub(crate) fn synchronize_table_cells(
     }
     // The regular writer can create the first run in a blank cell and
     // preserve the existing paragraph and cell properties.
-    let package = super::docx::write(staged)?;
-    let root = package.get("word/document.xml")?;
+    let mut package = super::docx::write(staged)?;
+    let mut root = package.get("word/document.xml")?;
+    if !ruby.is_empty() {
+        use super::word_selection::{RubyReading, patch_ruby_reading, valid_ruby_text};
+        let styles = super::docx_styles::Styles::read(&package)?;
+        let body = root.child_ns_mut("body", W).ok_or("文書の本文がありません")?;
+        let mut index = 0;
+        super::docx::visit_body_paragraphs_mut(body, &mut |p| {
+            let i = index;
+            index += 1;
+            let Some(runs) = ruby.get(&i) else { return Ok(()) };
+            let paragraph = new.get(i).ok_or("表の段落構成が変更されています")?;
+            let mut offsets = std::collections::BTreeMap::new();
+            let mut units = 0;
+            for (byte, ch) in paragraph.text.char_indices() {
+                offsets.insert(units, byte);
+                units += ch.len_utf16();
+            }
+            offsets.insert(units, paragraph.text.len());
+            clear_matching_ruby(p, &|_| true, &mut 0, Some(&styles));
+            for run in runs {
+                let error = "表のルビを保持できないため貼り付けを中止しました";
+                let range = *offsets.get(&run.start).ok_or(error)?..*offsets.get(&run.end).ok_or(error)?;
+                if !valid_ruby_text(&run.text) || !paragraph.text.get(range.clone()).is_some_and(valid_ruby_text) {
+                    return Err(error.into());
+                }
+                let reading = RubyReading {
+                    text: &run.text, size: None, raise_half_points: 0, font: None,
+                    alignment: "center", base_sizes: &[], format_only: false,
+                };
+                patch_ruby_reading(p, &range, Some(reading),
+                    (paragraph.style.size * 2.).round() as u16, &mut 0, None, Some(&styles))?
+                    .ok_or(error)?;
+            }
+            Ok(())
+        })?;
+        package.put("word/document.xml", &root);
+    }
     let mut written = Vec::new();
     super::docx::body_paragraphs(root.child_ns("body", W).ok_or("文書の本文がありません")?, &mut written);
     if written.len() != new.len()

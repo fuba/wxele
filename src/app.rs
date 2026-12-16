@@ -20783,6 +20783,40 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn range_paste_transfers_visible_ruby_into_an_existing_word_table() {
+        let mut app = app();
+        app.paste_sheet("😀東京\tとうきょう\n京都\tきょうと", None);
+        app.add_column_ruby().unwrap();
+        app.select_cells((1, 1), (2, 1));
+        let _ = app.update(Message::Copy);
+        let _ = app.update(Message::New(Kind::Document));
+        let _ = app.update(Message::InsertWordTable);
+        let _ = app.update(Message::WordTableCellFocus(1));
+        let _ = app.update(Message::WordTableCellInput(1, "😀東京".into()));
+        let before = app.doc().text();
+        let _ = app.update(Message::PasteWordTableCells(1));
+        let check = |doc: &Document| {
+            let settings = word_editor::Settings::read(doc).unwrap();
+            let runs = settings.table_readings(1, 0, "😀東京");
+            assert_eq!(runs.len(), 1);
+            assert_eq!(runs[0].reading, "とうきょう");
+            assert!(doc.text().contains("京都"));
+        };
+        check(app.doc());
+        for ext in ["docx", "doc"] {
+            let path = std::env::temp_dir().join(format!("{}.{ext}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let reopened = formats::open(&path);
+            std::fs::remove_file(path).unwrap();
+            check(&reopened.unwrap());
+        }
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.doc().text(), before);
+        let _ = app.update(Message::Redo);
+        check(app.doc());
+    }
+
+    #[test]
     fn word_table_copy_preserves_ruby_across_runs_after_emoji() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
@@ -61670,18 +61704,7 @@ impl App {
                 };
                 let mut next = self.doc().clone();
                 let result = if matches!(message, Message::PasteWordTable) {
-                    let clipboard = if self.capture_path.is_some() {
-                        self.sheet_clipboard.as_ref().map(|(_, token, b)| {
-                            (b.text().to_owned(), Some(b.html(token)))
-                        })
-                    } else {
-                        if self.native_clipboard.is_none() {
-                            self.native_clipboard = arboard::Clipboard::new().ok();
-                        }
-                        self.native_clipboard.as_mut().and_then(|c| {
-                            Some((c.get().text().ok()?, c.get().html().ok()))
-                        })
-                    };
+                    let clipboard = self.word_table_paste_source();
                     let Some((text, html)) = clipboard else {
                         self.status = "表計算の範囲かタブ区切りの表をコピーしてください".into();
                         return Task::none();
@@ -61758,19 +61781,11 @@ impl App {
                 {
                     return Task::none();
                 }
-                let text = if self.capture_path.is_some() {
-                    self.sheet_clipboard.as_ref().map(|(_, _, copy)| copy.text().to_owned())
-                } else {
-                    if self.native_clipboard.is_none() {
-                        self.native_clipboard = arboard::Clipboard::new().ok();
-                    }
-                    self.native_clipboard.as_mut().and_then(|c| c.get().text().ok())
-                };
-                let Some(text) = text else {
+                let Some((text, html)) = self.word_table_paste_source() else {
                     self.status = "表計算の範囲かタブ区切りの表をコピーしてください".into();
                     return Task::none();
                 };
-                match self.paste_word_table_cells(target, &text) {
+                match self.paste_word_table_range(target, &text, html.as_deref()) {
                     Ok(true) => {
                         // Adding columns shifts the paragraph after every preceding row.
                         if let Some(anchor) = self.document_paragraph_index() {

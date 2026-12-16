@@ -27,6 +27,8 @@ launch() {
     sleep 1
 }
 export MODE=${2:-plain}
+export RANGE_RUBY=no
+if [[ $MODE == range-ruby ]]; then RANGE_RUBY=yes; MODE=pages; fi
 export PASTE_PARAGRAPHS=no
 if [[ $MODE == paste-paragraphs ]]; then PASTE_PARAGRAPHS=yes; MODE=paragraphs; fi
 export PARAGRAPHS=no
@@ -92,6 +94,7 @@ with zipfile.ZipFile("examples/売上集計.xlsx") as source, zipfile.ZipFile(sy
         dest.writestr(name, data)
 PY
 launch "$scratch/table.xlsx" ホーム
+sheet_window=$window
 xdotool key --delay 160 ctrl+Home ctrl+b ctrl+shift+End ctrl+c
 else
 printf '品名,個数,合計\n鉛筆,3,\n' >"$scratch/table.csv"
@@ -248,6 +251,17 @@ PY
     for book in "$scratch/edited.docx" "$TABLE_DOC"; do
         launch "$book" ホーム
         check_jump 244 明細005
+        if [[ $RANGE_RUBY == yes ]]; then
+            xdotool windowfocus --sync "$sheet_window"
+            xdotool key --delay 170 ctrl+Home Down ctrl+c
+            sleep .5
+            timeout 3 xclip -selection clipboard -o | grep -Fx 😀鉛筆
+            xdotool windowfocus --sync "$window"
+            xdotool mousemove --window "$window" 352 206 sleep .3 click 1 sleep .9
+            save_changed_workbook "$book"
+            "$binary" --export-print "$book" "$book.pdf"
+            continue
+        fi
         if [[ ${2:-} == expanded ]]; then
             xdotool mousemove --window "$window" 501 206 sleep .3 click 1 sleep .8
             read_cell() {
@@ -561,6 +575,18 @@ def printed(name):
 edited = printed("edited.docx.pdf")
 assert edited == printed("legacy.doc.pdf")
 assert edited != printed("report.pdf")
+if os.environ["RANGE_RUBY"] == "yes":
+    import zipfile, xml.etree.ElementTree as ET
+    with zipfile.ZipFile(Path(sys.argv[1]) / "edited.docx") as z:
+        rows = ET.fromstring(z.read("word/document.xml")).findall(".//{*}tbl/{*}tr")
+    ruby = rows[4].find(".//{*}ruby")
+    assert ruby is not None
+    assert "".join(t.text for t in ruby.findall(".//{*}rubyBase//{*}t")) == "鉛筆"
+    assert ruby.findtext("{*}rt/{*}r/{*}t") == "えんぴつ"
+    text = "".join(op for op in edited if isinstance(op, str))
+    assert text.count("😀鉛筆えんぴつ") == 2 and "明細005" not in text
+    print("DOCX and DOC range paste preserved partial ruby after emoji")
+    sys.exit(0)
 if os.environ["EXPANDED_TABLE"] == "yes":
     text = "".join(op for op in edited if isinstance(op, str))
     assert "東京支店115" in text and "明細1021102" in text

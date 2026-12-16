@@ -3055,7 +3055,7 @@ pub(crate) fn set_paragraph_tabs(
     Ok(true)
 }
 
-fn visit_body_paragraphs_mut(
+pub(super) fn visit_body_paragraphs_mut(
     element: &mut Element,
     edit: &mut impl FnMut(&mut Element) -> Result<()>,
 ) -> Result<()> {

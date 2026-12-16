@@ -130,6 +130,7 @@ run_case sheet-ruby-size
 run_case linked-summary xlsx refresh
 run_case linked-summary xls refresh
 run_case word-paste-table rich
+run_case word-paste-table range-ruby
 run_case word-paste-table pages
 run_case word-paste-table append
 run_case word-paste-table grow

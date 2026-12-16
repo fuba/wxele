@@ -384,8 +384,28 @@ impl App {
         Ok((text, html))
     }
 
-    pub(super) fn paste_word_table_cells(
-        &mut self, target: usize, text: &str,
+    pub(super) fn word_table_paste_source(&mut self) -> Option<(String, Option<String>)> {
+        if self.capture_path.is_some() {
+            self.sheet_clipboard.as_ref().map(|(_, token, b)| {
+                (b.text().to_owned(), Some(b.html(token)))
+            })
+        } else {
+            if self.native_clipboard.is_none() {
+                self.native_clipboard = arboard::Clipboard::new().ok();
+            }
+            self.native_clipboard.as_mut().and_then(|c| {
+                Some((c.get().text().ok()?, c.get().html().ok()))
+            })
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn paste_word_table_cells(&mut self, target: usize, text: &str) -> crate::Result<bool> {
+        self.paste_word_table_range(target, text, None)
+    }
+
+    pub(super) fn paste_word_table_range(
+        &mut self, target: usize, text: &str, html: Option<&str>,
     ) -> crate::Result<bool> {
         if self.doc().read_only || self.preview || self.browser
             || self.document_paragraph_index() != Some(target)
@@ -451,6 +471,8 @@ impl App {
         // or protected run in the final cell must leave earlier cells intact.
         let mut next = original.clone();
         let Content::Text(paragraphs) = &mut next.content else { return Ok(false) };
+        let formats = html.and_then(|h| crate::sheet_clipboard::word_cell_formats(h, &values));
+        let mut ruby = std::collections::BTreeMap::new();
         let mut changed = grow;
         // TSV uses physical columns. A span consumes its anchor and blank
         // placeholders, never the value intended for the next visible cell.
@@ -505,6 +527,22 @@ impl App {
                         Some(at) => (&rest[..at], &rest[at + 1..]),
                         None => (rest, ""),
                     };
+                    if let Some(format) = formats.as_ref().and_then(|f| f.cells.get(r * width + offset))
+                        && !format.readings.is_empty()
+                    {
+                        let start = value.len() - rest.len();
+                        let units = value[..start].encode_utf16().count();
+                        let end = units + text.encode_utf16().count();
+                        for reading in &format.readings {
+                            if reading.start >= units && reading.end <= end {
+                                let mut run = reading.clone();
+                                run.start -= units;
+                                run.end -= units;
+                                ruby.entry(cell.paragraphs.start + index)
+                                    .or_insert_with(Vec::new).push(run);
+                            }
+                        }
+                    }
                     rest = remaining;
                     if paragraph.text != text {
                         paragraph.text = text.to_owned();
@@ -513,11 +551,14 @@ impl App {
                 }
             }
         }
-        if !changed {
+        if !changed && ruby.is_empty() {
             return Ok(false);
         }
         next.dirty = true;
-        formats::docx_text_edit::synchronize_table_cells(original, &mut next)?;
+        formats::docx_text_edit::synchronize_table_cells(original, &mut next, &ruby)?;
+        if !changed && original.word_document_xml == next.word_document_xml {
+            return Ok(false);
+        }
         self.checkpoint(false);
         *self.doc_mut() = next;
         self.sync();
