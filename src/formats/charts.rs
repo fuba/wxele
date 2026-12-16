@@ -220,6 +220,52 @@ fn rendering_xml(chart: &Chart) -> Option<Element> {
     Some(xml)
 }
 
+#[test]
+fn named_cache_respects_formula_namespace_and_preserves_extensions() {
+    use crate::chart_names::Value;
+    let sheets = [Sheet::new("売上")];
+    let values = BTreeMap::from([
+        ("明細".to_string(), Value::Range {
+            sheet: "売上".into(),
+            area: (1, 1, 2, 1),
+        }),
+        ("単価".to_string(), Value::Scalar {
+            value: "120".into(),
+            numeric: true,
+        }),
+    ]);
+    let parse = |children: &str| {
+        super::xml::parse(format!(
+            r#"<c:numRef xmlns:c="{C}" xmlns:c15="{C15}">{children}</c:numRef>"#
+        ).as_bytes()).unwrap()
+    };
+    let mut foreign = parse("<c15:f>明細</c15:f>");
+    assert!(!refresh_named_references(&mut foreign, &values, &sheets, true));
+    assert_eq!(foreign.child_ns("f", C15).unwrap().text(), "明細");
+
+    let mut display = parse("<c:f>単価</c:f><c15:numCache/>");
+    assert!(refresh_named_references(&mut display, &values, &sheets, true));
+    assert_eq!(display.local(), "numLit");
+    let point = display.child_ns("pt", C).unwrap();
+    assert_eq!(point.child_ns("v", C).unwrap().text(), "120");
+
+    let mut reference = parse(
+        r#"<c:f>単価</c:f><c:extLst><c:ext uri="keep"/></c:extLst>"#,
+    );
+    assert!(refresh_named_references(&mut reference, &values, &sheets, false));
+    let bytes = reference.bytes();
+    let reopened = super::xml::parse(&bytes).unwrap();
+    assert_eq!(
+        reopened.elements().map(|e| e.local()).collect::<Vec<_>>(),
+        ["f", "numCache", "extLst"]
+    );
+    let cache = reopened.child_ns("numCache", C).unwrap();
+    let point = cache.child_ns("pt", C).unwrap();
+    assert_eq!(point.child_ns("v", C).unwrap().text(), "120");
+    let ext = reopened.child_ns("extLst", C).unwrap().child_ns("ext", C).unwrap();
+    assert_eq!(ext.attr("uri"), Some("keep"));
+}
+
 pub(crate) fn refresh_named_references(
     root: &mut Element,
     values: &BTreeMap<String, crate::chart_names::Value>,
@@ -232,23 +278,17 @@ pub(crate) fn refresh_named_references(
         changed |= refresh_named_references(child, values, sheets, render);
     }
     changed |= refresh_named_category_levels(root, values, sheets, render);
-    let formula = root
-        .child_ns("f", C)
-        .or_else(|| root.child_ns("f", C15))
-        .map(Element::text);
-    let Some(value) = formula
-        .as_deref()
-        .and_then(|formula| values.get(body(formula)))
+    let (cache_name, namespace) = match (root.local(), root.namespace_uri()) {
+        ("numRef", Some(C)) => ("numCache", C),
+        ("strRef", Some(C)) => ("strCache", C),
+        ("datalabelsRange", Some(C15)) => ("dlblRangeCache", C15),
+        _ => return changed,
+    };
+    let Some(value) = root
+        .child_ns("f", namespace)
+        .and_then(|formula| values.get(body(&formula.text())))
     else {
         return changed;
-    };
-    let cache_name = match (root.local(), root.namespace_uri()) {
-        ("numRef", Some(C)) => "numCache",
-        ("strRef", Some(C)) => "strCache",
-        ("datalabelsRange", Some(C15)) => "dlblRangeCache",
-        _ => {
-            return changed;
-        }
     };
     if let Value::Range { sheet, .. } = value {
         if let Some(source) = sheets.iter().find(|s| sheet_names_match(&s.name, sheet)) {
@@ -305,11 +345,6 @@ pub(crate) fn refresh_named_references(
         changed |= named_cache(root, cache_name, points, cache_name == "numCache");
     }
     if render && let Some(formula) = value.formula() {
-        let namespace = if root.child_ns("f", C).is_some() {
-            C
-        } else {
-            C15
-        };
         let node = root.child_ns_mut("f", namespace).unwrap();
         node.children
             .retain(|child| !matches!(child, Node::Text(_)));
@@ -325,7 +360,7 @@ pub(crate) fn refresh_named_references(
         } else {
             "strLit"
         };
-        if let Some(cache) = root.child(cache_name).cloned() {
+        if let Some(cache) = root.child_ns(cache_name, namespace).cloned() {
             root.name = root.new_child(literal).name;
             root.children = cache.children;
             if literal == "numLit" {
@@ -665,12 +700,22 @@ fn named_cache(
     if !rewrite_chart_cache(&mut cache, values, numeric, new_default_chart_node) {
         return false;
     }
+    install_reference_cache(reference, name, namespace, cache);
+    true
+}
+
+fn install_reference_cache(reference: &mut Element, name: &str, namespace: &str, cache: Element) {
     if let Some(old) = reference.child_ns_mut(name, namespace) {
         *old = cache;
     } else {
-        reference.push(cache);
+        let index = reference
+            .children
+            .iter()
+            .position(|node| matches!(node, Node::Element(e)
+                if e.local() == "extLst" && e.namespace_uri() == Some(namespace)))
+            .unwrap_or(reference.children.len());
+        reference.children.insert(index, Node::Element(cache));
     }
-    true
 }
 
 pub(super) fn refresh_named_chart_parts(package: &mut Package, sheets: &[Sheet]) -> Result<()> {
@@ -14941,16 +14986,7 @@ fn refresh_reference_cache(reference: &mut Element, sheet: &Sheet) -> bool {
     }) {
         return false;
     }
-    if let Some(old) = reference.child_ns_mut(cache_name, C) {
-        *old = cache;
-    } else {
-        let index = reference
-            .children
-            .iter()
-            .position(|n| matches!(n,Node::Element(e)if e.local()=="extLst" && e.namespace_uri()==Some(C)))
-            .unwrap_or(reference.children.len());
-        reference.children.insert(index, Node::Element(cache));
-    }
+    install_reference_cache(reference, cache_name, C, cache);
     true
 }
 
@@ -15090,11 +15126,7 @@ fn refresh_data_label_range_cache(series: &mut Element, sheet: &Sheet, sheets: &
     if !rewrite_chart_cache(&mut cache, values, false, new_default_chart_node) {
         return false;
     }
-    if let Some(old) = range.child_ns_mut("dlblRangeCache", C15) {
-        *old = cache;
-    } else {
-        range.push(cache);
-    }
+    install_reference_cache(range, "dlblRangeCache", C15, cache);
     true
 }
 
