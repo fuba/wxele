@@ -39,6 +39,10 @@ xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1440 900
 sleep 1
 if [[ $kind == freeze ]]; then
+    if [[ -n ${3:-} ]]; then
+        mkdir "$3"
+        cp "$book" "$3/source.xlsx"
+    fi
     xdotool windowsize --sync "$window" 1460 940
     sleep .5
     freeze_item() {
@@ -63,6 +67,7 @@ PY
     verify_split "$1" 2 0
     freeze_item 165 201 7
     verify_split "$1" 2 2
+    if [[ -n ${3:-} ]]; then cp "$book" "$3/linux.xlsx"; fi
     read_address() {
         printf pending | xclip -selection clipboard
         xdotool mousemove --window "$window" 62 167 click 1 sleep .3 key --delay 130 ctrl+a ctrl+c

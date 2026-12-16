@@ -78,6 +78,8 @@
 
 ### 2026-12-16 の配布版検証
 
+- 7bc28b72 の Windows・Linux x64 配布版で、帳票37件のPDF描画命令とプレビュー71枚が一致。Linux で scripts/test-linux-range-drag.sh の第2引数に freeze、第3引数に未作成の相対パスを指定して実行し、scripts/compare-frozen-headings.py で Windows の隔離デスクトップからも同じ元ファイルを編集。見出しを右クリックして固定した先頭2行・2列、スクロール開始位置 C3、既存の数式と計算結果が一致した。長押しでの連続入力・範囲移動・選択の加速は Linux の仮想画面で確認。Windows は隔離環境で長押しの継続を安定して再現できず未確認。
+
 - 7b05a1ea の Windows・Linux x64 配布版で、同梱フォント・ja-JP による帳票37件と動的印刷範囲20件の描画命令、プレビュー71枚が一致。Linux 仮想画面でステータスバーの基本・詳細から6項目ずつを2画面サイズでコピー。scripts/test-linux-auto-sum.sh の第2引数を fragmented-min、fragmented-max、fragmented-average とし、第3引数に同じ空の出力先を指定して順に実行。保存した3冊を scripts/compare-filtered-aggregates.py で両OSの配布版に読み込ませ、B511 の変更と B512 のキャッシュ除去後も同じ式で最小値 10→−7、最大値 −10→7、平均 11→10 を確認。Windows のステータスバー操作、実機印刷、macOS はこの検証に含めていない。
 
 - `3091532e` の Windows / Linux x64 配布版で、業務帳票等37件、条件式等12件、複合グラフ3件、表編集済みの文書6件、ワイルドカード置換後のブック1件の印刷描画が一致。プレビューPNGは71枚一致。
