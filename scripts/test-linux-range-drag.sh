@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-exec xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
+exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
 set -euo pipefail
 unset WAYLAND_DISPLAY
 scratch=$(mktemp -d)
@@ -38,6 +38,58 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1440 900
 sleep 1
+if [[ $kind == freeze ]]; then
+    xdotool windowsize --sync "$window" 1460 940
+    sleep .5
+    freeze_item() {
+        xdotool mousemove --window "$window" "$1" "$2" click 3
+        sleep .45
+        xdotool mousemove --window "$window" "$(($1 + 65))" "$(($2 + 21 + 34 * $3))" sleep .2 click 1
+        sleep .5
+    }
+    verify_split() {
+        xdotool key ctrl+s
+        sleep .9
+        "$1" --inspect "$book" >"$scratch/frozen.json"
+        python3 - "$scratch/frozen.json" "$2" "$3" <<'PY'
+import sys,json
+sheet=json.load(open(sys.argv[1]))["content"]["Sheets"][0]
+print("Frozen",sheet.get("frozen_panes"),"origin",sheet.get("view_origin"))
+assert (sheet.get("frozen_panes") or [0,0]) == list(map(int,sys.argv[2:]))
+assert sheet["cells"]["C1"]["value"]=="22"
+PY
+    }
+    freeze_item 28 252 6
+    verify_split "$1" 2 0
+    freeze_item 165 201 7
+    verify_split "$1" 2 2
+    read_address() {
+        printf pending | xclip -selection clipboard
+        xdotool mousemove --window "$window" 62 167 click 1 sleep .3 key --delay 130 ctrl+a ctrl+c
+        sleep .4
+        address=$(timeout 4 xclip -selection clipboard -o)
+        echo "Address: $address"
+        xdotool key Escape
+        sleep .3
+    }
+    # Drag the unfrozen body in both directions, then hit the fixed corner.
+    xdotool mousemove --window "$window" 214 268 mousedown 1 sleep .2
+    xdotool mousemove --window "$window" 600 500 sleep .2
+    xdotool mousemove --window "$window" 1455 931 sleep 3 mouseup 1 sleep .6
+    read_address
+    [[ $address =~ ^C3:[A-Z]{2,}[0-9]{2,}$ ]]
+    xdotool mousemove --window "$window" 165 252 click 1 sleep .4
+    read_address
+    [[ $address == B2 ]]
+    freeze_item 28 252 7
+    verify_split "$1" 0 2
+    xdotool key ctrl+z
+    sleep .4
+    verify_split "$1" 2 2
+    freeze_item 165 201 8
+    verify_split "$1" 2 0
+    exit 0
+fi
 if [[ $kind == paste ]]; then
     source scripts/linux-save-check.sh
     # Two incoming values cannot share C1:D2. Neither may be committed.

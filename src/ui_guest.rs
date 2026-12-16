@@ -2432,6 +2432,10 @@ pub extern "C" fn grid_context_label(command: u32, row: i32, editable: i32) -> u
         Show => "列を表示",
         Group => "列をグループ化",
         Ungroup => "列グループ解除",
+        FreezeThrough if row != 0 => "この行まで固定",
+        FreezeThrough => "この列まで固定",
+        UnfreezeAxis if row != 0 => "行の固定を解除",
+        UnfreezeAxis => "列の固定を解除",
         ToggleGroup => "折りたたむ／展開",
         FilterColumn => "値で絞り込む  ›",
     })

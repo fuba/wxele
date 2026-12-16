@@ -1896,7 +1896,9 @@ mod format_editor_tests {
                 let commands = app.grid_context_commands(
                     &ss[0], GridContextTarget::Dimension(axis, index), true,
                 ).commands;
-                assert_eq!(commands.len(), if axis == Axis::Row { 9 } else { 10 });
+                let base = if axis == Axis::Row { 9 } else { 10 };
+                assert_eq!(commands.len(), base + usize::from(!app.doc().read_only));
+                assert_eq!(commands.contains(&(C::FreezeThrough, true)), !app.doc().read_only);
                 assert_eq!(commands.last().unwrap().0, C::ToggleGroup);
                 commands.contains(&(C::InsertFormulas, true))
             };
@@ -12621,6 +12623,48 @@ mod format_editor_tests {
         let _ = app.update(Message::GridSelectAll);
         assert_eq!(app.selected_range(), (1, 1, rows, columns));
         assert!(app.cell_palette.is_none());
+    }
+
+    #[test]
+    fn heading_freeze_preserves_other_axis_and_survives_reload() {
+        use crate::sheet_edit::Axis::{Row, Column};
+        use crate::ui_abi::GridContextCommand::{FreezeThrough, UnfreezeAxis};
+        let mut app = app();
+        let change = |app: &mut App, axis, index, command| {
+            let _ = app.update(Message::OpenGridDimensionMenu {
+                axis, index, point: iced::Point::new(40., 40.),
+            });
+            let _ = app.update(Message::GridContextCommand(command));
+        };
+        let panes = |app: &App| {
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            ss[0].frozen_panes.unwrap_or_default()
+        };
+        app.grid_body_size.set(Some(iced::Size::new(400., 300.)));
+        change(&mut app, Column, 2, FreezeThrough);
+        change(&mut app, Row, 3, FreezeThrough);
+        assert_eq!(panes(&app), (3, 2));
+        for ext in ["xlsx", "xls"] {
+            let path = std::env::temp_dir().join(format!("{}.{ext}", crate::model::new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(ss) = &doc.content else { unreachable!() };
+            assert_eq!(ss[0].frozen_panes, Some((3, 2)), "{ext}");
+        }
+        let history = app.tabs[app.active].undo.len();
+        for axis in [Row, Column] {
+            change(&mut app, axis, 100, FreezeThrough);
+            assert_eq!(panes(&app), (3, 2));
+            assert_eq!(app.tabs[app.active].undo.len(), history);
+        }
+        app.grid_body_size.set(Some(iced::Size::new(40., 30.)));
+        change(&mut app, Row, 1, UnfreezeAxis);
+        assert_eq!(panes(&app), (0, 2));
+        change(&mut app, Column, 2, UnfreezeAxis);
+        assert_eq!(panes(&app), (0, 0));
+        let _ = app.update(Message::Undo);
+        assert_eq!(panes(&app), (0, 2));
     }
 
     #[test]
@@ -47846,6 +47890,20 @@ impl App {
                 (C::PasteTransposedValues, true),
             ]);
         }
+        if editable && let GridContextTarget::Dimension(axis, index) = target {
+            let frozen = sheet.frozen_panes.unwrap_or_default();
+            let limits = self.doc().sheet_cell_limits();
+            let (split, limit) = match axis {
+                crate::sheet_edit::Axis::Row => (frozen.0, limits.0),
+                crate::sheet_edit::Axis::Column => (frozen.1, limits.1),
+            };
+            if let Some(at) = commands.iter().position(|&(cmd, _)| cmd == C::Group) {
+                commands.insert(at, (C::FreezeThrough, index < limit && index != split));
+                if split > 0 {
+                    commands.insert(at + 1, (C::UnfreezeAxis, true));
+                }
+            }
+        }
         GridContextCommands {
             axis: axis.map(|(axis, _)| axis),
             editable,
@@ -54201,6 +54259,14 @@ impl App {
                     }
                     (C::Group | C::Ungroup, GridContextTarget::Dimension(axis, _)) => {
                         Message::SetDimensionGroup(axis, command == C::Group)
+                    }
+                    (C::FreezeThrough | C::UnfreezeAxis, GridContextTarget::Dimension(axis, index)) => {
+                        let (rows, cols) = sheet.frozen_panes.unwrap_or_default();
+                        let split = if command == C::FreezeThrough { index } else { 0 };
+                        Message::SetFrozenPanes(match axis {
+                            crate::sheet_edit::Axis::Row => (split, cols),
+                            crate::sheet_edit::Axis::Column => (rows, split),
+                        })
                     }
                     (C::ToggleGroup, GridContextTarget::Dimension(axis, index)) => {
                         Message::ToggleDimensionGroup(axis, Some(index))
@@ -68372,6 +68438,19 @@ impl App {
                 let current = sheets[self.sheet].frozen_panes.unwrap_or_default();
                 if current == splits {
                     return Task::none();
+                }
+                // Reject only a newly enlarged split. A smaller window must
+                // never prevent releasing an existing pane on either axis.
+                if let Some(body) = self.grid_body_size.get() {
+                    let sheet = &sheets[self.sheet];
+                    if splits.0 > current.0 && sheet.row_span_height(1, splits.0 + 1) * (4. / 3.) >= body.height {
+                        self.status = "固定する行が画面に収まりません。より上の行を選んでください".into();
+                        return Task::none();
+                    }
+                    if splits.1 > current.1 && sheet.column_span_width(1, splits.1 + 1) * (4. / 3.) >= body.width {
+                        self.status = "固定する列が画面に収まりません。先頭に近い列を選んでください".into();
+                        return Task::none();
+                    }
                 }
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
