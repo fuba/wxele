@@ -119,6 +119,7 @@ pub(super) fn lookup(name: &str) -> Option<Function> {
         "DAYS360" => (220, 2, 3, false, 0),
         "TODAY" => (221, 0, 0, true, 0),
         "MEDIAN" => (227, 1, 30, false, -1),
+        "SUMPRODUCT" => (228, 1, 30, false, 0),
         "DB" => (247, 4, 5, false, 0),
         "AVEDEV" => (269, 1, 30, false, -1),
         "FLOOR" => (285, 2, 2, true, 0),

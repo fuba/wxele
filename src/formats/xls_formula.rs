@@ -25,6 +25,7 @@ struct Code<'a> {
     stack: usize,
     max_stack: usize,
     volatile_calls: usize,
+    array_context: bool,
 }
 impl Compiler {
     pub(crate) fn for_document(doc: &Document, sheets: &[Sheet]) -> Result<Self> {
@@ -269,6 +270,7 @@ impl Compiler {
             stack: 0,
             max_stack: 0,
             volatile_calls: 0,
+            array_context: false,
         };
         if let Some((start, arguments)) = index_range {
             if let Some(start) = start {
@@ -521,7 +523,9 @@ impl Code<'_> {
     }
 
     fn node(&mut self, n: &Node, ref_class: bool, depth: usize) -> Result<()> {
-        let class = if ref_class { 0 } else { 0x20 };
+        // BIFF class A keeps every row of a SUMPRODUCT operand through
+        // comparisons and arithmetic. Class V would implicitly intersect it.
+        let class = if ref_class { 0 } else if self.array_context { 0x40 } else { 0x20 };
         match n {
             Node::QualifiedDefinedNameKind { sheet_index, .. } if *sheet_index == u32::MAX => {
                 // A global name may exist, but PtgName would discard the
@@ -763,7 +767,10 @@ impl Code<'_> {
                     }
                     for (i, arg) in args.iter().enumerate() {
                         let allows_ref = (f.reference_arguments & (1i32 << i.min(30))) != 0;
+                        let parent_array = self.array_context;
+                        self.array_context = *kind == Function::Sumproduct || (parent_array && !allows_ref);
                         self.node(arg, allows_ref && reference(arg), depth + 1)?;
+                        self.array_context = parent_array;
                     }
                     self.bytes.push(if f.fixed { 0x21 } else { 0x22 } + class);
                     if !f.fixed {
@@ -888,4 +895,23 @@ pub(super) fn write(
         super::xls_strings::formula_result(text, out)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod array_token_tests {
+    use super::*;
+
+    #[test]
+    fn sumproduct_arrays_are_scoped_to_the_operands() {
+        let mut compiler = Compiler::new(&[Sheet::new("Sales")]);
+        let bytes = compiler.compile("=SUMPRODUCT(A2:A4,B2:B4)+C1", "Sales", 1, 4).unwrap();
+        assert_eq!(bytes[0], 0x65); // PtgAreaA
+        assert_eq!(bytes[9], 0x65);
+        assert_eq!(&bytes[18..22], &[0x42, 2, 228, 0]); // PtgFuncVarV
+        assert_eq!(bytes[22], 0x44); // sibling PtgRefV
+        let bytes = compiler.compile("=SUMPRODUCT((A2:A4=C1)*B2:B4)", "Sales", 1, 4).unwrap();
+        assert_eq!(bytes[0], 0x65);
+        assert_eq!(bytes[9], 0x64);
+        assert_eq!(&bytes[14..17], &[11, 0x15, 0x65]);
+    }
 }

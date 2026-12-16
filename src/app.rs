@@ -26807,6 +26807,54 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn sumproduct_sales_criteria_and_quantities_follow_edits_after_roundtrip() {
+        for ext in ["xls", "xlsx"] {
+            let mut app = app();
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+            let sheet = &mut sheets[0];
+            for (row, region, qty, price) in [
+                (2, "東京", "2", "50"), (3, "大阪", "4", "30"), (4, "東京", "1", "80"),
+            ] {
+                sheet.ensure_cell(row, 1).input = region.into();
+                sheet.ensure_cell(row, 2).input = qty.into();
+                sheet.ensure_cell(row, 3).input = price.into();
+            }
+            for (row, value) in [
+                (1, "東京"),
+                (2, "=SUMPRODUCT(B2:B4,C2:C4)"),
+                (3, "=SUMPRODUCT((A2:A4=$D$1)*(B2:B4>=2)*B2:B4*C2:C4)"),
+                (4, "=SUMPRODUCT((A2:A4=$D$1)*(B2:B4>=2))"),
+            ] {
+                sheet.ensure_cell(row, 4).input = value.into();
+            }
+            app.doc_mut().recalculate();
+            let path = std::env::temp_dir().join(format!("wxele-sales-prod-{}.{ext}", new_chart_id()));
+            formats::save(app.doc_mut(), &path).unwrap();
+            let mut doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let check = |doc: &Document, expected: [f64; 3]| {
+                let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+                for (i, value) in expected.into_iter().enumerate() {
+                    let cell = sheets[0].cell(i as u32 + 2, 4).unwrap();
+                    assert!(cell.input.contains("SUMPRODUCT"), "{ext} {}", cell.input);
+                    assert_eq!(cell.number(), Some(value), "{ext} {} -> {}", cell.input, cell.display);
+                }
+            };
+            check(app.doc(), [300., 100., 1.]);
+            doc.recalculate();
+            check(&doc, [300., 100., 1.]);
+            let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+            sheets[0].ensure_cell(4, 2).input = "3".into();
+            doc.recalculate();
+            check(&doc, [460., 340., 2.]);
+            let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+            sheets[0].ensure_cell(1, 4).input = "大阪".into();
+            doc.recalculate();
+            check(&doc, [460., 120., 1.]);
+        }
+    }
+
+    #[test]
     fn xls_conditional_sales_summary_recalculates_after_reopen() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
