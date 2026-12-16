@@ -13,6 +13,41 @@ pub(super) struct Panel {
 }
 
 impl App {
+    pub(super) fn render_chart_picture(&mut self) -> crate::Result<Vec<u8>> {
+        use crate::{layout, model::Content};
+        use ::image::ImageEncoder;
+        let missing = "コピーするグラフを選択してください";
+        let selection = self.selected_chart_print_target().ok_or(missing)?;
+        let Content::Sheets(sheets) = &self.tabs[self.active].doc.content else {
+            return Err(missing.into());
+        };
+        let sheet = sheets.get(self.sheet).ok_or(missing)?;
+        let chart = sheet.chart_for_print(selection).ok_or(missing)?;
+        let engine = &mut self.engine;
+        let page = if selection.1 {
+            let member = &sheet.grouped_charts[selection.0];
+            let anchor = member.bounds(sheet).ok_or(missing)?;
+            layout::grouped_chart_surface(sheet, sheets, member, anchor, engine)?.1
+        } else if sheet.chart_sheet_print.is_some() {
+            layout::chart_surface_in_workbook(sheet, sheets, chart, engine, 540., 360.)
+        } else {
+            let [_, _, w, h] = chart.placement(sheet, selection.0).bounds(sheet).ok_or(missing)?;
+            layout::embedded_chart_surface(sheet, sheets, chart, engine, w, h)
+        };
+        if ![page.width, page.height].iter().all(|n| n.is_finite() && *n >= 1.) {
+            return Err("グラフの大きさを確認してください".into());
+        }
+        // Up to 216 dpi, with a bounded raster even for very large drawings.
+        let scale = (3072. / page.width.max(page.height)).min(3.);
+        let (w, h, pixels) = engine.raster(&page, scale);
+        let mut png = Vec::new();
+        ::image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&pixels, w, h, ::image::ExtendedColorType::Rgba8)
+            .map_err(|e| e.to_string())?;
+        Ok(png)
+    }
+
+
     pub(super) fn show_word_picture(&mut self, paragraph: usize, ordinal: usize, id: Option<u32>) {
         match inline_picture::select(self.doc(), paragraph, ordinal, id) {
             Ok(selection) => {

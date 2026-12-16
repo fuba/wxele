@@ -8271,6 +8271,8 @@ impl App {
                     plan.editable.then_some(Message::ApplyChartRange), None))
                 .push(sheet_home_button(ui_runtime::toolbar_icon(Undo), "入力を戻す",
                     Some(Message::ResetChartDrafts), None));
+            controls = controls.push(sheet_home_button(ui_runtime::toolbar_icon(Copy),
+                "図をコピー", Some(Message::CopyChartPicture), None));
             if !self.on_chart_sheet() {
                 controls = controls.push(separator())
                     .push(sheet_home_button(ui_runtime::toolbar_icon(Preview), "印刷確認",
@@ -8339,7 +8341,10 @@ impl App {
             } else {
                 row![title, range, reset].extend(labels).into()
             };
-            groups = groups.push(group(&ui_runtime::chart_source_spec(C::Group).label, source));
+            groups = groups.push(group(&ui_runtime::chart_source_spec(C::Group).label,
+                row![source, command_toggle(Copy, "図をコピー", Some(Message::CopyChartPicture), false)]
+                    .spacing(4).align_y(iced::Alignment::Start),
+            ));
             if let Some(doughnut) = plan.pie_geometry {
                 groups = groups.push(separator()).push(self.pie_geometry_group(doughnut));
             }
@@ -8467,18 +8472,22 @@ impl App {
         }
         if matches!(self.ribbon_tab, "グラフの書式" | "グラフの系列")
             && self.selected_chart_print_target().is_some()
-            && !self.on_chart_sheet()
+            && (!self.on_chart_sheet() || self.ribbon_tab == "グラフの系列")
         {
+            let mut actions = row![].spacing(5);
+            if self.ribbon_tab == "グラフの系列" {
+                actions = actions.push(command_toggle(
+                    Copy, "図をコピー", Some(Message::CopyChartPicture), false,
+                ));
+            }
+            if !self.on_chart_sheet() {
+                actions = actions.push(command_toggle(
+                    Remove, "グラフ削除",
+                    (!self.doc().read_only).then_some(Message::RemoveChart), false,
+                ));
+            }
             groups = groups.push(separator()).push(captioned_group_with_metrics(
-                "グラフ",
-                command_toggle(
-                    Remove,
-                    "グラフ削除",
-                    (!self.doc().read_only).then_some(Message::RemoveChart),
-                    false,
-                ),
-                13,
-                3,
+                "グラフ", actions, 13, 3,
             ));
         }
         if let Some(chart) = grouped_chart_series {
@@ -12764,6 +12773,11 @@ impl App {
                                     Picture, label(EditInlinePicture),
                                     insert.enabled(EditInlinePicture).then_some(Message::BrowseWordPicture(0)),
                                     self.word_picture_panel.is_some(),
+                                ),
+                                command_toggle(
+                                    Picture, "グラフ貼付",
+                                    (picture && self.chart_picture.is_some()).then_some(Message::PasteChartPicture),
+                                    false,
                                 ),
                             ].spacing(5).align_y(iced::Alignment::Center),
                         ));

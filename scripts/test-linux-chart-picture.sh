@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Exercise both ribbons on a disposable display, workbook and document.
+set -euo pipefail
+exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
+set -euo pipefail
+unset WAYLAND_DISPLAY
+scratch=$(mktemp -d)
+export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+export PATH="$scratch:$PATH" REPORT="$scratch/report.docx"
+cp examples/案内状.docx "$REPORT"
+cp examples/グラフ配置.xlsx "$scratch/chart.xlsx"
+printf '%s\n' '#!/bin/sh' 'echo "$REPORT"' > "$scratch/zenity"
+chmod +x "$scratch/zenity"
+"$1" --open "$scratch/chart.xlsx" &
+app=$!
+trap 'kill "$app" 2>/dev/null || true; wait "$app" || true; rm -rf -- "$scratch"' EXIT
+w=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+xdotool windowfocus --sync "$w" windowsize --sync "$w" 1460 940
+sleep 2
+click(){ xdotool mousemove --window "$w" "$1" "$2" sleep .3 click 1 sleep .9; }
+click 700 370
+click 930 66
+xdotool key ctrl+o
+sleep 2
+xdotool getwindowname "$w" | grep -F "report.docx"
+click 470 17
+click 50 185
+xdotool key Home Right Right
+click 530 86
+xdotool type --delay 80 101.6
+click 670 76
+xdotool key ctrl+s
+sleep 1
+"$1" --export-print "$REPORT" "$scratch/report.pdf"
+python3 - "$REPORT" "$scratch/report.pdf" <<'PY'
+import runpy, struct, sys, zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as doc:
+    root = ET.fromstring(doc.read("word/document.xml"))
+    png = doc.read("word/media/wxele-picture-1.png")
+    w, h = struct.unpack(">II", png[16:24])
+    assert w > 300 and h > 150, (w, h)
+    extent, = root.findall(".//{*}inline/{*}extent")
+    assert int(extent.get("cx")) == 3657600, extent.attrib
+commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
+ops = list(commands(Path(sys.argv[2])))
+i, = [i for i, op in enumerate(ops) if isinstance(op, tuple) and op[0] == "picture"]
+assert abs(float(ops[i-1].split()[0]) - 288) < .01
+assert f"/Width {w} ".encode() in ops[i][1] and f"/Height {h} ".encode() in ops[i][1]
+print(f"Verified embedded {w} x {h} chart and 101.6 mm PDF width")
+PY
+ISOLATED

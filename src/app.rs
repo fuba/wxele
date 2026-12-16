@@ -1462,6 +1462,53 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn chart_picture_snapshot_pastes_prints_and_survives_docx_reopen() {
+        let mut app = app();
+        app.range = "A1:B3".into();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        for (row, name, value) in [(1, "商品", "数量"), (2, "鉛筆", "12"), (3, "消しゴム", "20")] {
+            sheets[0].ensure_cell(row, 1).input = name.into();
+            sheets[0].ensure_cell(row, 2).input = value.into();
+        }
+        app.doc_mut().recalculate();
+        let _ = app.update(Message::Chart);
+        app.doc_mut().read_only = true;
+        let _ = app.update(Message::CopyChartPicture);
+        let png = app.chart_picture.clone().expect("chart snapshot");
+        let rgba = ::image::load_from_memory(&png).unwrap().to_rgba8();
+        assert!(rgba.width() > 300 && rgba.height() > 150);
+        assert!(rgba.pixels().any(|p| p[0].abs_diff(p[2]) > 40));
+        let _ = app.update(Message::New(Kind::Document));
+        app.doc_mut().set_text("月報🌸");
+        app.sync();
+        app.editor.move_to(text_editor::Cursor {
+            position: text_editor::Position { line: 0, column: "月報".len() },
+            selection: None,
+        });
+        let _ = app.update(Message::WordPictureWidth("101.6mm".into()));
+        let _ = app.update(Message::PasteChartPicture);
+        assert!(app.word_picture_panel.is_some(), "{}", app.status);
+        let _ = app.update(Message::Undo);
+        assert!(app.doc().word_parts.is_empty());
+        let _ = app.update(Message::Redo);
+        let path = std::env::temp_dir().join(format!("{}.docx", new_chart_id()));
+        formats::save(&mut app.doc().clone(), &path).unwrap();
+        let doc = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(doc.text(), "月報🌸");
+        let package = formats::word_package(&doc).unwrap();
+        assert!(package.parts.values().any(|data| data == &png));
+        let root = formats::word_document(&doc).unwrap().unwrap();
+        let Content::Text(ps) = &doc.content else { panic!() };
+        let images = formats::docx_headers::body_pictures(&package, &root, ps);
+        let (offset, image) = &images[0].inline[0];
+        assert_eq!(*offset, "月報".len());
+        assert!((image.as_ref().unwrap().width - 288.).abs() < 0.01);
+        let pages = layout::pages(&doc, &mut app.engine).unwrap();
+        assert!(pages[0].draws.iter().any(|d| matches!(d, layout::Draw::Image { .. })));
+    }
+
+    #[test]
     fn word_inline_picture_preserves_unicode_position_size_and_history() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
@@ -45842,6 +45889,8 @@ pub enum Message {
     PasteWordTable,
     WordPictureWidth(String),
     InsertWordPicture,
+    CopyChartPicture,
+    PasteChartPicture,
     BrowseWordPicture(i32),
     CloseWordPicture,
     EditWordPictureWidth(String),
@@ -47396,6 +47445,7 @@ pub struct App {
     paragraph_first: String,
     paragraph_indent_unit: &'static str,
     word_picture_width: String,
+    chart_picture: Option<Vec<u8>>,
     word_picture_panel: Option<word_picture::Panel>,
     word_table_rows: String,
     word_table_columns: String,
@@ -48591,6 +48641,7 @@ impl App {
             paragraph_first: "0".into(),
             paragraph_indent_unit: "pt",
             word_picture_width: String::new(),
+            chart_picture: None,
             word_picture_panel: None,
             word_table_rows: "3".into(),
             word_table_columns: "3".into(),
@@ -62412,7 +62463,17 @@ impl App {
                     self.change_word_picture(false);
                 }
             }
-            Message::InsertWordPicture => {
+            Message::CopyChartPicture => {
+                self.commit();
+                self.status = match self.render_chart_picture() {
+                    Ok(png) => {
+                        self.chart_picture = Some(png);
+                        "グラフを図としてコピーしました。文書の「挿入」→「グラフ貼付」で貼り付けられます".into()
+                    }
+                    Err(error) => error,
+                };
+            }
+            Message::InsertWordPicture | Message::PasteChartPicture => {
                 if self.doc().read_only || self.doc().kind() != Kind::Document {
                     return Task::none();
                 }
@@ -62431,15 +62492,23 @@ impl App {
                         }
                     },
                 };
-                let Some(path) = self.choose_picture_path() else { return Task::none() };
+                let data = if matches!(message, Message::PasteChartPicture) {
+                    let Some(png) = &self.chart_picture else {
+                        self.status = "表計算でグラフを選び「図をコピー」を押してください".into();
+                        return Task::none();
+                    };
+                    Ok(png.clone())
+                } else {
+                    let Some(path) = self.choose_picture_path() else { return Task::none() };
+                    crate::pictures::read_file(&path)
+                };
                 let mut next = self.doc().clone();
                 let result = (|| -> crate::Result<u32> {
                     let Content::Text(ps) = &next.content else { unreachable!() };
                     let start: usize = ps[..index].iter().map(|p| p.text.len() + 1).sum();
                     let offset = word_typing::offset(&self.editor.text(), self.editor.cursor().position)
                         .and_then(|offset| offset.checked_sub(start)).ok_or("画像の挿入位置が不正です")?;
-                    let data = crate::pictures::read_file(&path)?;
-                    formats::docx::inline_picture::insert(&mut next, index, offset, data, width)
+                    formats::docx::inline_picture::insert(&mut next, index, offset, data?, width)
                 })();
                 match result {
                     Ok(id) => {
