@@ -1861,6 +1861,7 @@ pub(super) fn grid_pointer(
             ShiftSelectCell,
             SelectFormulaCell,
             AppendFormulaCell,
+            AddSelection,
         ][usize::from(action)],
         dragging != 0,
     )
@@ -7202,7 +7203,7 @@ mod tests {
         use GridTarget as T;
         assert_eq!(grid_pointer(E::Press, T::Cell, false, false, true, true), (A::AppendFormulaCell, true));
         assert_eq!(grid_pointer(E::Press, T::Cell, false, true, true, true), (A::ShiftSelectCell, true));
-        assert_eq!(grid_pointer(E::Press, T::Cell, false, false, false, true), (A::SelectCell, true));
+        assert_eq!(grid_pointer(E::Press, T::Cell, false, false, false, true), (A::AddSelection, true));
         let ordinary_pointer = |event, target, dragging| {
             grid_pointer(event, target, dragging, false, false, false)
         };

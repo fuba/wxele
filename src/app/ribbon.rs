@@ -432,7 +432,26 @@ impl App {
         default: &'a Style,
     ) -> Option<RangeFormatting<'a>> {
         let visible = self.filtered_sheet_rows(sheet);
-        range_formatting_visible(sheet, area, default, visible.as_deref())
+        let mut ranges = std::iter::once(area).chain(self.extra_areas.iter().copied())
+            .filter_map(|rect| range_formatting_visible(sheet, rect, default, visible.as_deref()));
+        let mut common = ranges.next()?;
+        for other in ranges {
+            macro_rules! intersect {
+                ($($field:ident),*) => {
+                    $(if common.$field != other.$field { common.$field = None; })*
+                };
+            }
+            intersect!(horizontal, vertical, wrap, shrink, shrink_setting, justify_last_line,
+                reading_order, rotation, indent, fill, underline, cell_script, font_family,
+                font_size, font_color, number_format, appearance);
+            for (state, next) in common.font.iter_mut().zip(other.font) {
+                if *state != next { *state = None; }
+            }
+            for (color, next) in common.fill_colors.iter_mut().zip(other.fill_colors) {
+                if *color != next { *color = None; }
+            }
+        }
+        Some(common)
     }
 }
 

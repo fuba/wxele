@@ -2903,6 +2903,8 @@ pub extern "C" fn grid_pointer(event: i32, target: i32, context: i32) -> u32 {
                     } else {
                         A::SelectFormulaCell
                     }
+                } else if context & GRID_POINTER_COMMAND != 0 {
+                    A::AddSelection
                 } else {
                     A::SelectCell
                 };

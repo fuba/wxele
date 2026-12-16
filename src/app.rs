@@ -6906,6 +6906,7 @@ mod format_editor_tests {
                 sheet: &sheets[0],
                 sheets,
                 resize_enabled: true,
+                extra_areas: &[],
                 formula_picking: false,
                 formula_outline: None,
                 clipboard_outline: None,
@@ -7387,6 +7388,7 @@ mod format_editor_tests {
                 sheet: &sheets[0],
                 sheets,
                 resize_enabled: true,
+                extra_areas: &[],
                 formula_picking: false,
                 formula_outline: None,
                 clipboard_outline: None,
@@ -8119,6 +8121,7 @@ mod format_editor_tests {
                 sheet: &sheets[0],
                 sheets,
                 resize_enabled: true,
+                extra_areas: &[],
                 formula_picking: false,
                 formula_outline: None,
                 clipboard_outline: None,
@@ -12753,6 +12756,38 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn separate_ranges_format_once_and_clear_on_navigation() {
+        let mut app = app();
+        if let Content::Sheets(sheets) = &mut app.doc_mut().content {
+            for (r,c,v) in [(1,1,"10"), (2,1,"20"), (3,1,"30"), (1,2,"900"), (1,3,"40")] {
+                sheets[0].ensure_cell(r,c).set_user_input(v.into());
+            }
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::GridSelect(1, 1));
+        let _ = app.update(Message::GridFinishDrag(Some((2, 1))));
+        let _ = app.update(Message::GridAddSelection(2, 1));
+        let _ = app.update(Message::GridFinishDrag(Some((3, 1))));
+        let _ = app.update(Message::GridAddSelection(1, 3));
+        let _ = app.update(Message::GridFinishDrag(None));
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert_eq!(app.sheet_summary_items(&sheets[0]).unwrap()[2].value, "100");
+        app.format_cells(|s| s.bold = !s.bold);
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        for (r,c) in [(1,1),(2,1),(3,1),(1,3)] {
+            assert!(sheets[0].cell(r,c).unwrap().style.bold);
+        }
+        assert!(!sheets[0].cell(1,2).is_some_and(|c| c.style.bold));
+        let _ = app.update(Message::GridSelect(4, 2));
+        assert!(app.extra_areas.is_empty());
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert!(!sheets[0].cell(1,1).unwrap().style.bold);
+        assert!(!sheets[0].cell(1,3).is_some_and(|c| c.style.bold));
+    }
+
+    #[test]
     fn selection_summary_tracks_formats_but_copies_raw_values() {
         let mut app = app();
         app.paste_sheet("金額\n1\n2", None);
@@ -13592,6 +13627,7 @@ mod format_editor_tests {
             document_language: None,
             filtered_selection_rows: None,
             resize_enabled: true,
+            extra_areas: &[],
             formula_picking: false,
             formula_outline: None,
             clipboard_outline: None,
@@ -14508,6 +14544,7 @@ mod format_editor_tests {
         ));
         let _ = canvas::Program::update(&grid, &mut interrupted_click, &release, bounds, corner);
         let formula_grid = Grid {
+            extra_areas: &[],
             formula_picking: true,
             ..grid.clone()
         };
@@ -15387,6 +15424,7 @@ mod format_editor_tests {
             );
         }
         let formula_grid = Grid {
+            extra_areas: &[],
             formula_picking: true,
             ..drag_grid.clone()
         };
@@ -15677,6 +15715,7 @@ mod format_editor_tests {
             document_language: None,
             filtered_selection_rows: None,
             resize_enabled: true,
+            extra_areas: &[],
             formula_picking: false,
             formula_outline: None,
             clipboard_outline: None,
@@ -15787,6 +15826,7 @@ mod format_editor_tests {
             document_language: None,
             filtered_selection_rows: None,
             resize_enabled: true,
+            extra_areas: &[],
             formula_picking: false,
             formula_outline: None,
             clipboard_outline: None,
@@ -15913,6 +15953,7 @@ mod format_editor_tests {
             document_language: None,
             filtered_selection_rows: None,
             resize_enabled: true,
+            extra_areas: &[],
             formula_picking: false,
             formula_outline: None,
             clipboard_outline: None,
@@ -15965,6 +16006,7 @@ mod format_editor_tests {
             document_language: None,
             filtered_selection_rows: None,
             resize_enabled: true,
+            extra_areas: &[],
             formula_picking: false,
             formula_outline: None,
             clipboard_outline: None,
@@ -45626,6 +45668,7 @@ pub enum Message {
     GridTextSelection(String, Option<(usize, usize)>),
     GridShiftSelect(u32, u32),
     GridAppendFormula(u32, u32),
+    GridAddSelection(u32, u32),
     GridExtendAtEdge {
         cell: (u32, u32),
         scroll: (i32, i32),
@@ -47509,6 +47552,7 @@ pub struct App {
     grid_quick_entry: bool,
     entry_area: Option<PrintArea>,
     grid_inline_edit: bool,
+    extra_areas: Vec<PrintArea>,
     grid_extend_mode: bool,
     reference_trail: Option<formula_navigation::Trail>,
     formula_cursor: Option<text_input::cursor::State>,
@@ -48705,6 +48749,7 @@ impl App {
             grid_quick_entry: false,
             entry_area: None,
             grid_inline_edit: false,
+            extra_areas: vec![],
             grid_extend_mode: false,
             reference_trail: None,
             formula_cursor: None,
@@ -49272,6 +49317,7 @@ impl App {
     }
 
     fn sync(&mut self) {
+        self.clear_extra_areas();
         self.reference_trail = None;
         self.grid_extend_mode = false;
         self.word_picture_panel = None;
@@ -49619,7 +49665,15 @@ impl App {
             }))
     }
 
+    fn clear_extra_areas(&mut self) {
+        if !self.extra_areas.is_empty() {
+            self.extra_areas.clear();
+            self.selection_summary_cache.replace(None);
+        }
+    }
+
     fn sync_cell(&mut self) {
+        self.clear_extra_areas();
         self.reference_trail = None;
         if self.source_sheet != Some((self.active, self.sheet))
             && (self.ribbon_tab == "挿入" || (self.ribbon_tab == "データ"
@@ -52030,18 +52084,23 @@ impl App {
             return;
         }
         if let Content::Sheets(_) = &self.doc().content
+            && self.extra_areas.is_empty()
             && let Some(axis) = self.selected_format_dimension()
         {
             self.format_dimension(axis, change, match_reading);
             return;
         }
-        let (r1, c1, r2, c2) = self.selected_range();
+        let active = self.selected_range();
         let visible = match &self.doc().content {
             Content::Sheets(sheets) => self.filtered_sheet_rows(&sheets[self.sheet]),
             _ => None,
         };
-        let count = visible.as_ref().map_or(r2 - r1 + 1, |rows| rows.range(r1..=r2).count() as u32);
-        if u64::from(count) * (c2 - c1 + 1) as u64 > MAX_CELL_FORMAT_RANGE {
+        let areas = self.extra_areas.iter().copied().chain(std::iter::once(active));
+        let total = areas.clone().map(|(r1,c1,r2,c2)| {
+            let count = visible.as_ref().map_or(r2-r1+1, |rows| rows.range(r1..=r2).count() as u32);
+            u64::from(count) * u64::from(c2-c1+1)
+        }).fold(0u64, u64::saturating_add);
+        if total > MAX_CELL_FORMAT_RANGE {
             self.status = "選択範囲が大きすぎます".into();
             return;
         }
@@ -52057,14 +52116,22 @@ impl App {
                     updates.push((r, c, next));
                 }
             };
-            if let Some(targets) =
-                crate::cells::merged_format_targets(&sheets[sheet], (r1, c1, r2, c2), visible.as_deref())
-            {
-                targets.into_iter().for_each(&mut update);
-            } else {
-                crate::cells::format_rows(r1, r2, visible.as_deref())
-                    .flat_map(|row| (c1..=c2).map(move |col| (row, col)))
-                    .for_each(update);
+            let mut seen = std::collections::BTreeSet::new();
+            for area @ (r1,c1,r2,c2) in areas {
+                let mut visit = |cell| {
+                    if self.extra_areas.is_empty() || seen.insert(cell) {
+                        update(cell);
+                    }
+                };
+                if let Some(targets) = crate::cells::merged_format_targets(&sheets[sheet], area, visible.as_deref()) {
+                    targets.into_iter().for_each(visit);
+                } else {
+                    for row in crate::cells::format_rows(r1, r2, visible.as_deref()) {
+                        for col in c1..=c2 {
+                            visit((row, col));
+                        }
+                    }
+                }
             }
             if updates.is_empty() {
                 return;
@@ -56092,6 +56159,22 @@ impl App {
                 self.commit();
                 self.open_file(p)
             }
+            Message::GridAddSelection(r, c) => {
+                if let Some(task) = self.rejected_cell_input() {
+                    return task;
+                }
+                let area = self.selected_range();
+                let mut previous = std::mem::take(&mut self.extra_areas);
+                if !previous.contains(&area) {
+                    previous.push(area);
+                }
+                self.select_cells((r, c), (r, c));
+                self.extra_areas = previous;
+                self.selection_summary_cache.replace(None);
+                return iced::advanced::widget::operate(
+                    iced::advanced::widget::operation::focusable::unfocus(),
+                );
+            }
             Message::GridAppendFormula(r, c) => {
                 if !self.can_begin_formula_reference() {
                     return Task::none();
@@ -56166,6 +56249,7 @@ impl App {
             | Message::GridEditVisibleCell(..)
             | Message::GridDoubleClick(..)
             | Message::GridType(_) => {
+                self.clear_extra_areas();
                 if matches!(message, Message::GridDoubleClick(..)) {
                     self.grid_selection_dragging = false;
                 }
@@ -57159,6 +57243,7 @@ impl App {
                 return self.keep_scrolled_cell_draft(origin);
             }
             Message::CellInput(s) => {
+                self.clear_extra_areas();
                 self.reference_trail = None;
                 if !self.doc().read_only {
                     let origin = self.formula_origin();
@@ -72384,6 +72469,10 @@ impl App {
                 }
                 if modifiers.is_empty() && !self.ruby_preedit {
                     use keyboard::{Key, key::Named};
+                    if !self.extra_areas.is_empty() && matches!(key, Key::Named(Named::Escape)) {
+                        self.clear_extra_areas();
+                        return Task::none();
+                    }
                     if self.grid_extend_mode && matches!(key, Key::Named(Named::Escape)) {
                         self.grid_extend_mode = false;
                         return Task::none();
@@ -73557,7 +73646,7 @@ impl App {
 
     fn sheet_summary_items<'a>(&self, sheet: &'a Sheet) -> Option<Vec<SummaryItem>> {
         if self.grid_selection_dragging
-            || self.selected == self.end
+            || (self.selected == self.end && self.extra_areas.is_empty())
             || sheet.chart_sheet_print.is_some()
             || self.selected_chart.is_some()
             || self.selected_group.is_some()
@@ -73576,7 +73665,12 @@ impl App {
         {
             return Some(summary.visible_items(self.show_selection_extremes));
         }
-        let (top, left, bottom, right) = self.selected_range();
+        let active = self.selected_range();
+        let (top, left, bottom, right) = self.extra_areas.iter().fold(active, |(a,b,c,d), &(t,l,r,k)| {
+            (a.min(t), b.min(l), c.max(r), d.max(k))
+        });
+        let selected = |row, col| std::iter::once(&active).chain(&self.extra_areas)
+            .any(|&(t,l,b,r)| (t..=b).contains(&row) && (l..=r).contains(&col));
         let filtered = self.filtered_sheet_rows(sheet);
         let covered = crate::cells::merge_cover(sheet, (top, left, bottom, right));
         let mut count = 0;
@@ -73612,7 +73706,7 @@ impl App {
                     continue;
                 }
                 for column in left..=right {
-                    if sheet.column_width(column) > 0. && !covered(row, column) {
+                    if selected(row, column) && sheet.column_width(column) > 0. && !covered(row, column) {
                         observe(sheet.display_cell(row, column));
                     }
                 }
@@ -73627,6 +73721,7 @@ impl App {
                 if let Some((row, column)) = parse_address(key)
                     && (top..=bottom).contains(&row)
                     && (left..=right).contains(&column)
+                    && selected(row, column)
                     && row_visible(row)
                     && sheet.column_width(column) > 0.
                     && !covered(row, column)
@@ -75136,6 +75231,10 @@ impl App {
                             widget::tooltip::Position::Top,
                         ));
                     }
+                    if !self.extra_areas.is_empty() && self.cell_clipboard_available() {
+                        status = status.push(text(format!("{}範囲・書式と集計 (Escで解除)  ", self.extra_areas.len()+1))
+                            .size(layout.status_text_size).wrapping(text::Wrapping::None));
+                    }
                     if self.grid_extend_mode && self.cell_clipboard_available() {
                         status = status.push(text("選択範囲の拡張 (F8)  ")
                             .size(layout.status_text_size).wrapping(text::Wrapping::None));
@@ -75902,7 +76001,7 @@ impl App {
                     sheet,
                     workbook_id: Some(&self.tabs[self.active].id),
                     document_language,
-                    fill_source: (editable
+                    fill_source: (editable && self.extra_areas.is_empty()
                         && !self.grid_inline_edit
                         && self.selected_chart.is_none()
                         && self.selected_picture.is_none()
@@ -75911,6 +76010,7 @@ impl App {
                     .then(|| self.frame_source())
                     .flatten(),
                     resize_enabled: editable,
+                    extra_areas: &self.extra_areas,
                     formula_picking: self.can_begin_formula_reference(),
                     formula_outline: self
                         .formula_reference
@@ -78198,6 +78298,7 @@ struct Grid<'a> {
     document_language: Option<String>,
     fill_source: Option<PrintArea>,
     clipboard_outline: Option<PrintArea>,
+    extra_areas: &'a [PrintArea],
     formula_picking: bool,
     formula_outline: Option<PrintArea>,
     resize_enabled: bool,
@@ -81094,6 +81195,11 @@ impl canvas::Program<Message> for Grid<'_> {
                 state.last_drag_cell = Some((row, col));
                 Some(Message::GridShiftSelect(row, col))
             }
+            (A::AddSelection, Hit::Cell(row, col)) => {
+                state.cell_click = None;
+                state.last_drag_cell = Some((row, col));
+                Some(Message::GridAddSelection(row, col))
+            }
             (A::AppendFormulaCell, Hit::Cell(row, col)) => {
                 state.cell_click = None;
                 state.last_drag_cell = Some((row, col));
@@ -81733,6 +81839,16 @@ impl canvas::Program<Message> for Grid<'_> {
                     continue;
                 }
                 paint_cell(&mut frame, (*r, c, *r, c), [x, *y, w, *h], [true; 4]);
+            }
+        }
+        for &(top, left, bottom, right) in self.extra_areas {
+            if let Some((x, w)) = visible_grid_span(&cols, left, right)
+                && let Some((y, h)) = visible_grid_span(&rows, top, bottom)
+            {
+                paint_selection(&mut frame, [x, y, w, h], range_fill);
+                for edge in [[x, y, w, 1.], [x, y+h-1., w, 1.], [x, y, 1., h], [x+w-1., y, 1., h]] {
+                    paint_selection(&mut selection_overlay, edge, active_edge);
+                }
             }
         }
         if let Some((_, Some((top, left, bottom, right)))) = state.fill_drag {

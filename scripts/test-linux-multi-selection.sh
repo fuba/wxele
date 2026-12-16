@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
+set -euo pipefail
+unset WAYLAND_DISPLAY
+scratch=$(mktemp -d)
+app=
+trap 'if [[ -n "$app" ]]; then kill "$app" 2>/dev/null || true; wait "$app" || true; fi; rm -rf -- "$scratch"' EXIT
+export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+book="$scratch/saved-result.xlsx"
+python3 - "$book" <<'PY'
+import sys, zipfile
+s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+rels = "http://schemas.openxmlformats.org/package/2006/relationships"
+with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
+    z.writestr('[Content_Types].xml', '''<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+    <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+    <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+    <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>''')
+    z.writestr('_rels/.rels', f'<Relationships xmlns="{rels}"><Relationship Id="id1" Type="{r}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+    z.writestr('xl/_rels/workbook.xml.rels', f'<Relationships xmlns="{rels}"><Relationship Id="id1" Type="{r}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+    z.writestr('xl/workbook.xml', f'''<workbook xmlns="{s}" xmlns:r="{r}">
+        <sheets><sheet name="帳票" sheetId="1" r:id="id1"/></sheets>
+        <definedNames>
+          <definedName name="合計">帳票!$A$3</definedName>
+          <definedName name="税率１" localSheetId="0" hidden="1">帳票!$B$3</definedName>
+          <definedName name="税率1">帳票!$C$3</definedName>
+        </definedNames></workbook>''')
+    z.writestr('xl/worksheets/sheet1.xml', f'''<worksheet xmlns="{s}"><sheetData>
+        <row r="3"><c r="A3"><v>100</v></c><c r="B3"><v>8</v></c><c r="C3"><v>10</v></c></row>
+        </sheetData></worksheet>''')
+PY
+"$1" --open "$book" --ribbon データ &
+app=$!
+window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+xdotool windowfocus --sync "$window"
+xdotool windowsize --sync "$window" 960 600
+sleep 1
+# Format A3 and C3 together without changing the intervening cell.
+xdotool mousemove --window "$window" 80 208 sleep .3 click 1 sleep .5
+xdotool keydown ctrl sleep .3
+if [[ ${2:-} == drag ]]; then
+    xdotool mousemove --window "$window" 205 187 sleep .3 mousedown 1 sleep .3
+    xdotool mousemove --window "$window" 205 208 sleep .3 mouseup 1
+else
+    xdotool mousemove --window "$window" 205 208 sleep .3 click 1
+fi
+xdotool sleep .4 keyup ctrl
+sleep .5
+xdotool key ctrl+b sleep .6 key Escape sleep .3 key ctrl+i sleep .6 key ctrl+s
+sleep 1
+"$1" --inspect "$book" > "$scratch/result"
+python3 - "$scratch/result" "${2:-click}" <<'PY'
+import json, sys
+cells = json.load(open(sys.argv[1]))["content"]["Sheets"][0]["cells"]
+styles = {key: (v["style"]["bold"], v["style"]["italic"]) for key,v in cells.items()}
+print(styles)
+assert styles["A3"] == (True, False)
+assert styles["B3"] == (False, False)
+assert styles["C3"] == (True, True)
+assert styles.get("C2", (False, False)) == (sys.argv[2] == "drag",) * 2
+PY
+ISOLATED

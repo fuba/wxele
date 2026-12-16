@@ -1085,6 +1085,7 @@ pub enum GridPointerAction {
     ShiftSelectCell,
     SelectFormulaCell,
     AppendFormulaCell,
+    AddSelection,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
