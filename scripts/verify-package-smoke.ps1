@@ -24,6 +24,7 @@ param(
     [switch]$ExtendedReports,
     [switch]$AppendedTables,
     [switch]$ReturnedTables,
+    [switch]$TableLayouts,
     [Parameter(Mandatory, ParameterSetName='Ime')][string]$ImeDirectory
 )
 
@@ -76,6 +77,12 @@ $returnedSamples = @('returned-docx.xlsx', 'returned-doc.xlsx')
 if ($ReturnedTables) {
     if (!$EditedWorkbooks) { throw 'Specify -EditedWorkbooks with -ReturnedTables.' }
     $editedSamples += $returnedSamples
+}
+$layoutDocs = @('returned-docx.docx', 'returned-doc.docx')
+$sizedBooks = @('sized-docx.xlsx', 'sized-doc.xlsx')
+if ($TableLayouts) {
+    if (!$EditedWorkbooks) { throw 'Specify -EditedWorkbooks with -TableLayouts.' }
+    $editedSamples += $layoutDocs + $sizedBooks
 }
 if ($RankedSales) {
     if (!$EditedWorkbooks) { throw 'Specify -EditedWorkbooks with -RankedSales.' }
@@ -224,6 +231,8 @@ foreach ($name in $examples) {
     $summary = Invoke-PackagedWxele (@('--export-print', $source, $pdf) + $scopeArgs + $localeArguments)
     $expected = if ($name -eq '月次報告書.docx') { '^2 pages, 0 raster pages$' } else { '^1 pages, [01] raster pages$' }
     if ($name -in $returnedSamples -or $name -in $linkedSamples -or $name -in @("売上月報.xlsx", "edited-monthly.xlsx")) { $expected = '^3 pages, 0 raster pages$' }
+    if ($name -in $layoutDocs) { $expected = '^4 pages, 0 raster pages$' }
+    if ($name -in $sizedBooks) { $expected = '^9 pages, 0 raster pages$' }
     if ($ExtendedReports -and $name -in $tableSamples) { $expected = '^4 pages, 0 raster pages$' }
     if ($name -in $fitSamples -or $name -in $setupSamples) {
         $expected = if ($name -like "*-one.*" -or $name -like "center-*") { "^1 pages, 0 raster pages$" } else { "^([2-9]|[1-9][0-9]+) pages, 0 raster pages$" }

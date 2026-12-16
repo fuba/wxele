@@ -321,6 +321,10 @@ assert len(detail) > 1 and all(page.count("品目総額") == 1 for page in detai
 assert "明細102" in detail[-1] and "えんぴつ" in detail[0]
 print("Verified DOCX table widths, row height and repeated headers on", len(detail), "pages")
 CHECK_WORD
+                    if [[ -n ${WXELE_EDITED_TABLE_DIR:-} ]]; then
+                        (set -C
+                         cat "$target" >"$WXELE_EDITED_TABLE_DIR/returned-${book##*.}.docx")
+                    fi
                 )
             fi
             # Paste across processes so this also tests the native HTML clipboard.
@@ -422,6 +426,10 @@ for row in ("3", "6"):
 assert sheet.findtext(".//{*}c[@r='C2']/{*}f") == "B2*120"
 print("Verified separate column and row paste from Word", widths)
 CHECK_SIZES
+                    if [[ -n ${WXELE_EDITED_TABLE_DIR:-} ]]; then
+                        (set -C
+                         cat "$target" >"$WXELE_EDITED_TABLE_DIR/sized-${book##*.}.xlsx")
+                    fi
                 fi
             )
             xdotool windowfocus --sync "$window"

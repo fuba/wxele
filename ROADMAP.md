@@ -78,6 +78,8 @@
 
 ### 2026-12-16 の配布版検証
 
+- 0af8ae58 の Windows x64・Linux x64 配布版で印刷命令43件（奇数・偶数ページ抽出を含む）とプレビュー103枚が一致した。下記の grow 手順で生成した returned-docx.docx、returned-doc.docx、sized-docx.xlsx、sized-doc.xlsx も編集済み帳票に加え、配布版検査には `-TableLayouts`、比較には `--table-layouts` を追加する。DOCX は各4ページの繰り返し見出しと行高、XLSX は各9ページのうち貼り付けた品目・数量と金額の改ページ位置、行順、先頭ゼロを検査する。コピー操作は Linux の仮想画面で実施し、Windows は保存後の再読込と出力で確認した。
+
 - cb631552 の Windows x64・Linux x64 配布版で印刷命令39件（奇数・偶数ページの抽出2件を含む）とプレビュー77枚が一致した。Linux の仮想画面で DOCX と Wxele 生成の DOC の表を別プロセスの XLSX に貼り付けた。各3ページで結合見出しと青い二重罫線が繰り返され、絵文字の直後のルビ、品番 015・024、最後の明細102も印刷された。Windows では同じ XLSX を再読込して出力を比較。Windows のクリップボード操作と macOS はこの検証に含まない。
 - 再検証には `WXELE_EDITED_TABLE_DIR` に空の出力ディレクトリを指定し、Linux で `scripts/test-linux-word-paste-table.sh <実行ファイル> grow` を実行する。`returned-docx.xlsx` と `returned-doc.xlsx` を既存の編集済み帳票一式に加え、両 OS の `scripts/verify-package-smoke.ps1` に `-EditedWorkbooks <帳票ディレクトリ> -ReturnedTables -PrintPreviews -PortableFonts -Locale ja-JP` を指定する。`scripts/compare-business-prints.py` の比較には `--edited-workbooks --returned-tables --previews` を加える。
 

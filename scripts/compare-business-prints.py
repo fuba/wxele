@@ -218,7 +218,8 @@ def check_pasted_table(name, first, second, ops):
                     baselines.append(float(ops[i-1].split()[-2]))
     text = ["".join(page) for page in pages]
     appended = name.startswith("appended-table.")
-    header = "品目総額" if appended else "品名合計"
+    returned = name.startswith("returned-")
+    header = "品目総額" if appended or returned else "品名合計"
     if len(text) != 4 or not all(page.count(header) == 1 and "明細" in page
                                  and page.index(header) < page.index("明細") for page in text):
         raise ValueError(f"{name}: missing repeated header or detail rows")
@@ -233,6 +234,10 @@ def check_pasted_table(name, first, second, ops):
     if name.endswith(".doc") and ops != list(commands(first / (name + "x.pdf"))):
         raise ValueError(f"{name}: DOC and DOCX print commands differ")
     details = [f"明細{r:03}1{r}" for r in range(3, 103)]
+    if returned:
+        del details[2:4]
+        if "東京支店3015大阪支店4024" not in text[0] or "明細1021102" not in text[-1]:
+            raise ValueError(f"{name}: incomplete table after transfer")
     if appended:
         del details[2:4]
         details.append("明細1032206")
@@ -461,6 +466,7 @@ def main():
     parser.add_argument("--ranked-sales", action="store_true")
     parser.add_argument("--invoices", action="store_true")
     parser.add_argument("--edited-workbooks", action="store_true")
+    parser.add_argument("--table-layouts", action="store_true")
     parser.add_argument("--returned-tables", action="store_true")
     parser.add_argument("--appended-tables", action="store_true")
     parser.add_argument("--fit-workbooks", action="store_true")
@@ -481,6 +487,10 @@ def main():
         linked += ("refreshed.xlsx", "refreshed.xls")
         extra += ("pasted-table.docx", "edited-table.docx", "edited-table.doc")
     returned = ("returned-docx.xlsx", "returned-doc.xlsx")
+    layout_docs = ("returned-docx.docx", "returned-doc.docx")
+    sized = ("sized-docx.xlsx", "sized-doc.xlsx")
+    if args.table_layouts:
+        extra += layout_docs + sized
     if args.returned_tables:
         extra += returned
     if args.appended_tables:
@@ -528,6 +538,35 @@ def main():
             continue
         if args.ime_edits and name in formats and not has_ime_edit(name, a):
             failures.append(f"{name}: missing printed IME edit")
+        if name in layout_docs:
+            check_pasted_table(name, args.first, args.second, a)
+        if name in sized:
+            compare_workbook(name, args.first, args.second)
+            model = json.loads((args.first / (name + ".json")).read_text(encoding="utf-8"))
+            sheet = model["content"]["Sheets"][0]
+            widths = [sheet["widths"][str(col)] for col in (5, 6, 7)]
+            if (abs(widths[0] - 2 * widths[1]) > 1 or abs(widths[1] - widths[2]) > 1
+                    or any(sheet["heights"][row] != 72 for row in ("3", "6"))
+                    or sheet["cells"]["C2"]["input"] != "=B2*120"):
+                failures.append(f"{name}: incorrect dimensions or changed formula")
+            # Original, description/quantity and total occupy separate page bands.
+            pages = ["".join(op for op in page if isinstance(op, str))
+                     for page in print_pages(args.first / (name + ".pdf"))]
+            if len(pages) != 9:
+                failures.append(f"{name}: expected three columns of three pages")
+                continue
+            for index, (start, stop) in enumerate(((2, 37), (37, 81), (81, 103))):
+                descriptions, amounts = "品目", "総額"
+                for row in range(start, stop):
+                    label, amount = {
+                        2: ("😀鉛筆えんぴつ3", "360"),
+                        5: ("東京支店3", "015"),
+                        6: ("大阪支店4", "024"),
+                    }.get(row, (f"明細{row:03}1", str(row)))
+                    descriptions += label
+                    amounts += amount
+                if pages[3 + index] != descriptions or pages[6 + index] != amounts:
+                    failures.append(f"{name}: mismatched descriptions or amounts on pages {4+index} and {7+index}")
         if name in returned:
             compare_workbook(name, args.first, args.second)
             pages = print_pages(args.first / (name + ".pdf"))
