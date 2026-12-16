@@ -85,6 +85,10 @@ expected=["".join(f"{c}{r}" for r in rows for c in cols)
 print("Repeated headings",actual)
 assert sorted(actual)==sorted(expected), expected
 PY
+        if [[ -n ${3:-} ]]; then
+            cp "$book" "$3/linux.xlsx"
+            cp "$scratch/bands.pdf" "$3/linux.pdf"
+        fi
         exit 0
     fi
     verify_split() {

@@ -1,10 +1,12 @@
 """Compare heading menu edits saved by isolated Linux and Windows desktops.
 
 Run scripts/test-linux-range-drag.sh <binary> freeze <new-relative-folder>
-first. Use WSL paths relative to the checkout for the Windows process.
+first. For --print-folder, also run the same command with freeze-print in a
+separate new folder. Use WSL paths relative to the checkout for the Windows process.
 """
 import argparse
 import re
+import runpy
 from pathlib import Path
 import subprocess
 import xml.etree.ElementTree as ET
@@ -103,9 +105,39 @@ def compare(folder, bundle, driver):
     verify_fill(destination / "sales.xlsx")
 
 
+def compare_titles(folder, bundle, driver):
+    windows = folder / "windows"
+    subprocess.run([driver, bundle, folder / "source.xlsx", windows, "--freeze-print"],
+                   stdin=subprocess.DEVNULL, timeout=65, check=True)
+    for path in (folder / "linux.xlsx", windows / "sales.xlsx"):
+        with zipfile.ZipFile(path) as book:
+            root = ET.fromstring(book.read("xl/workbook.xml"))
+            sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        if sheet.find("./{*}sheetViews/{*}sheetView/{*}pane") is not None:
+            raise ValueError(f"{path}: panes still frozen")
+        titles = [(n.get("localSheetId"), n.text) for n in root.findall(
+            "./{*}definedNames/{*}definedName[@name='_xlnm.Print_Titles']")]
+        if titles != [("0", "'帳票'!$1:$2,'帳票'!$A:$B")]:
+            raise ValueError(f"{path}: unexpected print titles {titles}")
+    pdf = windows / "bands.pdf"
+    subprocess.run([bundle / "wxele.exe", "--portable-fonts", "--export-print",
+                    windows / "sales.xlsx", pdf], stdin=subprocess.DEVNULL, timeout=60, check=True)
+    pages = runpy.run_path(str(Path(__file__).with_name("compare-business-prints.py")))["print_pages"]
+    expected = ["".join(f"{c}{r}" for r in rows for c in cols)
+                for cols in ("ABC", "ABD") for rows in ("123", "124")]
+    for path in (folder / "linux.pdf", pdf):
+        actual = ["".join(op for op in page if isinstance(op, str)) for page in pages(path)]
+        if actual != expected:
+            raise ValueError(f"{path}: unexpected printed cells or page order {actual}")
+    print("Matching print titles after unfreezing, all cells and order on four pages")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("folder", "bundle", "driver"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--print-folder", type=Path)
     args = parser.parse_args()
     compare(args.folder, args.bundle, args.driver)
+    if args.print_folder:
+        compare_titles(args.print_folder, args.bundle, args.driver)
