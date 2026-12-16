@@ -134,14 +134,14 @@ if [[ ${2:-} == fragmented-* ]]; then
     sleep .6
     xdotool key --delay 220 ctrl+Home Right ctrl+shift+Down
     sleep .5
-    xdotool mousemove --window "$window" 1154 167 click 1
+    xdotool mousemove --window "$window" 1154 120 click 1
     sleep .5
     case "$2" in
         fragmented-average) option=192 ;;
         fragmented-max) option=242 ;;
         fragmented-min) option=267 ;;
     esac
-    xdotool mousemove --window "$window" 1154 "$option" sleep .25 click 1
+    xdotool mousemove --window "$window" 1154 "$((option - 47))" sleep .25 click 1
     sleep .7
     xdotool key --delay 300 ctrl+z ctrl+y ctrl+s
     sleep 1

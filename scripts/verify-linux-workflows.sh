@@ -116,6 +116,7 @@ for mode in protected protected-format protected-rapid menu-styles menu-layout m
     run_case paste-values "$mode"
 done
 run_case convert-dates tsv
+run_case data-ribbon
 run_case filtered-summary details
 run_case filtered-summary hours
 run_case search-options case
@@ -167,6 +168,7 @@ run_case bubble-blanks 125
 run_case bubble-blanks 150
 run_case roster names
 run_case roster kana
+run_case roster kana single
 run_case edge-selection
 run_case edge-selection horizontal-page
 run_case range-drag resize

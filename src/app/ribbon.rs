@@ -3446,8 +3446,12 @@ impl App {
                     })
                     .into(),
                 RIBBON_REGION_COMMANDS => {
+                    let single_data = compact_sheet && self.single_row_home && active_tab == "データ"
+                        && self.data_page == crate::ui_abi::DataPage::Edit
+                        && !self.name_editor.visible;
                     let layout = ui_runtime::ribbon_layout_for_mode(
-                        active_tab, kind, self.drawing_details, self.single_row_home,
+                        active_tab, kind, self.drawing_details,
+                        if active_tab == "データ" { single_data } else { self.single_row_home },
                     );
                     let single_drawing = self.single_row_home && layout.can_expand
                         && active_tab != "グラフの系列";
@@ -3465,7 +3469,7 @@ impl App {
                     let controls = if layout.home {
                         self.home_controls(header_flags & crate::ui_abi::RIBBON_COMPACT_SHEET_HOME != 0)
                     } else {
-                        self.ribbon_controls(active_tab)
+                        self.ribbon_controls(active_tab, single_data)
                     };
                     let scrollbar = |[width, thumb]: [u32; 2]| {
                         scrollable::Scrollbar::new()
@@ -8280,7 +8284,7 @@ impl App {
             .into()
     }
 
-    fn ribbon_controls(&self, active_tab: &'static str) -> Element<'_, Message> {
+    fn ribbon_controls(&self, active_tab: &'static str, single_data: bool) -> Element<'_, Message> {
         use crate::ui_abi::{ChartSourceControl as C, ChartSourceKind as K};
         use IconKind::*;
         // A tall settings group should not push neighboring commands below the viewport.
@@ -16143,7 +16147,8 @@ impl App {
                     );
                 }
                 let mut sort_buttons = row![].spacing(2);
-                let mut sort_fields = column![].spacing(5);
+                let mut sort_fields = column![].spacing(if single_data { 3 } else { 5 });
+                let mut options = row![].spacing(4);
                 let mut filter_buttons = row![].spacing(6);
                 let mut filter_fields = column![].spacing(6);
                 for (item, enabled) in ui_runtime::data_controls(
@@ -16176,24 +16181,34 @@ impl App {
                         }
                         DataControl::Header => {
                             let spec = ui_runtime::data_field(item);
-                            sort_fields = sort_fields.push(
-                                checkbox(self.sort_header)
-                                    .label(&spec.label)
-                                    .text_size(spec.text_size)
-                                    .on_toggle_maybe(enabled.then_some(Message::SortHeader)),
-                            );
+                            let header = checkbox(self.sort_header)
+                                .on_toggle_maybe(enabled.then_some(Message::SortHeader));
+                            if single_data {
+                                options = options.push(hint(
+                                    header.label("見出し").size(16).spacing(3).text_size(12),
+                                    "先頭行を見出しとして並べ替えから除外します",
+                                ));
+                            } else {
+                                sort_fields = sort_fields.push(header.label(&spec.label).text_size(spec.text_size));
+                            }
                         }
                         DataControl::SortReading => {
                             let spec = ui_runtime::data_field(item);
-                            sort_fields = sort_fields.push(widget::tooltip(
-                                checkbox(self.sort_reading)
-                                    .label(&spec.label)
-                                    .text_size(spec.text_size)
-                                    .on_toggle_maybe(enabled.then_some(Message::SortReading)),
+                            let reading = checkbox(self.sort_reading)
+                                .label(&spec.label)
+                                .text_size(spec.text_size)
+                                .on_toggle_maybe(enabled.then_some(Message::SortReading));
+                            let reading = widget::tooltip(
+                                if single_data { reading.size(16).spacing(3).text_size(12) } else { reading },
                                 container(text("ルビを使って並べ替えます。読みがない部分は元の文字で比較します。").size(12))
                                     .padding(7).style(container::rounded_box),
                                 widget::tooltip::Position::Bottom,
-                            ));
+                            );
+                            if single_data {
+                                options = options.push(reading);
+                            } else {
+                                sort_fields = sort_fields.push(reading);
+                            }
                         }
                         DataControl::FilterQuery => {
                             let spec = ui_runtime::data_field(item);
@@ -16236,8 +16251,15 @@ impl App {
                     }
                 }
                 if self.filter_active && !self.doc().read_only {
+                    let label = if single_data && self.preview_viewport.width < 1100. {
+                        "保存"
+                    } else if single_data && self.preview_viewport.width < 1400. {
+                        "条件保存"
+                    } else {
+                        "条件を保存"
+                    };
                     filter_buttons = filter_buttons.push(hint(
-                        command(Save, "条件を保存", Message::SaveFilter),
+                        command(Save, label, Message::SaveFilter),
                         "列の条件を Excel のオートフィルターに設定（Ctrl+Shift+L）",
                     ));
                 }
@@ -16490,6 +16512,11 @@ impl App {
                         )
                     }),
                 );
+                if single_data {
+                    sort_fields = sort_fields.push(options);
+                    filter_fields = filter_fields.spacing(3);
+                    groups = groups.align_y(iced::Alignment::Center);
+                }
                 data_groups[DataGroup::Sort as usize] = Some(sort_buttons.push(sort_fields).into());
                 data_groups[DataGroup::Filter as usize] =
                     Some(row![filter_fields, filter_buttons].spacing(6).into());
@@ -16549,7 +16576,13 @@ impl App {
                     ui_runtime::data_group_metrics();
                 use ui_abi::DataPage;
                 let page = self.data_page;
-                let narrow = self.preview_viewport.width < 1280.;
+                let small_window = self.single_row_home && self.preview_viewport.width < 1400.;
+                let has_pivot = ui_runtime::data_group_plan(
+                    available | ((DataPage::Pivot as u32) << ui_abi::DATA_PAGE_SHIFT),
+                ).next().is_some();
+                // Use the same grouping on the Sheet page so relocated controls remain reachable.
+                let narrow = self.preview_viewport.width < 1280. || (small_window && has_pivot);
+                let divider_height = if single_data { 42 } else { divider_height };
                 let plan = |page: DataPage| {
                     ui_runtime::data_group_plan(
                         available | ((page as u32) << ui_abi::DATA_PAGE_SHIFT)
@@ -16565,24 +16598,28 @@ impl App {
                     let body = data_groups[item as usize]
                         .take()
                         .expect("one body per visible Data group");
-                    groups = groups.push(captioned_group_with_metrics(
-                        ui_runtime::data_group_label(item),
-                        row![widget::Space::new().height(body_height), body]
-                            .align_y(iced::Alignment::Start),
-                        caption_size,
-                        caption_gap,
-                    ));
+                    if single_data {
+                        groups = groups.push(body);
+                    } else {
+                        groups = groups.push(captioned_group_with_metrics(
+                            ui_runtime::data_group_label(item),
+                            row![widget::Space::new().height(body_height), body]
+                                .align_y(iced::Alignment::Start),
+                            caption_size,
+                            caption_gap,
+                        ));
+                    }
                     if separator_after {
                         groups = groups.push(toolbar_divider(divider_height));
                     }
                 }
                 if page == DataPage::Edit {
-                    let has_pivot = plan(DataPage::Pivot).next().is_some();
+                    let short_summary = narrow || has_pivot || (small_window && self.filter_active);
                     let mut more = row![
                         hint(
                             command_toggle_button(
                                 IconKind::Aggregate,
-                                if narrow || has_pivot { "集計" } else { "集計・ピボット" },
+                                if short_summary { "集計" } else { "集計・ピボット" },
                                 Some(Message::DataPage(DataPage::Summary)),
                                 false,
                             ),
@@ -16605,6 +16642,9 @@ impl App {
                             if narrow { "ピボット" } else { "ピボット設定" },
                             Message::DataPage(DataPage::Pivot),
                         ));
+                    }
+                    if single_data {
+                        return groups.push(more).into();
                     }
                     groups = groups.push(captioned_group_with_metrics(
                         "その他の操作",

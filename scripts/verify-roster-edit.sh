@@ -7,12 +7,21 @@ click() {
     sleep 0.5
 }
 xdotool key --delay 100 ctrl+Home shift+Down shift+Down shift+Down shift+Right; sleep 0.6
-click 1324 158
+# A two-column selection shows 右列からルビ before the single-cell command.
+if [[ ${height:-940} == 720 ]]; then
+    click 1154 111
+else
+    click 1154 158
+fi
 xdotool key --delay 100 ctrl+Home shift+Down shift+Down shift+Down shift+Right shift+Right
 sleep 0.5
 # An XLSX table adds a 121 px command group ahead of Sort.
 click $((236 + ${table_offset:-0})) 71
-click $((236 + ${table_offset:-0})) 92
+if [[ ${height:-940} == 720 ]]; then
+    click $((295 + ${table_offset:-0})) 71
+else
+    click $((236 + ${table_offset:-0})) 92
+fi
 click $((152 + ${table_offset:-0})) 63
 xdotool key ctrl+c
 sleep 0.5

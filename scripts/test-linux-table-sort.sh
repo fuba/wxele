@@ -48,7 +48,7 @@ if [[ ${2:-} == header ]]; then
     xdotool mousemove --window "$window" 357 71 sleep .3 click 1 sleep .5
 fi
 # Click a unit price, then Ascending.
-xdotool mousemove --window "$window" 393 225 sleep .3 click 1 sleep .6
+xdotool mousemove --window "$window" 393 178 sleep .3 click 1 sleep .6
 if [[ ${2:-} == paste ]]; then
     xdotool key --delay 150 ctrl+Home Down Down Down Down
     # The second new quantity exceeds the table's limit. Neither row may be added.

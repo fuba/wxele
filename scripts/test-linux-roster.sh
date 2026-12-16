@@ -44,7 +44,9 @@ app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
 window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
-xdotool windowsize --sync "$window" 1460 940
+height=940
+if [[ ${3:-} == single ]]; then height=720; fi
+xdotool windowsize --sync "$window" 1460 "$height"
 sleep 1
 if [[ $roster_mode == paste ]]; then
     xdotool key --delay 120 ctrl+Home Down Right

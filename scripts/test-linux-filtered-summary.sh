@@ -71,7 +71,7 @@ else
     check_copy $'鉛筆\t東京\t100\n手帳\t東京\t200\n手帳\t東京\t50'
 fi
 keys ctrl+Home
-click 999 61
+click 1041 61
 if [[ $MODE == details || $MODE == hours ]]; then click 102 75; fi
 click 255 61
 if [[ $MODE == hours ]]; then

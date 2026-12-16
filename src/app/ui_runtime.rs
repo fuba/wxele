@@ -9004,6 +9004,10 @@ mod tests {
         let view = ribbon_command_layout("表示", sheet, false);
         let data = ribbon_command_layout("データ", sheet, false);
         assert_eq!((data.height, data.fixed_height, data.padding), (102, true, [7, 4]));
+        let edit = ribbon_layout_for_mode("データ", sheet, false, true);
+        assert_eq!(edit.height, u32::from(crate::ui_abi::SINGLE_ROW_DRAW_HEIGHT));
+        assert!(edit.fixed_height && !edit.can_expand);
+        assert_eq!(edit.vertical, [0, 0]);
         assert!(!data.can_expand && !view.can_expand);
         assert!(!view.fixed_height);
         assert!(ribbon_command_layout("セルの書式", sheet, false).horizontal_wheel);
