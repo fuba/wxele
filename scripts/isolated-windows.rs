@@ -133,7 +133,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     let compact = mode.ends_with("-compact");
     let mode = mode.strip_suffix("-compact").unwrap_or(mode);
     let wildcard = mode == "--sheet-wildcard";
-    let freeze = mode == "--sheet-freeze";
+    let freeze = matches!(mode, "--sheet-freeze" | "--freeze-short" | "--freeze-hold" | "--fill-hold");
     if compact || wildcard || freeze {
         let mut owner = 0;
         GetWindowThreadProcessId(w, &mut owner);
@@ -260,7 +260,21 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             }
             press(0x1b, 1);
         }
-        if freeze {
+        if mode == "--fill-hold" {
+            // Select A1:B1 and grab the lower-right fill handle. As for the
+            // heading test, use the coordinates of the button event itself.
+            if !drag(80, 225, 165, 225) {
+                SetThreadDesktop(original);
+                return false;
+            }
+            delay(600);
+            post(0x201, 1, point(172, 234));
+            delay(400);
+            post(0x200, 1, point(172, 941));
+            delay(5000);
+            post(0x202, 0, point(172, 941));
+            delay(650);
+        } else if freeze {
             let heading = |x: isize, y: isize, slot: isize| {
                 let at = point(x, y);
                 post(0x200, 0, at);
@@ -272,6 +286,18 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             if !heading(28, 252, 6) || !heading(165, 201, 7) {
                 SetThreadDesktop(original);
                 return false;
+            }
+            if mode != "--sheet-freeze" {
+                // Use button coordinates for the anchor and a single captured
+                // move one client pixel past the corner. An in-client synthetic
+                // move arms leave tracking against the unrelated real pointer.
+                let corner = point(1461, 941);
+                post(0x201, 1, point(214, 268));
+                delay(400);
+                post(0x200, 1, corner);
+                delay(if mode == "--freeze-short" { 350 } else { 5000 });
+                post(0x202, 0, corner);
+                delay(650);
             }
         } else if wildcard {
             // Whole cell, skip formulas, wildcards and visible cells only.
@@ -643,12 +669,12 @@ fn main() -> io::Result<()> {
         [_, _, _] => false,
         [_, _, _, flag] if flag == "--estimate" => true,
         [_, _, _, flag] if matches!(flag.as_str(),
-            "--sheet-freeze" | "--sheet-wildcard" | "--sales-mouse-buttons" | "--sales-mouse-compact" | "--sales-handle-compact" | "--sales-reverse-compact"
+            "--freeze-short" | "--freeze-hold" | "--fill-hold" | "--sheet-freeze" | "--sheet-wildcard" | "--sales-mouse-buttons" | "--sales-mouse-compact" | "--sales-handle-compact" | "--sales-reverse-compact"
         ) => true,
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--sheet-freeze|--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--fill-hold|--freeze-short|--freeze-hold|--sheet-freeze|--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };
