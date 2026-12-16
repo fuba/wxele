@@ -11814,6 +11814,38 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn visible_value_paste_repeats_over_hidden_columns_and_undoes_in_one_step() {
+        let mut app = app();
+        app.capture_path = Some("no-native-clipboard.png".into());
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut ss[0];
+        sheet.ensure_cell(1, 1).input = "10".into();
+        sheet.ensure_cell(1, 2).input = "=A1*3".into();
+        sheet.ensure_cell(4, 4).input = "非表示列".into();
+        sheet.ensure_cell(5, 5).input = "非表示行".into();
+        sheet.ensure_cell(6, 5).style.bold = true;
+        sheet.hidden_columns.insert(4);
+        sheet.hidden_rows.insert(5);
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((1, 1), (1, 2));
+        let _ = app.update(Message::Copy);
+        app.select_cells((4, 3), (6, 5));
+        let _ = app.update(Message::PasteVisibleValues);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        let s = &ss[0];
+        for addr in ["C4", "C6"] { assert_eq!(s.cells[addr].input, "10"); }
+        for addr in ["E4", "E6"] { assert_eq!(s.cells[addr].input, "30"); }
+        assert_eq!(s.cells["D4"].input, "非表示列");
+        assert_eq!(s.cells["E5"].input, "非表示行");
+        assert!(s.cells["E6"].style.bold);
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(ss[0].cell(4, 3).is_none_or(|c| c.input.is_empty()));
+        assert!(ss[0].cells["E6"].input.is_empty());
+    }
+
+    #[test]
     fn saved_filter_internal_paste_repeats_only_on_visible_records() {
         let mut app = app();
         app.capture_path = Some("no-native-clipboard.png".into());
@@ -44494,6 +44526,7 @@ pub enum Message {
     PasteCellFormulas,
     InsertCopied(crate::sheet_edit::Axis),
     PasteCellValues,
+    PasteVisibleValues,
     PasteNonBlankValues,
     PasteTransposedValues,
     PasteTransposed,
@@ -48779,11 +48812,16 @@ impl App {
                 }
             }
         }
+        if editable && axis.is_none() && self.cell_clipboard_available() {
+            let at = commands.iter().position(|&(cmd, _)| cmd == C::Clear)
+                .unwrap_or(commands.len());
+            commands.insert(at, (C::PasteVisibleValues, true));
+        }
         if matches!(target, GridContextTarget::PasteSpecial(_)) {
             let mut options = Vec::new();
             for cmd in [C::PasteValues, C::PasteValueFormat, C::PasteFormulas, C::PasteFormulaFormat,
                 C::PasteStyles, C::PasteLayout, C::PasteWidths, C::PasteHeights, C::PasteNonBlankValues,
-                C::PasteTransposed, C::PasteTransposedValues, C::InsertCopiedRows, C::InsertCopiedColumns, C::Paste]
+                C::PasteTransposed, C::PasteTransposedValues, C::InsertCopiedRows, C::InsertCopiedColumns, C::PasteVisibleValues, C::Paste]
             {
                 if matches!(cmd, C::PasteValueFormat | C::PasteFormulaFormat) {
                     if commands.contains(&(C::PasteFormulas, true)) {
@@ -55262,6 +55300,7 @@ impl App {
                     (C::PasteLayout, GridContextTarget::Cell(_)) => Message::PasteCellLayout,
                     (C::PasteStyles, GridContextTarget::Cell(_)) => Message::PasteCellStyles,
                     (C::PasteValues, GridContextTarget::Cell(_)) => Message::PasteCellValues,
+                    (C::PasteVisibleValues, GridContextTarget::Cell(_)) => Message::PasteVisibleValues,
                     (C::PasteTransposedValues, GridContextTarget::Cell(_)) => Message::PasteTransposedValues,
                     (C::PasteNonBlankValues, GridContextTarget::Cell(_)) => Message::PasteNonBlankValues,
                     (C::PasteTransposed, GridContextTarget::Cell(_)) => Message::PasteTransposed,
@@ -56747,8 +56786,9 @@ impl App {
                 }
                 return iced::clipboard::read().map(Message::Pasted);
             }
-            Message::PasteValueFormat | Message::PasteFormulaFormat | Message::PasteDimension(..) | Message::PasteCellLayout | Message::PasteCellStyles | Message::PasteCellValues | Message::PasteNonBlankValues | Message::PasteTransposedValues | Message::PasteCellFormulas | Message::PasteTransposed | Message::InsertCopied(_) => {
+            Message::PasteValueFormat | Message::PasteFormulaFormat | Message::PasteDimension(..) | Message::PasteCellLayout | Message::PasteCellStyles | Message::PasteCellValues | Message::PasteVisibleValues | Message::PasteNonBlankValues | Message::PasteTransposedValues | Message::PasteCellFormulas | Message::PasteTransposed | Message::InsertCopied(_) => {
                 use crate::sheet_clipboard::PastePart;
+                let only_visible = matches!(message, Message::PasteVisibleValues);
                 let transpose = matches!(message, Message::PasteTransposed);
                 let (part, status) = if matches!(message, Message::PasteTransposedValues) {
                     (PastePart::TransposedValue, "行と列を入れ替えて値を貼り付けました")
@@ -56766,6 +56806,8 @@ impl App {
                     (PastePart::Formula { same_document }, "貼り付け先の書式を残して数式と定数を貼り付けました")
                 } else if matches!(message, Message::PasteNonBlankValues) {
                     (PastePart::NonBlankValue, "空白を除いて値を貼り付けました")
+                } else if only_visible {
+                    (PastePart::Value, "表示セルに値を貼り付けました")
                 } else if matches!(message, Message::PasteCellValues) {
                     (PastePart::Value, "セルの値を貼り付けました")
                 } else if matches!(message, Message::PasteCellLayout) {
@@ -56843,7 +56885,9 @@ impl App {
                     }
                 };
                 let result = if let Some(text) = external {
-                    let paste = if transpose || matches!(part, PastePart::TransposedValue) {
+                    let paste = if only_visible {
+                        crate::sheet_clipboard::paste_visible_text
+                    } else if transpose || matches!(part, PastePart::TransposedValue) {
                         crate::sheet_clipboard::paste_plain_transposed
                     } else if matches!(part, PastePart::NonBlankValue) {
                         crate::sheet_clipboard::paste_nonblank_values
@@ -56854,7 +56898,11 @@ impl App {
                         &mut next, self.sheet, self.selected_range(), &text, filtered.as_deref(),
                     )
                 } else if let Some((origin, _, buffer)) = self.sheet_clipboard.as_ref().filter(|(_, _, b)| !b.cut) {
-                    if transpose {
+                    if only_visible {
+                        buffer.paste_visible_values(
+                            &mut next, self.sheet, self.selected_range(), filtered.as_deref(),
+                        )
+                    } else if transpose {
                         buffer.paste_transposed(
                             &mut next, self.sheet, self.selected_range(), self.selected,
                             origin == &self.tabs[self.active].id, filtered.as_deref(),
@@ -56881,7 +56929,7 @@ impl App {
                             PastePart::Style | PastePart::Layout => Ok(()),
                             _ if transpose => self.validate_transfer(&next, area, filtered.as_deref()),
                             _ => self.validate_block_values(
-                                self.sheet, &next, area, filtered.as_deref(), false,
+                                self.sheet, &next, area, filtered.as_deref(), only_visible,
                             ),
                         };
                         if let Err(error) = validation {

@@ -53,9 +53,43 @@ assert c["K18"]["value_type"] == 1 and not c["K18"]["input"].startswith("=")
 assert c["F15"]["input"].startswith("=") and c["F15"]["value"] == "40000"
 assert c["C9"]["value"] == "143000"
 PY
+    # Copy two rows and two columns over the two hidden rows and columns.
+    # H17:K18 contains the values captured above. J:K are price and amount.
+    select_range J17:K18
+    xdotool key ctrl+c
+    sleep .5
+    select_range A12:D15
+    xdotool key --delay 250 shift+F10 End Up Up Up Return
+    sleep .7
+    save_changed_workbook "$book"
+    "$binary" --inspect "$book" >"$scratch/internal.json"
+    # Exercise external TSV and single-cell expansion through the same menu.
+    printf '番号\t単位\n003\t冊' | xclip -selection clipboard -silent 2>"$scratch/clip.log"
+    sleep .3
+    select_range A12
+    xdotool key --delay 250 shift+F10 End Up Up Up Return
+    sleep .7
+    save_changed_workbook "$book"
+    "$binary" --inspect "$book" >"$scratch/external.json"
+    python3 - "$scratch" <<'PY'
+import json, pathlib, sys
+def cells(name):
+    return json.loads((pathlib.Path(sys.argv[1]) / (name+".json")).read_text())["content"]["Sheets"][0]["cells"]
+original = cells("after")
+targets = ("A12", "D12", "A15", "D15")
+for name, expected in [("internal", ["単価", "金額", "80", "40000"]),
+                       ("external", ["番号", "単位", "003", "冊"])]:
+    result = cells(name)
+    actual = [result[r]["value"] for r in targets]
+    assert actual == expected, (name, actual)
+    for ref, cell in original.items():
+        if ref not in targets:
+            assert cell["input"] == result[ref]["input"], (name, ref)
+    assert result["C9"]["value"] == "143000"
+PY
     kill "$app" 2>/dev/null || true
     wait "$app" 2>/dev/null || true
     app=
-    echo "$ext visible value copy and source formulas verified"
+    echo "$ext visible copy, internal and external paste, and source formulas verified"
 done
 ISOLATED

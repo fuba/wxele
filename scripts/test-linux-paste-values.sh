@@ -203,6 +203,14 @@ assert sheet.find(".//{*}row[@r='3']").get('hidden') == '1'
 assert sheet.find('{*}autoFilter').get('ref') == 'A1:D4'
 PY
     }
+    # A visible-only paste uses the pre-edit filter, never the total row.
+    prices $'500\n600' shift+F10
+    keys End Up Up Up Return
+    verify 500 600 6700
+    prices $'1\n2\n3' shift+F10
+    keys End Up Up Up Return
+    keys ctrl+z
+    verify 1200 2500 12600
     prices $'100\n200' ctrl+v
     verify 100 200 4700
     prices $'500\n600' ctrl+shift+v

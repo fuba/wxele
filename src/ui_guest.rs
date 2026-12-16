@@ -2401,6 +2401,7 @@ pub extern "C" fn grid_context_label(command: u32, row: i32, editable: i32) -> u
         Cut => "切り取り",
         Copy => "コピー",
         CopyVisibleValues => "表示セルの値をコピー",
+        PasteVisibleValues => "表示セルに値貼付",
         Paste => "貼り付け",
         PasteStyles => "書式のみ貼り付け",
         PasteWidths => "列幅のみ貼り付け",

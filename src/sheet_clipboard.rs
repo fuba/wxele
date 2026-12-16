@@ -404,6 +404,14 @@ impl CopyBuffer {
         dimension_updates(sheet, axis, targets, sizes)
     }
 
+    pub(crate) fn paste_visible_values(
+        &self, document: &mut Document, sheet: usize, selection: PrintArea,
+        visible_rows: Option<&std::collections::BTreeSet<u32>>,
+    ) -> Result<Option<PrintArea>> {
+        PartialSource::Cells(self, PastePart::Value)
+            .apply(document, sheet, selection, visible_rows, true)
+    }
+
     pub(crate) fn paste_part(
         &self,
         document: &mut Document,
@@ -412,7 +420,7 @@ impl CopyBuffer {
         part: PastePart,
         visible_rows: Option<&std::collections::BTreeSet<u32>>,
     ) -> Result<Option<PrintArea>> {
-        PartialSource::Cells(self, part).apply(document, sheet, selection, visible_rows)
+        PartialSource::Cells(self, part).apply(document, sheet, selection, visible_rows, false)
     }
 }
 
@@ -475,7 +483,7 @@ pub(crate) fn paste_plain_transposed(
             column.push(value);
         }
     }
-    PartialSource::Plain(&columns, false).apply(document, sheet, selection, visible_rows)
+    PartialSource::Plain(&columns, false).apply(document, sheet, selection, visible_rows, false)
 }
 
 pub(crate) fn paste_nonblank_values(
@@ -489,7 +497,51 @@ pub(crate) fn paste_nonblank_values(
         return Ok(None);
     }
     let rows = parse_text(text)?;
-    PartialSource::Plain(&rows, true).apply(document, sheet, selection, visible_rows)
+    PartialSource::Plain(&rows, true).apply(document, sheet, selection, visible_rows, false)
+}
+
+pub(crate) fn paste_visible_text(
+    document: &mut Document, sheet: usize, selection: PrintArea, text: &str,
+    visible_rows: Option<&std::collections::BTreeSet<u32>>,
+) -> Result<Option<PrintArea>> {
+    if text.is_empty() {
+        return Err("貼り付けるテキストがありません".into());
+    }
+    let rows = parse_text(text)?;
+    PartialSource::Plain(&rows, false).apply(document, sheet, selection, visible_rows, true)
+}
+
+// Resolve the destination once, before changing any filter inputs. A single
+// cell expands to the source size. A selected range never expands past its edges.
+fn visible_destinations(
+    sheet: &Sheet, (top, left, bottom, right): PrintArea, limits: (u32, u32),
+    visible: Option<&std::collections::BTreeSet<u32>>, height: u32, width: u32,
+) -> Result<(Vec<u32>, Vec<u32>)> {
+    let single = top == bottom && left == right;
+    let last_col = if single { limits.1 } else { right };
+    let columns: Vec<_> = (left..=last_col)
+        .filter(|&c| !sheet.column_hidden(c))
+        .take(if single { width as usize } else { usize::MAX }).collect();
+    if columns.is_empty() || (single && (columns[0] != left || columns.len() != width as usize)) {
+        return Err("貼り付け先に表示中の列が足りません".into());
+    }
+    let last_row = if single { limits.0 } else { bottom };
+    let limit = if single { height as usize } else { MAX_CELLS as usize / columns.len() + 1 };
+    let shown = |r: &u32| !sheet.row_hidden(*r) && !sheet.filtered_print_rows.contains(r);
+    let rows: Vec<_> = match visible {
+        Some(mask) => mask.range(top..=last_row).copied().filter(shown).take(limit).collect(),
+        None => (top..=last_row).filter(shown).take(limit).collect(),
+    };
+    if rows.is_empty() || (single && (rows[0] != top || rows.len() != height as usize)) {
+        return Err("貼り付け先に表示中の行が足りません".into());
+    }
+    if rows.len() as u64 * columns.len() as u64 > MAX_CELLS {
+        return Err("貼り付けは10万セル以内で指定してください".into());
+    }
+    if rows.len() % height as usize != 0 || columns.len() % width as usize != 0 {
+        return Err("貼り付け先の表示行数・表示列数をコピー元の行数・列数の倍数にしてください".into());
+    }
+    Ok((rows, columns))
 }
 
 pub(crate) fn paste_plain_values(
@@ -503,7 +555,7 @@ pub(crate) fn paste_plain_values(
         return Err("貼り付けるテキストがありません".into());
     }
     let rows = parse_text(text)?;
-    PartialSource::Plain(&rows, false).apply(document, sheet, selection, visible_rows)
+    PartialSource::Plain(&rows, false).apply(document, sheet, selection, visible_rows, false)
 }
 
 // Keep identifiers, formulas and numbers beyond spreadsheet precision literal.
@@ -550,17 +602,16 @@ impl PartialSource<'_> {
         &self,
         sheet: &Sheet,
         rows: &[u32],
-        left: u32,
-        right: u32,
+        columns: &[u32],
         source_rows: u32,
         source_columns: u32,
     ) -> Result<Vec<bool>> {
-        let width = (right - left + 1) as usize;
+        let width = columns.len();
         let scalar = source_rows == 1 && source_columns == 1;
         let mut targets = vec![true; rows.len() * width];
         let blank = |offset: usize, col: u32| {
             let r = offset % source_rows as usize;
-            let c = ((col - left) % source_columns) as usize;
+            let c = (col % source_columns) as usize;
             match self {
                 Self::Cells(copy, _) => copy.cells[
                     self.source_index(r as u32, c as u32, source_rows, source_columns) as usize
@@ -570,27 +621,24 @@ impl PartialSource<'_> {
         };
         if matches!(self, Self::Plain(_, true) | Self::Cells(_, PastePart::NonBlankValue)) {
             for (i, target) in targets.iter_mut().enumerate() {
-                *target = !blank(i / width, left + (i % width) as u32);
+                *target = !blank(i / width, (i % width) as u32);
             }
         }
         let positions = |(a, b, z, d): PrintArea| {
             let first = rows.partition_point(|&r| r < a);
             let end = rows.partition_point(|&r| r <= z);
-            (first..end).flat_map(move |offset| {
-                (left.max(b)..=right.min(d)).map(move |col| (offset, col))
-            })
+            let left = columns.partition_point(|&c| c < b);
+            let right = columns.partition_point(|&c| c <= d);
+            (first..end).flat_map(move |offset| (left..right).map(move |col| (offset, col)))
         };
         for area @ (top, start, _, _) in merge_ranges(sheet)? {
-            if start > right || area.3 < left {
-                continue;
-            }
-            let includes_anchor = start >= left && rows.binary_search(&top).is_ok();
+            let includes_anchor = columns.binary_search(&start).is_ok() && rows.binary_search(&top).is_ok();
             for (offset, col) in positions(area) {
-                if (rows[offset], col) == (top, start) {
+                if (rows[offset], columns[col]) == (top, start) {
                     continue;
                 }
-                let target = &mut targets[offset * width + (col - left) as usize];
-                if *target && !(scalar && includes_anchor) && !blank(offset, col) {
+                let target = &mut targets[offset * width + col];
+                if *target && !(scalar && includes_anchor) && !blank(offset, col as u32) {
                     return Err(format!(
                         "結合セル {}:{} に複数の値や途中からの貼り付けはできません",
                         address(top, start), address(area.2, area.3)
@@ -600,8 +648,8 @@ impl PartialSource<'_> {
             }
         }
         for &area in sheet.result_ranges.values() {
-            if area.1 <= right && left <= area.3 && positions(area)
-                .any(|(offset, col)| targets[offset * width + (col - left) as usize])
+            if positions(area)
+                .any(|(offset, col)| targets[offset * width + col])
             {
                 sheet.check_result_range(area)?;
             }
@@ -615,9 +663,10 @@ impl PartialSource<'_> {
         sheet: usize,
         selection: PrintArea,
         visible_rows: Option<&std::collections::BTreeSet<u32>>,
+        only_visible: bool,
     ) -> Result<Option<PrintArea>> {
         let limits = document.sheet_cell_limits();
-        if visible_rows.is_some() {
+        if only_visible || visible_rows.is_some() {
             validate_bounds(selection, limits)?;
         } else {
             validate(selection, limits)?;
@@ -642,32 +691,41 @@ impl PartialSource<'_> {
             selection
         };
         let single = top == bottom && left == right;
-        let (rows, right) = if single {
-            let rows = if let Some(visible) = visible_rows {
-                visible_paste_rows(visible, top, limits.0, source_rows as usize)?
+        let (rows, columns) = if only_visible {
+            let target = sheets(document)?.get(sheet).ok_or("シートがありません")?;
+            visible_destinations(target, (top, left, bottom, right), limits,
+                visible_rows, source_rows, source_columns)?
+        } else {
+            let (rows, right) = if single {
+                let rows = if let Some(visible) = visible_rows {
+                    visible_paste_rows(visible, top, limits.0, source_rows as usize)?
+                } else {
+                    (top..top + source_rows).collect()
+                };
+                (rows, left + source_columns - 1)
             } else {
-                (top..top + source_rows).collect()
+                let rows: Vec<_> = match visible_rows {
+                    Some(visible) => visible.range(top..=bottom).copied().collect(),
+                    None => (top..=bottom).collect(),
+                };
+                if rows.is_empty()
+                    || rows.len() as u32 % source_rows != 0
+                    || (right - left + 1) % source_columns != 0
+                {
+                    return Err("貼り付け範囲をコピー元の行数・列数の倍数にしてください".into());
+                }
+                (rows, right)
             };
-            (rows, left + source_columns - 1)
-        } else {
-            let rows: Vec<_> = match visible_rows {
-                Some(visible) => visible.range(top..=bottom).copied().collect(),
-                None => (top..=bottom).collect(),
+            let last = if visible_rows.is_some() {
+                top + rows.len() as u32 - 1
+            } else {
+                *rows.last().unwrap()
             };
-            if rows.is_empty()
-                || rows.len() as u32 % source_rows != 0
-                || (right - left + 1) % source_columns != 0
-            {
-                return Err("貼り付け範囲をコピー元の行数・列数の倍数にしてください".into());
-            }
-            (rows, right)
+            validate((top, left, last, right), limits)?;
+            (rows, (left..=right).collect())
         };
-        let last = if visible_rows.is_some() {
-            top + rows.len() as u32 - 1
-        } else {
-            *rows.last().unwrap()
-        };
-        validate((top, left, last, right), limits)?;
+        let left = columns[0];
+        let right = *columns.last().unwrap();
         let area = (rows[0], left, *rows.last().unwrap(), right);
         let mut formulas = match self {
             Self::Cells(copy, PastePart::Formula { same_document } | PastePart::FormulaFormat { same_document }) => {
@@ -686,8 +744,8 @@ impl PartialSource<'_> {
             _ => Default::default(),
         };
         let targets = if values {
-            let targets = self.value_targets(sheet, &rows, left, right, source_rows, source_columns)?;
-            let width = (right - left + 1) as usize;
+            let targets = self.value_targets(sheet, &rows, &columns, source_rows, source_columns)?;
+            let width = columns.len();
             let mut remaining = MAX_PASTE_INPUT;
             for (i, &write) in targets.iter().enumerate() {
                 if !write {
@@ -723,8 +781,8 @@ impl PartialSource<'_> {
                 return Err("保護されたシートには書式を貼り付けられません".into());
             }
             for (offset, &row) in rows.iter().enumerate() {
-                for col in left..=right {
-                    let i = offset * (right - left + 1) as usize + (col - left) as usize;
+                for (x, &col) in columns.iter().enumerate() {
+                    let i = offset * columns.len() + x;
                     if targets.as_ref().is_none_or(|mask| mask[i]) {
                         sheet.check_cell_write(row, col)?;
                     }
@@ -750,13 +808,13 @@ impl PartialSource<'_> {
             }
         }
         for (offset, row) in rows.into_iter().enumerate() {
-            for column in left..=right {
+            for (x, &column) in columns.iter().enumerate() {
                 if let Some(mask) = &targets
-                    && !mask[offset * (right - left + 1) as usize + (column - left) as usize]
+                    && !mask[offset * columns.len() + x]
                 {
                     continue;
                 }
-                let index = self.source_index(offset as u32, column - left, source_rows, source_columns);
+                let index = self.source_index(offset as u32, x as u32, source_rows, source_columns);
                 match self {
                     Self::Cells(copy, PastePart::Style | PastePart::Layout) => {
                         let source = &copy.cells[index as usize];
@@ -5322,4 +5380,33 @@ fn visible_value_copy_compacts_both_axes_and_freezes_references() {
     }
     let ordinary = CopyBuffer::copy_selection(&source, 0, (1, 1, 2, 3), None, false).unwrap();
     assert!(ordinary.text().contains("非公開列") && ordinary.text().contains("非公開行"));
+}
+
+#[test]
+fn visible_text_paste_maps_both_axes_before_merge_checks_and_preserves_hidden_data() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    let s = &mut ss[0];
+    s.hidden_columns.insert(2);
+    s.hidden_rows.insert(2);
+    s.ensure_cell(1, 2).input = "hidden column".into();
+    s.ensure_cell(2, 1).input = "hidden row".into();
+    s.ensure_cell(3, 1).input = "filtered".into();
+    s.merges.push("B4:C4".into());
+    let view = [1, 2, 4, 5].into_iter().collect();
+    let data = "10\t20\n30\t40";
+    assert!(paste_visible_text(&mut doc, 0, (1, 1, 1, 1), data, Some(&view)).is_err());
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    assert!(ss[0].cell(1, 1).is_none());
+    ss[0].merges.clear();
+    assert!(paste_visible_text(&mut doc, 0, (1, 1, 5, 3), data, Some(&view)).is_err());
+    assert!(paste_visible_text(&mut doc, 0, (4, 1, 4, 1), "a\nb\nc", Some(&view)).is_err());
+    assert_eq!(paste_visible_text(&mut doc, 0, (1, 1, 1, 1), data, Some(&view)).unwrap(),
+        Some((1, 1, 4, 3)));
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    let s = &ss[0];
+    for (cell, expected) in [("A1","10"), ("C1","20"), ("A4","30"), ("C4","40"),
+        ("B1","hidden column"), ("A2","hidden row"), ("A3","filtered")] {
+        assert_eq!(s.cells[cell].input, expected, "{cell}");
+    }
 }
