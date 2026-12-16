@@ -163,6 +163,35 @@ if book.suffix == ".xlsx":
         assert result.returncode and not invalid.exists(), axis
     print("Visible selection titles verified on", len(visible), "pages")
 
+
+    # Break after row 21 and column G. Rows 22 and 23 have no paper height.
+    manual = root / "manual.xlsx"
+    with zipfile.ZipFile(hidden) as src, zipfile.ZipFile(manual, "w") as dst:
+        for name in src.namelist():
+            data = src.read(name)
+            if name == "xl/worksheets/wxele-sheet1.xml":
+                sheet = ET.fromstring(data)
+                rows = sheet.find(f"{{{ns}}}sheetData")
+                for n in (22, 23):
+                    rows.find(f'{{{ns}}}row[@r="{n}"]').set("hidden", "1")
+                for axis, end, limit in (("row", "21", "16383"), ("col", "7", "1048575")):
+                    breaks = ET.SubElement(sheet, f"{{{ns}}}{axis}Breaks", count="1", manualBreakCount="1")
+                    ET.SubElement(breaks, f"{{{ns}}}brk", id=end, min="0", max=limit, man="1")
+                data = ET.tostring(sheet, encoding="utf-8")
+            dst.writestr(name, data)
+    subprocess.run([sys.argv[2], "--export-print", manual, root / "manual.pdf",
+                    "--selection", "B4:J131", "--selection-repeat-rows", "2",
+                    "--selection-repeat-columns", "2"], check=True)
+    printed = read("manual")
+    # Fixture labels have the physical row number minus one. Verify every cell,
+    # including all repeated title intersections, in down-then-over page order.
+    expected = []
+    for columns in ((3, 5, 6, 7), (3, 5, 8, 9, 10)):
+        for first, last in ((7, 20), (23, 58), (59, 94), (95, 130)):
+            expected.append("".join(f"R{r:03}C{c:02}" for r in (4, 6, *range(first, last + 1))
+                                    for c in columns))
+    assert printed == expected, [(s[:45], s[-14:]) for s in printed]
+    print("Manual breaks with hidden rows and repeated titles verified on", len(printed), "pages")
 CHECK_TITLES
         sha256sum -c "$scratch/before"
         exit 0
