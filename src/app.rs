@@ -1561,8 +1561,26 @@ mod format_editor_tests {
         let _ = app.update(Message::WordPictureWidth("101.6mm".into()));
         let _ = app.update(Message::PasteChartPicture);
         assert!(app.word_picture_panel.is_some(), "{}", app.status);
+        let original = include_bytes!("../examples/透過画像.png").to_vec();
+        app.chart_picture = Some(original.clone());
+        let _ = app.update(Message::ReplaceWordChart);
+        let has = |doc: &Document, bytes: &[u8]| {
+            formats::word_package(doc).unwrap().parts.values().any(|data| data == bytes)
+        };
+        assert!(has(app.doc(), &original), "{}", app.status);
+        assert!(!has(app.doc(), &png));
+        app.chart_picture = Some(png.clone());
+        let _ = app.update(Message::ReplaceWordChart);
+        assert!(has(app.doc(), &png));
+        assert!(!has(app.doc(), &original));
+        let _ = app.update(Message::Undo);
+        assert!(has(app.doc(), &original));
+        let _ = app.update(Message::Undo);
+        assert!(has(app.doc(), &png));
         let _ = app.update(Message::Undo);
         assert!(app.doc().word_parts.is_empty());
+        let _ = app.update(Message::Redo);
+        let _ = app.update(Message::Redo);
         let _ = app.update(Message::Redo);
         let path = std::env::temp_dir().join(format!("{}.docx", new_chart_id()));
         formats::save(&mut app.doc().clone(), &path).unwrap();
@@ -1576,7 +1594,13 @@ mod format_editor_tests {
         let images = formats::docx_headers::body_pictures(&package, &root, ps);
         let (offset, image) = &images[0].inline[0];
         assert_eq!(*offset, "月報".len());
-        assert!((image.as_ref().unwrap().width - 288.).abs() < 0.01);
+        // Fitting both images in sequence keeps the smaller scale on each axis.
+        let chart_ratio = rgba.height() as f32 / rgba.width() as f32;
+        let photo_ratio = 160. / 256.;
+        let expected = 288. * chart_ratio.min(photo_ratio) / chart_ratio.max(photo_ratio);
+        let picture = image.as_ref().unwrap();
+        assert!((picture.width - expected).abs() < 0.01, "{} vs {expected}, ratio {chart_ratio}", picture.width);
+        assert!((picture.height - expected * chart_ratio).abs() < 0.01);
         let pages = layout::pages(&doc, &mut app.engine).unwrap();
         assert!(pages[0].draws.iter().any(|d| matches!(d, layout::Draw::Image { .. })));
     }
@@ -45971,6 +45995,7 @@ pub enum Message {
     EditWordPictureWidth(String),
     ChangeWordPicture(bool),
     ReplaceWordPicture,
+    ReplaceWordChart,
     WordPictureCaption(String),
     WordPictureDescription(String),
     ApplyWordPictureDescription,
@@ -62530,7 +62555,8 @@ impl App {
                 }
             }
             Message::InsertWordPictureCaption => self.caption_word_picture(),
-            Message::ReplaceWordPicture => self.replace_word_picture(),
+            Message::ReplaceWordPicture => self.replace_word_picture(false),
+            Message::ReplaceWordChart => self.replace_word_picture(true),
             Message::ChangeWordPicture(remove) => self.change_word_picture(remove),
             Message::DragWordPicture(width) => {
                 if let Some(panel) = &mut self.word_picture_panel {

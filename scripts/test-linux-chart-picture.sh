@@ -8,7 +8,7 @@ scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 export PATH="$scratch:$PATH"
 case ${2:-word} in
-    word) export REPORT="$scratch/report.docx"; cp examples/案内状.docx "$REPORT" ;;
+    word|word-replace) export REPORT="$scratch/report.docx"; cp examples/案内状.docx "$REPORT" ;;
     slides|slide-image|replace|replace-chart) export REPORT="$scratch/report.pptx"; cp examples/紹介.pptx "$REPORT" ;;
     *) exit 2 ;;
 esac
@@ -51,7 +51,14 @@ else
     xdotool key Home Right Right
     click 530 86
     xdotool type --delay 80 101.6
-    click 670 76
+    if [[ ${2:-word} == word-replace ]]; then
+        cp examples/透過画像.png "$scratch/image.png"
+        printf '%s\n' '#!/bin/sh' 'echo "${REPORT%/*}/image.png"' >"$scratch/zenity"
+        click 450 76
+        click 1385 647
+    else
+        click 670 76
+    fi
 fi
 xdotool key ctrl+s
 sleep 1
@@ -91,12 +98,13 @@ with zipfile.ZipFile(sys.argv[1]) as doc:
     else:
         root = ET.fromstring(doc.read("word/document.xml"))
         extent, = root.findall(".//{*}inline/{*}extent")
-        assert int(extent.get("cx")) == 3657600, extent.attrib
+        expected = min(288, 180 * w / h) if sys.argv[3] == "word-replace" else 288
+        assert abs(int(extent.get("cx")) / 12700 - expected) < .001, extent.attrib
 commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
 ops = list(commands(Path(sys.argv[2])))
 i, = [i for i, op in enumerate(ops) if isinstance(op, tuple) and op[0] == "picture"]
 if not slides:
-    assert abs(float(ops[i-1].split()[0]) - 288) < .01
+    assert abs(float(ops[i-1].split()[0]) - expected) < .01
 assert f"/Width {w} ".encode() in ops[i][1] and f"/Height {h} ".encode() in ops[i][1]
 print(f"Verified embedded {w} x {h} picture in {Path(sys.argv[1]).suffix} and PDF")
 PY

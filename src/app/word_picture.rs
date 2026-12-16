@@ -173,17 +173,23 @@ impl App {
         self.commit_picture_edit(next, "画像の代替テキストを更新しました");
     }
 
-    pub(super) fn replace_word_picture(&mut self) {
+    pub(super) fn replace_word_picture(&mut self, chart: bool) {
         if self.doc().read_only || self.word_picture_panel.is_none() {
             return;
         }
-        let Some(path) = self.choose_picture_path() else { return };
+        let data = if chart {
+            let Some(data) = self.chart_picture.clone() else {
+                self.status = "表計算のグラフで「図をコピー」を押してください".into();
+                return;
+            };
+            Ok(data)
+        } else {
+            let Some(path) = self.choose_picture_path() else { return };
+            crate::pictures::read_file(&path)
+        };
         let Some(panel) = &self.word_picture_panel else { return };
-        let s = &panel.selection;
         let mut next = self.doc().clone();
-        if let Err(error) = crate::pictures::read_file(&path)
-            .and_then(|data| inline_picture::replace(&mut next, s, data))
-        {
+        if let Err(error) = data.and_then(|data| inline_picture::replace(&mut next, &panel.selection, data)) {
             self.status = error;
             return;
         }
@@ -271,7 +277,13 @@ impl App {
             button("本文から削除")
                 .style(button::danger)
                 .on_press(Message::ChangeWordPicture(true)),
-            button("画像を差し替え…").on_press(Message::ReplaceWordPicture),
+            text("画像の差し替え").size(14),
+            row![
+                button(text("ファイルから…").size(14)).on_press(Message::ReplaceWordPicture),
+                button(text("グラフから").size(14))
+                    .on_press_maybe(self.chart_picture.is_some().then_some(Message::ReplaceWordChart)),
+            ]
+            .spacing(6),
             text_input("例  図1　売上推移", &panel.caption)
                 .on_input(Message::WordPictureCaption)
                 .on_submit(Message::InsertWordPictureCaption),
