@@ -266,6 +266,10 @@ pub fn is_absolute_name_expression(node: &super::parser::Node) -> bool {
             | Node::ErrorKind(_) | Node::EmptyArgKind | Node::DefinedNameKind(_)
             | Node::QualifiedDefinedNameKind { .. } | Node::ArrayKind(_) => true,
             Node::ReferenceKind { absolute_row, absolute_column, .. } => *absolute_row && *absolute_column,
+            Node::SpillRangeOperator { child } => matches!(
+                child.as_ref(),
+                Node::ReferenceKind { absolute_row: true, absolute_column: true, .. }
+            ),
             Node::RangeKind { absolute_row1, absolute_row2, absolute_column1, absolute_column2, .. } =>
                 *absolute_row1 && *absolute_row2 && *absolute_column1 && *absolute_column2,
             Node::OpSumKind { left, right, .. } | Node::OpProductKind { left, right, .. }

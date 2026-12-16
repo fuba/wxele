@@ -10882,10 +10882,10 @@ fn move_print_range_member(
     deleting: bool,
     move_region: impl Fn(PrintRegion) -> Option<PrintRegion>,
 ) -> Result<Option<String>> {
-    if let Some(((row, col), _)) = print_spill_anchor(area, sheet) {
+    if let Some(((row, col), _)) = spill_anchor(area, sheet) {
         return match move_region(PrintRegion::Cells((row, col, row, col))) {
             Some(PrintRegion::Cells((a, b, z, d))) if a == z && b == d =>
-                Ok(Some(print_spill_formula(sheet, a, b))),
+                Ok(Some(spill_formula(sheet, a, b))),
             None if deleting => Ok(None),
             _ => Err("印刷範囲の展開元を移動できません".into()),
         };
@@ -12944,7 +12944,7 @@ fn title_alias_key(entry: &Element) -> usize {
 
 // Excel stores the spill operator in a defined name as _xlfn.ANCHORARRAY.
 // Only resolve a single local anchor, never a cached rectangular result.
-fn print_spill_anchor(member: &str, sheet: &str) -> Option<((u32, u32), bool)> {
+pub(crate) fn spill_anchor(member: &str, sheet: &str) -> Option<((u32, u32), bool)> {
     let anchor = if let Some(reference) = member.trim().strip_suffix('#') {
         reference
     } else {
@@ -12962,7 +12962,7 @@ fn print_spill_anchor(member: &str, sheet: &str) -> Option<((u32, u32), bool)> {
         || reference == format!("{letters}${digits}")).then_some(((row, col), absolute))
 }
 
-fn print_spill_formula(sheet: &str, row: u32, col: u32) -> String {
+pub(crate) fn spill_formula(sheet: &str, row: u32, col: u32) -> String {
     let quoted = sheet.replace('\'', "''");
     let col = crate::model::column_heading(col, false);
     format!("_xlfn.ANCHORARRAY('{quoted}'!${col}${row})")
@@ -12971,7 +12971,7 @@ fn print_spill_formula(sheet: &str, row: u32, col: u32) -> String {
 #[test]
 fn spill_print_area_requires_a_single_local_anchor_and_moves_with_it() {
     for bad in ["A1:B2#", "B$2$#", "他!A1#", "A0#", "XFE1#", "_xlfn.ANCHORARRAY(A1,B1)"] {
-        assert!(print_spill_anchor(bad, "売上").is_none(), "{bad}");
+        assert!(spill_anchor(bad, "売上").is_none(), "{bad}");
     }
     let moved = move_print_range_member("売上", "$G$2#", false, |region| {
         assert_eq!(region, PrintRegion::Cells((2, 7, 2, 7)));
@@ -12998,7 +12998,7 @@ fn expand_print_regions(
             return Err("印刷範囲は128領域までです".into());
         }
         if let Some((worksheet, _, purpose)) = dynamic_sheet
-            && let Some(((row, col), absolute)) = print_spill_anchor(area, sheet)
+            && let Some(((row, col), absolute)) = spill_anchor(area, sheet)
         {
             if depth > 0 && !absolute {
                 return Err("名前付き印刷範囲の展開元には絶対参照が必要です".into());
@@ -16392,8 +16392,8 @@ fn write_with_print_definitions(
             let value = defined_areas(formula.strip_prefix('=').unwrap_or(formula))
                 .into_iter()
                 .map(|atom| {
-                    if let Some(((row, col), _)) = print_spill_anchor(atom, &sheet.name) {
-                        return print_spill_formula(&sheet.name, row, col);
+                    if let Some(((row, col), _)) = spill_anchor(atom, &sheet.name) {
+                        return spill_formula(&sheet.name, row, col);
                     }
                     let reference = local_print_reference(atom, &sheet.name).unwrap_or(atom);
                     if let Ok(parsed) = sheet_print_areas(reference, sheet)
@@ -17827,7 +17827,7 @@ pub(crate) fn xlsx_formula_text<'a>(
         },
         token::TokenType,
     };
-    if !formula.contains('(') {
+    if !formula.contains(['(', '#']) {
         return formula.into();
     }
     let (Ok(locale), Ok(language)) = (
@@ -17844,16 +17844,19 @@ pub(crate) fn xlsx_formula_text<'a>(
         .collect();
     let mut result = String::new();
     let mut copied = 0;
-    let mut has_unprefixed_binding = false;
+    let mut needs_excel_syntax = false;
     loop {
         match lexer.next_token() {
             TokenType::EOF => break,
             TokenType::Illegal(_) => return formula.into(),
+            // Convert the spill operator even outside a function. Hash marks in
+            // string literals, error tokens and sheet names are not operators.
+            TokenType::Spill => needs_excel_syntax = true,
             TokenType::Ident(name) => {
                 if (name.eq_ignore_ascii_case("LET") || name.eq_ignore_ascii_case("LAMBDA"))
                     && lexer.peek_token() == TokenType::LeftParenthesis
                 {
-                    has_unprefixed_binding = true;
+                    needs_excel_syntax = true;
                 }
                 let Some(replacement) = ironcalc_base::xlsx_function_name(&name) else {
                     continue;
@@ -17879,7 +17882,7 @@ pub(crate) fn xlsx_formula_text<'a>(
         result.push_str(&formula[copied..]);
         result.into()
     };
-    if has_unprefixed_binding {
+    if needs_excel_syntax {
         let expression = binding_parser.parse(&text, context);
         if !matches!(expression, Node::ParseErrorKind { .. }) {
             let serialized = to_excel_string(&expression, context);
@@ -17892,6 +17895,25 @@ pub(crate) fn xlsx_formula_text<'a>(
         }
     }
     text
+}
+
+#[test]
+fn xlsx_spill_operands_are_serialized_without_changing_literal_hashes() {
+    use ironcalc_base::expressions::{parser::new_parser_english, types::CellReferenceRC};
+    let context = CellReferenceRC { sheet: "売上".into(), row: 1, column: 1 };
+    let mut parser = new_parser_english(vec!["売上".into()], Default::default(), Default::default());
+    for (input, expected) in [
+        ("G2#", "_xlfn.ANCHORARRAY(G2)"),
+        ("SUM($G$2#)", "SUM(_xlfn.ANCHORARRAY($G$2))"),
+        (r##""G2#""##, r##""G2#""##),
+        ("IFERROR(G2,#N/A)", "IFERROR(G2,#N/A)"),
+    ] {
+        assert_eq!(xlsx_formula_text(input, &mut parser, &context), expected, "{input}");
+    }
+    for (input, valid) in [("$G$2#", true), ("G$2#", false), ("$G2#", false), ("G2#", false)] {
+        let node = parser.parse(input, &context);
+        assert_eq!(ironcalc_base::expressions::utils::is_absolute_name_expression(&node), valid);
+    }
 }
 
 #[test]

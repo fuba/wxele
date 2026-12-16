@@ -65565,7 +65565,8 @@ impl App {
             }
             Message::ApplyChartTitle | Message::ApplyChartRange => {
                 let title = matches!(message, Message::ApplyChartTitle);
-                if !title && crate::chart_names::candidate(&self.chart_data_range).is_some() {
+                if !title && (crate::chart_names::candidate(&self.chart_data_range).is_some()
+                    || self.chart_data_range.trim_end().ends_with('#')) {
                     self.apply_named_chart_data_range();
                     return Task::none();
                 }

@@ -92,3 +92,7 @@ subtotals inside functions and operators. This prevents a rounded or
 error-handled subtotal from being added again by an enclosing total.
 The application tests XLS and XLSX round trips in `src/app.rs` and
 `src/formats/xlsx.rs`, including manual row hiding and print area sizing.
+
+The defined-name validator accepts the spill operator on a single absolute
+cell reference. This allows INDEX column projections of a live XLSX spill
+in chart sources without accepting relative or computed anchors.

@@ -514,6 +514,35 @@ fn chart_formulas(
 pub fn apply(doc: &mut Document, original: Option<&Key>, entry: Entry) -> Result<bool> {
     edit(doc, original, Some(entry))
 }
+/// Resolve the width from live cells, but keep a dynamic operand for the
+/// hidden column names so changing the number of rows needs no chart edit.
+pub(crate) fn chart_rectangle(
+    doc: &mut Document,
+    owner: usize,
+    input: &str,
+) -> Result<(String, PrintArea)> {
+    let input = crate::chart_names::body(input);
+    let sheet = sheets(doc)?.get(owner).ok_or("参照元シートがありません")?;
+    if let Some(((row, col), _)) = formats::xlsx::spill_anchor(input, &sheet.name) {
+        let key = address(row, col);
+        let area = sheet.spill_ranges.get(&key).copied()
+            .filter(|_| sheet.cells.get(&key).is_some_and(|c|
+                c.input.starts_with('=') && c.display != "#SPILL!"))
+            .ok_or_else(|| format!("{key} の展開結果がありません。数式と展開先を確認してください"))?;
+        return Ok((formats::xlsx::spill_formula(&sheet.name, row, col), area));
+    }
+    if crate::chart_names::candidate(input).is_none() {
+        return Err("範囲を返す名前か同じシートの展開元（例 G2#）を指定してください".into());
+    }
+    let bindings = doc.chart_input_bindings(owner, &[input.into()]);
+    match bindings.get(input) {
+        Some(crate::chart_names::Value::Range { area, .. }) => Ok((input.into(), *area)),
+        Some(crate::chart_names::Value::Error(error)) =>
+            Err(format!("名前の参照を確認してください: {error}")),
+        _ => Err("セル範囲を返す名前を指定してください".into()),
+    }
+}
+
 /// Create worksheet-local, hidden INDEX names for every column of a named
 /// rectangle. Chart formulas can refer to these names without embedding a
 /// function in c:f. Installation is atomic, including materialization failures.
@@ -527,19 +556,8 @@ pub fn project_chart_columns(doc: &mut Document, owner: usize, input: &str) -> R
         .ok_or("参照元シートがありません")?
         .name
         .clone();
-    let input = crate::chart_names::body(input);
-    if crate::chart_names::candidate(input).is_none() {
-        return Err("セル範囲を返す名前を指定してください".into());
-    }
     let mut staged = doc.clone();
-    let bindings = staged.chart_input_bindings(owner, &[input.into()]);
-    let area = match bindings.get(input) {
-        Some(crate::chart_names::Value::Range { area, .. }) => *area,
-        Some(crate::chart_names::Value::Error(error)) => {
-            return Err(format!("名前の参照を確認してください: {error}"));
-        }
-        _ => return Err("セル範囲を返す名前を指定してください".into()),
-    };
+    let (input, area) = chart_rectangle(&mut staged, owner, input)?;
     let columns = area.3 - area.1 + 1;
     if columns < 2 {
         return Err("項目列と値列を含む二次元の範囲を指定してください".into());

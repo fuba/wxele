@@ -3517,7 +3517,11 @@ impl App {
                 self.sync_chart_series();
                 self.chart_data_range = input;
                 self.preview = false;
-                self.status = "名前付き範囲からグラフの全系列を更新しました".into();
+                self.status = if self.chart_data_range.ends_with('#') {
+                    "展開範囲からグラフの全系列を更新しました"
+                } else {
+                    "名前付き範囲からグラフの全系列を更新しました"
+                }.into();
                 self.persist();
             }
             Ok(None) => {}
@@ -4734,6 +4738,9 @@ pub(super) fn named_chart_data_range(
         if row.trim() != "0" || index.trim().parse::<usize>().ok()? != column {
             return None;
         }
+        if let Some(((row, col), _)) = formats::xlsx::spill_anchor(input, &sheet.name) {
+            return Some(format!("{}#", address(row, col)));
+        }
         Some(input.to_owned())
     };
     let mut result = None;
@@ -4799,11 +4806,8 @@ fn prepare_named_chart_data_range(
         return Err("この種類のグラフの全体範囲指定は未対応です".into());
     }
     let mut next = doc.clone();
-    let bindings = next.chart_input_bindings(owner, &[input.into()]);
-    let columns = match bindings.get(input) {
-        Some(crate::chart_names::Value::Range { area, .. }) => area.3 - area.1 + 1,
-        _ => return Err("セル範囲を返す名前を指定してください".into()),
-    };
+    let (_, area) = crate::defined_names::chart_rectangle(&mut next, owner, input)?;
+    let columns = area.3 - area.1 + 1;
     let bubble = chart.kind == "バブル";
     if chart.kind == "円" && columns != 2 {
         return Err("円グラフには項目列と値列一つの2列を指定してください".into());
@@ -5130,6 +5134,73 @@ mod tests {
                 Some("全体表")
             );
         }
+    }
+
+    #[test]
+    fn spill_chart_tracks_sales_after_edit_undo_and_xlsx_reopen() {
+        let mut app = named_input_fixture("棒");
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        ss[0].ensure_cell(1, 6).set_input("2".into());
+        ss[0].ensure_cell(2, 7).set_input("=TAKE(A2:C5,F1)".into());
+        ss[0].ensure_cell(1, 11).set_input("=SUM(G2#)".into());
+        app.doc_mut().recalculate();
+        let _ = app.update(Message::ChartSelect(0));
+        let history = app.tabs[0].undo.len();
+        for invalid in ["G3#", "別!G2#", "A1#"] {
+            let _ = app.update(Message::ChartRangeDraft(invalid.into()));
+            let _ = app.update(Message::ApplyChartRange);
+            assert_eq!(app.tabs[0].undo.len(), history);
+        }
+        let _ = app.update(Message::ChartRangeDraft("G2#".into()));
+        let _ = app.update(Message::ApplyChartRange);
+        assert_eq!(app.tabs[0].undo.len(), history + 1, "{}", app.status);
+        let _ = app.update(Message::Undo);
+        let _ = app.update(Message::Redo);
+        let path = std::env::temp_dir().join(format!("wxele-spill-chart-{}.xlsx", new_chart_id()));
+        for rows in [2, 4, 1, 3] {
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+            ss[0].ensure_cell(1, 6).set_input(rows.to_string());
+            app.doc_mut().recalculate();
+            formats::save(app.doc_mut(), &path).unwrap();
+            app.tabs[0].doc = formats::open(&path).unwrap();
+            let _ = app.update(Message::ChartSelect(0));
+            assert_eq!(app.chart_data_range, "G2#");
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            let total = (0..rows).map(|r| 5 + 2 * r).sum::<u32>();
+            assert_eq!(ss[0].cells["K1"].number(), Some(total as f64));
+            let chart = &ss[0].charts[0];
+            let xml = formats::xml_for_structural_edit(&String::from_utf8_lossy(
+                chart.source_xml.as_deref().unwrap(),
+            )).unwrap();
+            let mut caches = Vec::new();
+            xml.all("numCache", &mut caches);
+            assert_eq!(caches.len(), 2);
+            for (index, cache) in caches.iter().enumerate() {
+                let values: Vec<_> = cache.elements().filter(|node| node.local() == "pt")
+                    .map(|pt| pt.child("v").unwrap().text()).collect();
+                let expected: Vec<_> = (0..rows).map(|r| (r + 2 + index as u32).to_string()).collect();
+                assert_eq!(values, expected);
+            }
+            let surface = layout::chart_surface_in_workbook(
+                &ss[0], ss, chart, &mut TextEngine::default(), 600., 400.,
+            );
+            let text: String = surface.draws.iter().filter_map(|draw| match draw {
+                layout::Draw::Glyph(g) => Some(g.unicode.as_str()),
+                _ => None,
+            }).collect();
+            for (i, label) in ["日本語", "中文", "한국어", "Việt"].iter().enumerate() {
+                assert_eq!(text.contains(*label), i < rows as usize, "{text}");
+            }
+            let series = formats::workbook_chart_series_sources(&ss[0].charts[0], &ss[0]);
+            assert_eq!(series.len(), 2);
+            for (i, source) in series.into_iter().enumerate() {
+                let source = source.unwrap();
+                let col = 8 + i as u32;
+                assert_eq!(source.categories.unwrap().area, (2, 7, rows + 1, 7));
+                assert_eq!(source.values.unwrap().area, (2, col, rows + 1, col));
+            }
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
