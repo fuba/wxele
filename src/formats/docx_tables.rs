@@ -1899,23 +1899,23 @@ fn row_flag_at(
     paragraph: usize,
     split: bool,
 ) -> Result<Option<(usize, bool)>> {
-    Ok(row_flags(doc, paragraph..paragraph + 1, split, false)?
+    Ok(row_flags(doc, paragraph..paragraph + 1, split, None)?
         .and_then(|rows| rows.into_iter().next()))
 }
 
 pub(crate) fn header_rows_in(
     doc: &crate::model::Document,
     selection: Range<usize>,
-    require_prefix: bool,
+    header_edit: Option<bool>,
 ) -> Result<Option<Vec<(usize, bool)>>> {
-    row_flags(doc, selection, false, require_prefix)
+    row_flags(doc, selection, false, header_edit)
 }
 
 pub(crate) fn cant_split_rows_in(
     doc: &crate::model::Document,
     selection: Range<usize>,
 ) -> Result<Option<Vec<(usize, bool)>>> {
-    row_flags(doc, selection, true, false)
+    row_flags(doc, selection, true, None)
 }
 
 pub(crate) fn page_break_targets(
@@ -1992,7 +1992,7 @@ fn row_flags(
     doc: &crate::model::Document,
     selection: Range<usize>,
     split: bool,
-    require_prefix: bool,
+    header_edit: Option<bool>,
 ) -> Result<Option<Vec<(usize, bool)>>> {
     use crate::model::Content;
     let Content::Text(paragraphs) = &doc.content else {
@@ -2031,10 +2031,34 @@ fn row_flags(
             },
         )
     };
-    if require_prefix && table.rows[..first].iter().any(|row| !flag(row).1) {
-        return Err("見出しにするには表の先頭から連続する行を選んでください".into());
+    let mut end = last + 1;
+    if let Some(enable) = header_edit {
+        let prefix = table.rows.iter().take_while(|row| flag(row).1).count();
+        if enable && first > prefix {
+            return Err("見出しにするには表の先頭から連続する行を選んでください".into());
+        }
+        // Clearing a middle header must also clear its dependent suffix.
+        // Otherwise re-enabling it unexpectedly restores the later rows.
+        if !enable && first < prefix {
+            end = end.max(prefix);
+        }
+        let headers = table.rows.iter().enumerate().take_while(|(i, row)| {
+            if (first..end).contains(i) { enable } else { flag(row).1 }
+        }).count();
+        if headers != prefix && headers < table.rows.len() {
+            for (i, row) in table.rows[..headers].iter().enumerate() {
+                if row.cells.iter().any(|cell| i + cell.row_span > headers) {
+                    return Err("縦結合を分割できません。結合された行全体を含めて見出しを指定してください".into());
+                }
+                if i > 0 && row.cells.iter().any(|cell| {
+                    paragraphs[cell.paragraphs.clone()].iter().any(|p| p.page_break_before)
+                }) {
+                    return Err("見出しの途中に改ページがあります。改ページを解除してください".into());
+                }
+            }
+        }
     }
-    Ok(Some(table.rows[first..=last].iter().map(flag).collect()))
+    Ok(Some(table.rows[first..end].iter().map(flag).collect()))
 }
 pub(crate) fn patch_row_flags(
     root: &mut Element,
@@ -2188,6 +2212,19 @@ pub(crate) struct Row {
     pub cant_split: bool,
     pub header: bool,
 }
+
+impl Row {
+    pub(crate) fn current_header(&self, parts: &[crate::model::Paragraph]) -> bool {
+        self.cells.first().and_then(|cell| parts.get(cell.paragraphs.start))
+            .and_then(|p| p.format.table_header).unwrap_or(self.header)
+    }
+
+    pub(crate) fn current_cant_split(&self, parts: &[crate::model::Paragraph]) -> bool {
+        self.cells.first().and_then(|cell| parts.get(cell.paragraphs.start))
+            .and_then(|p| p.format.table_cant_split).unwrap_or(self.cant_split)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CellTextDirection {
     Horizontal,

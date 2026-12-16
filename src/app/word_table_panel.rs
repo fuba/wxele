@@ -317,7 +317,7 @@ impl App {
         let widths = table.clipboard_widths(self.doc())
             .filter(|grid| grid.len() == width)
             .unwrap_or_default().iter().map(f32::to_string).collect::<Vec<_>>().join(" ");
-        let headers = table.rows.iter().take_while(|row| row.header).count();
+        let headers = table.rows.iter().take_while(|row| row.current_header(parts)).count();
         let mut html = format!(
             r#"<table data-wxele-copy="word" data-wxele-widths="{widths}" data-wxele-header-rows="{headers}">"#
         );
@@ -333,7 +333,7 @@ impl App {
                     html.push_str(r#" data-wxele-height-rule="exact""#);
                 }
             }
-            if row.cant_split {
+            if row.current_cant_split(parts) {
                 html.push_str(r#" data-wxele-cant-split="1""#);
             }
             html.push('>');
@@ -675,7 +675,7 @@ impl App {
                     .any(|cell| cell.paragraphs.contains(&current))
             })
             .unwrap_or_default();
-        let headers = table.rows.iter().take_while(|row| row.header).count();
+        let headers = table.rows.iter().take_while(|row| row.current_header(paragraphs)).count();
         let window = match size {
             Some(size) => ui_runtime::word_table_view_rows(active_row, table.rows.len(), size.height.max(1.) as u32, headers),
             None => ui_runtime::word_table_panel_rows(active_row, table.rows.len()),

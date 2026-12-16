@@ -21039,6 +21039,58 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn table_header_and_split_edits_reach_clipboard_before_save() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let _ = app.update(Message::WordTableSize(false, "3".into()));
+        let _ = app.update(Message::WordTableSize(true, "3".into()));
+        let _ = app.update(Message::InsertWordTable);
+        let _ = app.update(Message::WordTableCellFocus(1));
+        let _ = app.update(Message::WordTableCellInput(1, "品名".into()));
+        let _ = app.update(Message::WordTableHeader(true));
+        let _ = app.update(Message::WordTableCellFocus(4));
+        let _ = app.update(Message::WordTableHeader(true));
+        let _ = app.update(Message::WordTableCantSplit(true));
+        let (text, html) = app.word_table_clipboard(4).unwrap();
+        let mut dest = Document::new(Kind::Document);
+        formats::docx_tables::paste_table(&mut dest, 0, &text, Some(&html)).unwrap();
+        let root = formats::word_document(&dest).unwrap().unwrap();
+        let plan = formats::docx_tables::read(&root).unwrap();
+        let rows = &plan.tables[0].rows;
+        assert!(rows[0].header && rows[1].header && !rows[2].header);
+        assert!(rows[1].cant_split && !rows[0].cant_split);
+        let _ = app.update(Message::WordTableCellFocus(1));
+        let _ = app.update(Message::WordTableHeader(false));
+        let flags = |app: &App| formats::docx_tables::header_rows_in(app.doc(), 1..7, None)
+            .unwrap().unwrap();
+        assert_eq!(flags(&app), [(1, false), (4, false)]);
+        let _ = app.update(Message::Undo);
+        assert_eq!(flags(&app), [(1, true), (4, true)]);
+        let _ = app.update(Message::Redo);
+        let _ = app.update(Message::WordTableHeader(true));
+        assert_eq!(flags(&app), [(1, true), (4, false)]);
+        let Content::Text(parts) = &mut app.doc_mut().content else { panic!() };
+        parts[4].page_break_before = true;
+        let _ = app.update(Message::WordTableCellFocus(4));
+        let undo = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::WordTableHeader(true));
+        assert!(app.status.contains("改ページ"), "{}", app.status);
+        assert_eq!(app.tabs[app.active].undo.len(), undo);
+        assert_eq!(flags(&app), [(1, true), (4, false)]);
+    }
+
+    #[test]
+    fn table_header_cannot_end_in_vertical_merge() {
+        let mut app = vertical_table_app();
+        let _ = app.update(Message::WordTableCellFocus(1));
+        let undo = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::WordTableHeader(true));
+        assert!(app.status.contains("縦結合"), "{}", app.status);
+        assert_eq!(app.tabs[app.active].undo.len(), undo);
+        assert!(layout::pages(app.doc(), &mut TextEngine::default()).is_ok());
+    }
+
+    #[test]
     fn table_header_control_targets_the_row_from_any_cell_and_undoes_atomically() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
@@ -21103,7 +21155,7 @@ mod format_editor_tests {
         let _ = app.update(Message::WordTableHeader(true));
         assert_eq!(app.tabs[app.active].undo.len(), start + 1);
         let flags =
-            |doc: &Document| formats::docx_tables::header_rows_in(doc, 1..4, false).unwrap();
+            |doc: &Document| formats::docx_tables::header_rows_in(doc, 1..4, None).unwrap();
         assert_eq!(flags(app.doc()), Some(vec![(1, true), (3, true)]));
         let split_flags =
             |doc: &Document| formats::docx_tables::cant_split_rows_in(doc, 1..4).unwrap();
@@ -45898,6 +45950,7 @@ struct Snapshot {
     word_parts: std::collections::BTreeMap<String, Vec<u8>>,
     clipboard_state: Option<(String, crate::sheet_clipboard::CopyBuffer)>,
     active_sheet: Option<usize>,
+    word_table_cursor: Option<text_editor::Cursor>,
     restore_sheet_selection: bool,
     restore_sheet_tab_view: bool,
     sheet_view_offset: Option<(u32, u32)>,
@@ -46000,6 +46053,7 @@ impl Tab {
             word_parts: self.doc.word_parts.clone(),
             clipboard_state: None,
             active_sheet: None,
+            word_table_cursor: None,
             restore_sheet_selection: false,
             restore_sheet_tab_view: false,
             sheet_view_offset: None,
@@ -56922,6 +56976,9 @@ impl App {
                             .collect::<Vec<_>>(),
                         _ => vec![],
                     };
+                    if s.word_table_cursor.is_some() {
+                        current.word_table_cursor = Some(self.editor.cursor());
+                    }
                     if s.restore_sheet_selection {
                         current.restore_sheet_selection = true;
                         current.active_sheet = s.active_sheet;
@@ -57103,6 +57160,11 @@ impl App {
                         self.clear_output_pagination();
                     } else {
                         self.clear_preview_pages();
+                    }
+                    if let Some(cursor) = s.word_table_cursor {
+                        self.editor.move_to(cursor);
+                        self.sync_paragraph_format();
+                        self.sync_word_ruby();
                     }
                     self.persist();
                     return self.resume_grid_entry(quick_entry);
@@ -62080,11 +62142,14 @@ impl App {
                 let selected = if cant_split {
                     formats::docx_tables::cant_split_rows_in(self.doc(), selection)
                 } else {
-                    formats::docx_tables::header_rows_in(self.doc(), selection, value)
+                    formats::docx_tables::header_rows_in(self.doc(), selection, Some(value))
                 };
                 match selected {
                     Ok(Some(rows)) if rows.iter().any(|(_, previous)| *previous != value) => {
                         self.checkpoint(false);
+                        if let Some(snapshot) = self.tabs[self.active].undo.last_mut() {
+                            snapshot.word_table_cursor = Some(self.editor.cursor());
+                        }
                         if let Content::Text(paragraphs) = &mut self.doc_mut().content {
                             for (anchor, previous) in rows {
                                 if previous != value {

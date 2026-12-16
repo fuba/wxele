@@ -12817,7 +12817,7 @@ impl App {
                                         formats::docx_tables::header_rows_in(
                                             self.doc(),
                                             selection,
-                                            false,
+                                            None,
                                         )
                                         .ok()
                                         .flatten()
