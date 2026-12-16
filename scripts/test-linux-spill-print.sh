@@ -20,8 +20,14 @@ app=$!
 window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 sleep 1
-for n in 4 2; do
-    xdotool key --delay 160 ctrl+Home "$n" Return
+stages=(4 2)
+if [[ $kind == chart ]]; then stages+=(edited); fi
+for n in "${stages[@]}"; do
+    if [[ $n == edited ]]; then
+        xdotool key --delay 160 ctrl+Home Right Down Down Down Down 6 0 0 Return
+    else
+        xdotool key --delay 160 ctrl+Home "$n" Return
+    fi
     sleep .5
     xdotool key ctrl+s sleep 1
     cp "$book" "$folder/$n.xlsx"

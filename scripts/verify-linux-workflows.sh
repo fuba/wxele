@@ -69,6 +69,7 @@ run_case formula-cache
 run_case ranked-sales
 run_case spill-print
 run_case spill-print sales
+run_case spill-print chart
 run_case preview-cell xlsx
 run_case preview-cell xls
 run_case preview-cell workbook
