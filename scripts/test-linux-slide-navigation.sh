@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
+export SLIDE_SCREEN=$(mktemp -d)
+trap 'rm -rf -- "$SLIDE_SCREEN"' EXIT
+xvfb-run -a -s "-screen 0 1600x1050x24 -nolisten tcp -fbdir $SLIDE_SCREEN" bash -s -- "$@" <<'ISOLATED'
 set -euo pipefail
 unset WAYLAND_DISPLAY
 binary=$1
@@ -25,6 +27,20 @@ check_title() {
     actual=$(timeout 3 xclip -selection clipboard -o)
     echo "$actual"
     test "$actual" = "$1"
+}
+preview_pixels() {
+    # Only the right pane of our isolated X server. Exclude title input,
+    # window chrome, status and the divider.
+    python3 - "$SLIDE_SCREEN/Xvfb_screen0" "$1" <<'PY'
+import struct, sys
+from pathlib import Path
+image = Path(sys.argv[1]).read_bytes()
+header = struct.unpack(">25I", image[:100])
+assert header[11] == 32 and header[4] >= 1280 and header[5] >= 800
+start = header[0] + header[19] * 12
+pixels = b"".join(image[start+y*header[12]+580*4:start+y*header[12]+1260*4] for y in range(230, 755))
+Path(sys.argv[2]).write_bytes(pixels)
+PY
 }
 for ext in pptx ppt; do
     file="$scratch/slides.$ext"
@@ -69,7 +85,19 @@ for ext in pptx ppt; do
     fi
     printf '東京会議' | xclip -selection clipboard -silent 2>"$scratch/clip.log"
     sleep 0.2
-    keys ctrl+v Escape ctrl+s
+    preview_pixels "$scratch/before"
+    keys ctrl+v
+    sleep .8
+    preview_pixels "$scratch/after"
+    python3 - "$scratch/before" "$scratch/after" <<'PY'
+from pathlib import Path
+import sys
+before, after = [Path(path).read_bytes() for path in sys.argv[1:]]
+changed = sum(before[i:i+4] != after[i:i+4] for i in range(0, len(before), 4))
+assert changed > 100, f"Slide preview did not update: {changed} changed pixels"
+print("Title edit updated the preview:", changed, "pixels changed")
+PY
+    keys Escape ctrl+s
     for attempt in {1..60}; do
         if [[ -s $file ]] && ! cmp -s "$src" "$file"; then break; fi
         sleep 0.15

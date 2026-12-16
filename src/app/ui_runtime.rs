@@ -175,6 +175,7 @@ struct UiRuntime {
     close_confirmation_layout: TypedFunc<(), u64>,
     print_warning_panel: TypedFunc<u32, u64>,
     slide_workspace_layout: TypedFunc<(u32, u32, u32), u64>,
+    slide_edit_preview: TypedFunc<(f32, f32), u32>,
     slide_notes_portions: TypedFunc<(), u32>,
     slide_notes_image_size: TypedFunc<(u32, u32, f32, f32), u64>,
     slide_workspace_label: TypedFunc<u32, u64>,
@@ -485,6 +486,7 @@ impl UiRuntime {
                 .get_typed_func(&store, "close_confirmation_layout")?,
             print_warning_panel: instance.get_typed_func(&store, "print_warning_panel")?,
             slide_workspace_layout: instance.get_typed_func(&store, "slide_workspace_layout")?,
+            slide_edit_preview: instance.get_typed_func(&store, "slide_edit_preview")?,
             slide_notes_portions: instance.get_typed_func(&store, "slide_notes_portions")?,
             slide_notes_image_size: instance.get_typed_func(&store, "slide_notes_image_size")?,
             slide_workspace_label: instance.get_typed_func(&store, "slide_workspace_label")?,
@@ -2936,6 +2938,14 @@ pub(super) struct SlideWorkspaceLabels {
     pub empty_slide: String,
     pub canvas: String,
     pub edit_text: String,
+}
+
+pub(super) fn slide_edit_preview(size: iced::Size) -> (f32, u16, bool) {
+    let [edit, preview, spacing, visible] = UI.with_borrow_mut(|ui| {
+        ui.slide_edit_preview.call(&mut ui.store, (size.width, size.height))
+            .expect("read slide editor split in Wasm").to_le_bytes()
+    });
+    (f32::from(edit) / f32::from(edit + preview), u16::from(spacing), visible != 0)
 }
 
 pub(super) fn slide_notes_portions() -> (u16, u16) {

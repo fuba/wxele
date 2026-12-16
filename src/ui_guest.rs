@@ -3514,6 +3514,12 @@ pub extern "C" fn slide_workspace_layout(pane: u32, has_slide: u32, read_only: u
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn slide_edit_preview(width: f32, height: f32) -> u32 {
+    // Keep at least 360 logical pixels for the text pane at the default split.
+    u32::from_le_bytes([42, 58, 6, u8::from(width >= 900. && height >= 460.)])
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn slide_notes_portions() -> u32 {
     u32::from_le_bytes([2, 0, 1, 0])
 }

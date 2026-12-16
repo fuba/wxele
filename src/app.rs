@@ -17239,6 +17239,34 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn slide_text_preview_tracks_the_latest_edit_and_cancels_on_navigation() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Presentation));
+        let _ = app.update(Message::PreviewViewport(iced::Size::new(1240., 740.)));
+        assert!(app.slide_edit_preview_visible());
+        let _ = app.update(Message::SlideTitle("会議".into()));
+        let _ = app.update(Message::SlideTitle("会議資料".into()));
+        let _ = app.update(Message::SlideBody(text_editor::Action::Edit(
+            text_editor::Edit::Paste(std::sync::Arc::new("東京支店".into())),
+        )));
+        assert!(app.slide_preview_due.is_some());
+        app.slide_preview_due = Some(Instant::now());
+        let _ = app.update(Message::SlidePreviewTick);
+        let preview = app.slide_preview.as_ref().unwrap();
+        assert_eq!(preview.slide.title, "会議資料");
+        assert!(preview.slide.body.contains("東京支店"));
+        assert!(preview.image.is_some());
+        let _ = app.update(Message::SlideTitle("更新".into()));
+        let _ = app.update(Message::AddItem);
+        assert!(app.slide_preview_due.is_none());
+        assert_eq!(app.slide_preview.as_ref().unwrap().index, 1);
+        let _ = app.update(Message::PreviewViewport(iced::Size::new(760., 740.)));
+        assert!(app.slide_preview.is_none());
+        let _ = app.update(Message::PreviewViewport(iced::Size::new(1260., 740.)));
+        assert_eq!(app.slide_preview.as_ref().unwrap().index, 1);
+    }
+
+    #[test]
     fn slide_canvas_renders_the_selected_slide_and_keeps_text_edits_in_the_editor() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Presentation));
@@ -44084,6 +44112,21 @@ impl SlideCanvasPreview {
     }
 }
 
+enum SlideEditRegion {
+    Text,
+    Preview,
+}
+
+fn slide_edit_panes() -> widget::pane_grid::State<SlideEditRegion> {
+    use widget::pane_grid::{Axis, Configuration, State};
+    State::with_configuration(Configuration::Split {
+        axis: Axis::Vertical,
+        ratio: ui_runtime::slide_edit_preview(iced::Size::ZERO).0,
+        a: Box::new(Configuration::Pane(SlideEditRegion::Text)),
+        b: Box::new(Configuration::Pane(SlideEditRegion::Preview)),
+    })
+}
+
 enum SlideNotesRegion {
     Slide,
     Notes,
@@ -44385,6 +44428,8 @@ pub enum Message {
     EditSlideTitle,
     SlideWheel(iced::mouse::ScrollDelta),
     ResizeSlideNotes(widget::pane_grid::ResizeEvent),
+    ResizeSlideEditor(widget::pane_grid::ResizeEvent),
+    SlidePreviewTick,
     IncludeHiddenSlides(bool),
     SlideHandout(crate::slides::Handout),
     SlidePrintFrame(bool),
@@ -46220,6 +46265,9 @@ pub struct App {
     slide_notes_editor: text_editor::Content,
     show: Option<slide_show::Show>,
     slide_preview: Option<SlideCanvasPreview>,
+    slide_edit_panes: widget::pane_grid::State<SlideEditRegion>,
+    slide_preview_due: Option<Instant>,
+    focus_slide_title: bool,
     slide_notes_panes: widget::pane_grid::State<SlideNotesRegion>,
     slide_notes_editable: bool,
     show_slide_notes: bool,
@@ -47410,6 +47458,9 @@ impl App {
             slide_notes_editor: text_editor::Content::new(),
             show: None,
             slide_preview: None,
+            slide_edit_panes: slide_edit_panes(),
+            slide_preview_due: None,
+            focus_slide_title: false,
             slide_notes_panes: slide_notes_panes(),
             slide_notes_editable: false,
             show_slide_notes: false,
@@ -48084,7 +48135,24 @@ impl App {
         self.refresh_slide_preview();
     }
 
+    fn slide_edit_preview_visible(&self) -> bool {
+        !self.show_slide_notes && !self.show_slide_canvas
+            && self.doc().kind() == Kind::Presentation
+            && ui_runtime::slide_edit_preview(self.preview_viewport).2
+    }
+
+    fn persist_slide_text(&mut self) {
+        // Coalesce continuous typing before rasterizing a potentially large slide.
+        if self.slide_edit_preview_visible() {
+            self.slide_preview_due = Some(Instant::now() + std::time::Duration::from_millis(180));
+            self.persist_session();
+        } else {
+            self.persist();
+        }
+    }
+
     fn refresh_slide_preview(&mut self) {
+        self.slide_preview_due = None;
         let doc = &self.tabs[self.active].doc;
         let Content::Slides(slides) = &doc.content else {
             self.slide_preview = None;
@@ -48092,7 +48160,7 @@ impl App {
         };
         let Some(slide) = slides
             .get(self.slide)
-            .filter(|_| self.show_slide_notes || self.show_slide_canvas)
+            .filter(|_| self.show_slide_notes || self.show_slide_canvas || self.slide_edit_preview_visible())
         else {
             self.slide_preview = None;
             return;
@@ -53796,6 +53864,11 @@ impl App {
             events,
             Subscription::run(crate::macos_open::incoming).map(Message::OpenFile),
         ]);
+        let events = if self.focus_slide_title || self.slide_preview_due.is_some() {
+            Subscription::batch([events, iced::window::frames().map(|_| Message::SlidePreviewTick)])
+        } else {
+            events
+        };
         if self.capture_path.is_some() {
             Subscription::batch([events, iced::window::frames().map(|_| Message::CaptureTick)])
         } else if self.reveal_active_ribbon_tab
@@ -53811,6 +53884,20 @@ impl App {
         }
     }
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if matches!(message, Message::SlidePreviewTick) {
+            if std::mem::take(&mut self.focus_slide_title) {
+                if self.doc().kind() == Kind::Presentation && !self.show_slide_canvas
+                    && !self.show_slide_notes && !self.preview && !self.browser
+                {
+                    return widget::operation::focus("slide-title")
+                        .chain(widget::operation::select_all("slide-title"));
+                }
+            }
+            if self.slide_preview_due.is_some_and(|deadline| Instant::now() >= deadline) {
+                self.refresh_slide_preview();
+            }
+            return Task::none();
+        }
         // A confirmation belongs to one drop. Any new editing or navigation
         // command cancels it, including switching tabs and changing selection.
         if self.pending_drop.is_some() && !matches!(&message,
@@ -56064,7 +56151,7 @@ impl App {
                 if let Content::Slides(slides) = &mut self.doc_mut().content {
                     slides[i].set_title(s)
                 }
-                self.persist()
+                self.persist_slide_text()
             }
             Message::SlideBody(action) => {
                 let edit = action.is_edit();
@@ -56084,7 +56171,7 @@ impl App {
                     if let Content::Slides(slides) = &mut self.doc_mut().content {
                         slides[i].set_body(value);
                     }
-                    self.persist()
+                    self.persist_slide_text()
                 }
             }
             Message::SlideNotes(action) => {
@@ -59494,7 +59581,11 @@ impl App {
                     self.grid_frame_size.set(None);
                 }
                 self.reveal_active_ribbon_tab |= size.width < self.preview_viewport.width;
+                let had_edit_preview = self.slide_edit_preview_visible();
                 self.preview_viewport = size;
+                if had_edit_preview != self.slide_edit_preview_visible() {
+                    self.refresh_slide_preview();
+                }
                 if self.preview
                     && matches!(self.preview_zoom, PreviewZoom::FIT | PreviewZoom::WIDTH)
                 {
@@ -70501,8 +70592,9 @@ impl App {
                     && matches!(&self.doc().content, Content::Slides(s) if self.slide < s.len())
                 {
                     let _ = self.update(Message::ToggleSlideCanvas);
-                    return widget::operation::focus("slide-title")
-                        .chain(widget::operation::select_all("slide-title"));
+                    // PaneGrid initializes its pane order on the first diff, which
+                    // replaces newly created input state. Focus after that frame.
+                    self.focus_slide_title = true;
                 }
             }
             Message::ToggleSlideCanvas => {
@@ -70516,6 +70608,12 @@ impl App {
                     self.refresh_slide_preview();
                 }
             }
+            Message::ResizeSlideEditor(event) => {
+                if self.slide_edit_preview_visible() && event.ratio.is_finite() {
+                    self.slide_edit_panes.resize(event.split, event.ratio);
+                }
+            }
+            Message::SlidePreviewTick => unreachable!(),
             Message::ResizeSlideNotes(event) => {
                 if self.show_slide_notes && event.ratio.is_finite() {
                     self.slide_notes_panes.resize(event.split, event.ratio);
@@ -74933,37 +75031,62 @@ impl App {
                     .on_resize(5, Message::ResizeSlideNotes)
                     .into()
                 } else {
-                    let title = selected.map_or("", |slide| slide.title.as_str());
-                    let mut title_input = text_input(&labels.title, title)
-                    .id("slide-title")
-                        .size(layout.title_size)
-                        .padding(layout.title_padding)
-                        .style(|theme, status| {
-                            let mut style = text_input::default(theme, status);
-                            style.background = Color::WHITE.into();
-                            style.border.width = 0.;
-                            style
-                        });
-                    if layout.editable {
-                        title_input = title_input.on_input(Message::SlideTitle);
-                    }
-                    column![
-                        title_input,
-                        widget::rule::horizontal(layout.spacing),
-                        text_editor(&self.slide_editor)
-                            .on_action(Message::SlideBody)
-                            .size(layout.body_size)
-                            .padding(layout.body_padding)
+                    let editor = || -> Element<'_, Message> {
+                        let title = selected.map_or("", |slide| slide.title.as_str());
+                        let mut title_input = text_input(&labels.title, title)
+                            .id("slide-title")
+                            .size(layout.title_size)
+                            .padding(layout.title_padding)
                             .style(|theme, status| {
-                                let mut style = text_editor::default(theme, status);
+                                let mut style = text_input::default(theme, status);
                                 style.background = Color::WHITE.into();
                                 style.border.width = 0.;
                                 style
-                            })
-                            .height(Length::Fill)
-                    ]
-                    .height(Length::Fill)
-                    .into()
+                            });
+                        if layout.editable {
+                            title_input = title_input.on_input(Message::SlideTitle);
+                        }
+                        column![
+                            title_input,
+                            widget::rule::horizontal(layout.spacing),
+                            text_editor(&self.slide_editor)
+                                .on_action(Message::SlideBody)
+                                .size(layout.body_size)
+                                .padding(layout.body_padding)
+                                .style(|theme, status| {
+                                    let mut style = text_editor::default(theme, status);
+                                    style.background = Color::WHITE.into();
+                                    style.border.width = 0.;
+                                    style
+                                })
+                                .height(Length::Fill)
+                        ]
+                        .height(Length::Fill)
+                        .into()
+                    };
+                    let (_, spacing, visible) = ui_runtime::slide_edit_preview(self.preview_viewport);
+                    if !visible || selected.is_none() {
+                        return editor();
+                    }
+                    widget::pane_grid(&self.slide_edit_panes, |_, region, _| {
+                        let content = match region {
+                            SlideEditRegion::Text => editor(),
+                            SlideEditRegion::Preview => {
+                                let image = self.slide_preview_image().unwrap_or_else(|| {
+                                    container(text(&labels.empty_slide))
+                                        .center_x(Length::Fill).center_y(Length::Fill).into()
+                                });
+                                container(widget::mouse_area(image)
+                                    .on_double_click(Message::ToggleSlideCanvas))
+                                    .padding(12)
+                                    .width(Length::Fill).height(Length::Fill)
+                                    .style(|_| container::Style::default().background(Color::from_rgb8(226, 231, 237)))
+                                    .into()
+                            }
+                        };
+                        widget::pane_grid::Content::new(content)
+                    }).spacing(f32::from(spacing)).min_size(240)
+                        .on_resize(6, Message::ResizeSlideEditor).into()
                 }
             }
             _ => unreachable!("Wasm workspace pane does not match document content"),
