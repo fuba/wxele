@@ -26,6 +26,7 @@ param(
     [switch]$ReturnedTables,
     [switch]$TableLayouts,
     [switch]$SelectionScales,
+    [switch]$SelectionTitles,
     [Parameter(Mandatory, ParameterSetName='Ime')][string]$ImeDirectory
 )
 
@@ -134,14 +135,18 @@ if ($TimeWorkbookDirectory) {
     $examples += $timeSamples
 }
 $selectionCases = [ordered]@{}
-if ($SelectionScales) {
-    if (!$EditedWorkbooks) { throw 'Specify -EditedWorkbooks with -SelectionScales.' }
+if ($SelectionScales -or $SelectionTitles) {
+    if (!$EditedWorkbooks) { throw 'Specify -EditedWorkbooks for selection exports.' }
+    $modes = @()
+    if ($SelectionScales) { $modes += 'sheet', 'actual', 'width', 'page' }
+    if ($SelectionTitles) { $modes += 'titles' }
     foreach ($sample in 'sized-docx.xlsx', 'sized-doc.xlsx', 'selection.xls') {
-        foreach ($mode in 'sheet', 'actual', 'width', 'page') {
+        foreach ($mode in $modes) {
             $selectionCases["selection-$mode-$sample"] = @{
                 File = $sample
                 Range = if ($sample -eq 'selection.xls') { 'A1:J131' } else { 'E1:G102' }
-                Scale = $mode
+                Scale = if ($mode -eq 'titles') { 'actual' } else { $mode }
+                Titles = $mode -eq 'titles'
             }
         }
     }
@@ -214,6 +219,9 @@ foreach ($name in $selectionCases.Keys) {
     $source = (Get-Item -LiteralPath (Join-Path $EditedWorkbooks $case.File)).FullName
     $before = (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash
     $scope = @('--selection', $case.Range, '--selection-scale', $case.Scale)
+    if ($case.Titles) {
+        $scope += '--selection-repeat-rows', '1', '--selection-repeat-columns', '1'
+    }
     $pdf = Join-Path $output "$name.pdf"
     $summary = Invoke-PackagedWxele (@('--export-print', $source, $pdf) + $scope + $localeArguments)
     if ($summary.Trim() -notmatch '^[1-9][0-9]* pages, 0 raster pages$') {

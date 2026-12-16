@@ -78,6 +78,8 @@
 
 ### 2026-12-16 の配布版検証
 
+- 01e1179e の Windows x64・Linux x64 配布版で印刷命令58件とプレビュー175枚が一致。下記の倍率検査に、配布版検査の `-SelectionTitles` と比較の `--selection-titles` を追加した。選択範囲の先頭1行・1列を原寸で繰り返し、XLSX 2冊各6ページと XLS 1冊8ページで見出し、明細順、改ページを確認。Linux 配布版の仮想画面で XLSX・XLS の選択範囲を縦8ページから横6ページに出力し原本のハッシュが一致。Alt+Page Down で B2 から幅1460では R2、1060では M2 に移動し、Shift を併用した逆方向の選択と往復も確認。Windows の今回の検査は画面を開かずに実施。macOS、実機印刷、Office との照合は未確認。
+
 - 4eb4fb0a の Windows x64・Linux x64 配布版では、印刷命令55件（奇数・偶数ページ抽出を含む）とプレビュー155枚が一致した。選択範囲の倍率検査は3冊×4設定で、全52ページの文字と行順を確認した。sized-docx.xlsx と sized-doc.xlsx の E1:G102 はシート設定・原寸で6ページ、横1枚で3ページ、全体縮小で1ページ。selection.xls の A1:J131 は順に8、8、3、1ページ。Linux の仮想画面で `bash scripts/test-linux-print-fit.sh 実行ファイル selection 新規保存先 xls` を実行し、生成した selection.xls を下記の編集済み帳票一式に加える。両 OS の配布版検査に `-SelectionScales`、比較に `--selection-scales` を追加する。Windows の検証対象はコマンドからの出力で、実機印刷は未検証。
 
 - 0af8ae58 の Windows x64・Linux x64 配布版で印刷命令43件（奇数・偶数ページ抽出を含む）とプレビュー103枚が一致した。下記の grow 手順で生成した returned-docx.docx、returned-doc.docx、sized-docx.xlsx、sized-doc.xlsx も編集済み帳票に加え、配布版検査には `-TableLayouts`、比較には `--table-layouts` を追加する。DOCX は各4ページの繰り返し見出しと行高、XLSX は各9ページのうち貼り付けた品目・数量と金額の改ページ位置、行順、先頭ゼロを検査する。コピー操作は Linux の仮想画面で実施し、Windows は保存後の再読込と出力で確認した。

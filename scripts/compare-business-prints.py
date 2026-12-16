@@ -201,7 +201,7 @@ def compare_workbook(name, first, second):
 
 def selection_pages(source, scale):
     """Expected cell order on every page, independent of the renderer."""
-    actual = scale in ("sheet", "actual")
+    actual = scale in ("sheet", "actual", "titles")
     if source == "selection.xls":
         rows = [[f"項目{column}" for column in range(1, 11)]]
         rows += [[f"R{row:03}C{column:02}" for column in range(1, 11)]
@@ -214,6 +214,14 @@ def selection_pages(source, scale):
         rows[4:6] = [["東京支店", "3", "015"], ["大阪支店", "4", "024"]]
         widths = (0, 2, 3) if actual else (0, 3)
         breaks = (0, 36, 81, 102) if actual else (0, 37, 83, 102)
+    if scale == "titles":
+        # Each continuation loses one detail row to the heading. Both
+        # horizontal bands fit with the first column repeated on the second.
+        breaks = (0, 38, 75, 112, 131) if source == "selection.xls" else (0, 36, 80, 102)
+        return ["".join(rows[r][c] for r in sorted({0, *range(top, bottom)})
+                        for c in sorted({0, *range(left, right)}))
+                for left, right in zip(widths, widths[1:])
+                for top, bottom in zip(breaks, breaks[1:])]
     if scale == "page":
         breaks = (0, len(rows))
     return ["".join(cell for row in rows[top:bottom] for cell in row[left:right])
@@ -489,6 +497,7 @@ def main():
     parser.add_argument("--invoices", action="store_true")
     parser.add_argument("--edited-workbooks", action="store_true")
     parser.add_argument("--selection-scales", action="store_true")
+    parser.add_argument("--selection-titles", action="store_true")
     parser.add_argument("--table-layouts", action="store_true")
     parser.add_argument("--returned-tables", action="store_true")
     parser.add_argument("--appended-tables", action="store_true")
@@ -517,7 +526,10 @@ def main():
         for source in sized + ("selection.xls",):
             for scale in ("sheet", "actual", "width", "page"):
                 selections[f"selection-{scale}-{source}"] = selection_pages(source, scale)
-        extra += tuple(selections)
+    if args.selection_titles:
+        for source in sized + ("selection.xls",):
+            selections[f"selection-titles-{source}"] = selection_pages(source, "titles")
+    extra += tuple(selections)
     if args.table_layouts:
         extra += layout_docs + sized
     if args.returned_tables:
