@@ -303,6 +303,8 @@ with zipfile.ZipFile(sys.argv[1]) as src, zipfile.ZipFile(sys.argv[2], "w") as d
         if entry.filename == "xl/worksheets/wxele-sheet1.xml":
             data = data.replace("えんぴつ".encode(), "もとのよみ".encode())
             data = data.replace(b"</cols>", b'<col min="5" max="5" width="20" customWidth="1"/></cols>')
+        if entry.filename == "xl/styles.xml":
+            data = data.replace(b"FF346699", b"FF808080")
         dst.writestr(entry, data)
 RETURN_BOOK
                 launch "$target" 挿入
@@ -318,7 +320,21 @@ import sys, zipfile
 from xml.etree import ElementTree as ET
 with zipfile.ZipFile(sys.argv[1]) as z:
     sheet = ET.fromstring(z.read("xl/worksheets/wxele-sheet1.xml"))
+    styles = ET.fromstring(z.read("xl/styles.xml"))
     strings = ET.fromstring(z.read("xl/sharedStrings.xml")) if "xl/sharedStrings.xml" in z.namelist() else []
+def style_at(address):
+    cell = sheet.find(f".//{{*}}c[@r='{address}']")
+    return styles.find("{*}cellXfs")[int(cell.get("s", "0"))]
+border = styles.find("{*}borders")[int(style_at("G1").get("borderId", "0"))]
+edge = border.find("{*}bottom")
+assert edge.get("style") == "double", ET.tostring(border)
+assert edge.find("{*}color").get("rgb", "").upper().endswith("346699")
+for column, vertical in zip("EFG", ["top", "center", "bottom"]):
+    xf = style_at(column + "3")
+    alignment = xf.find("{*}alignment")
+    actual = alignment.get("vertical", "bottom") if alignment is not None else "bottom"
+    assert actual == vertical, (column, ET.tostring(xf))
+print("Verified double border and vertical alignment in saved XLSX")
 def value(cell):
     if cell.get("t") == "s":
         return "".join(strings[int(cell.findtext("{*}v"))].itertext())
@@ -342,6 +358,7 @@ assert pen.find("{*}rPr/{*}color").get("rgb", "").upper().endswith("CC3322")
 pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"](Path(sys.argv[2]))
 printed = ["".join(op for op in page if isinstance(op, str)) for page in pages]
 assert any("えんぴつ" in page and "鉛筆" in page for page in printed), [p[:140] for p in printed]
+assert sum(page.count(b"0.20392157 0.4 0.6 RG") for page in pages) >= 2
 print("Verified printed reading from the pasted table")
 print("Verified ruby after emoji and italic red text in E2")
 print("Verified Word table pasted into saved XLSX")

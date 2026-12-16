@@ -283,13 +283,13 @@ impl App {
             html.push_str("<tr>");
             // Keep covered positions empty so a rectangular paste aligns later columns.
             let mut values = vec![String::new(); width];
-            let mut spans = vec![Some((1, 1, 0..0)); width];
+            let mut spans = vec![Some(None); width];
             for cell in &row.cells {
                 let covered = spans.get_mut(cell.column..cell.column + cell.span)
                     .ok_or("表の列が見つかりません")?;
                 covered.fill(None);
                 if !cell.continuation {
-                    covered[0] = Some((cell.row_span, cell.span, cell.paragraphs.clone()));
+                    covered[0] = Some(Some(cell));
                 }
             }
             for cell in row.cells.iter().filter(|cell| !cell.continuation) {
@@ -302,12 +302,20 @@ impl App {
                     text.push('\t');
                 }
                 text.push_str(&crate::sheet_clipboard::field_text(value));
-                let Some((rows, cols, range)) = spans[column].take() else { continue };
+                let Some(cell) = spans[column] else { continue };
+                let (rows, cols, range) = cell.map_or((1, 1, 0..0), |c|
+                    (c.row_span, c.span, c.paragraphs.clone()));
+                let layout = cell.map(|origin| {
+                    let last = table.rows.get(index + rows.saturating_sub(1))
+                        .and_then(|row| row.cells.iter().find(|c| c.column == column && c.continuation))
+                        .unwrap_or(origin);
+                    (origin, last)
+                });
                 html.push_str(&format!(
                     r#"<td rowspan="{rows}" colspan="{cols}" data-wxele-text-format="General""#
                 ));
                 crate::sheet_clipboard::append_word_cell(
-                    &mut html, value, &parts[range.clone()], &rich[range],
+                    &mut html, value, &parts[range.clone()], &rich[range], layout,
                 )?;
             }
             html.push_str("</tr>");

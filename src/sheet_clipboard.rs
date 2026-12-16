@@ -2305,48 +2305,6 @@ impl CopyBuffer {
                     continue;
                 };
                 let style = &cell.style;
-                let mut css = clipboard_font_css(style);
-                if let Some(CellFill::Solid([r, g, b])) = style.visible_cell_fill() {
-                    let _ = write!(css, "background-color:#{r:02X}{g:02X}{b:02X};");
-                }
-                for (side, border) in [
-                    ("left", &style.borders.left),
-                    ("right", &style.borders.right),
-                    ("top", &style.borders.top),
-                    ("bottom", &style.borders.bottom),
-                ] {
-                    let Some(border) = border else {
-                        continue;
-                    };
-                    let Some(stroke) = clipboard_css_stroke(&border.style) else {
-                        continue;
-                    };
-                    let width = crate::cells::border_width(&border.style);
-                    let [r, g, b] = border.color;
-                    let _ = write!(
-                        css,
-                        "border-{side}:{width}pt {stroke} #{r:02X}{g:02X}{b:02X};"
-                    );
-                }
-                match style.horizontal.as_str() {
-                    "left" | "center" | "right" | "justify" => {
-                        let _ = write!(css, "text-align:{};", style.horizontal);
-                    }
-                    _ => {}
-                }
-                match style.vertical.as_str() {
-                    "top" => css.push_str("vertical-align:top;"),
-                    "center" => css.push_str("vertical-align:middle;"),
-                    _ => css.push_str("vertical-align:bottom;"),
-                }
-                if style.wrap {
-                    css.push_str("white-space:pre-wrap;");
-                }
-                match style.reading_order {
-                    CellReadingOrder::Context => {}
-                    CellReadingOrder::LeftToRight => css.push_str("direction:ltr;"),
-                    CellReadingOrder::RightToLeft => css.push_str("direction:rtl;"),
-                }
                 html.push_str("<td");
                 if rows > 1 {
                     let _ = write!(html, " rowspan=\"{rows}\"");
@@ -2354,32 +2312,6 @@ impl CopyBuffer {
                 if cols > 1 {
                     let _ = write!(html, " colspan=\"{cols}\"");
                 }
-                append_clipboard_font_family(&mut css, &style.font);
-                let _ = write!(
-                    html,
-                    " style=\"{}\" data-wxele-font=\"{}\"",
-                    escape(&css),
-                    escape(&style.font)
-                );
-                append_clipboard_font_language(&mut html, style);
-                let _ = write!(
-                    html,
-                    " data-wxele-font-effects=\"{} {}\"",
-                    style.cell_script as u16,
-                    escape(&style.underline)
-                );
-                let _ = write!(
-                    html,
-                    " data-wxele-alignment=\"{} {} {} {} {} {} {} {}\"",
-                    escape(&style.horizontal),
-                    escape(&style.vertical),
-                    style.reading_order as u8,
-                    u8::from(style.wrap),
-                    u8::from(style.justify_last_line),
-                    u8::from(style.shrink_to_fit),
-                    style.indent,
-                    style.text_rotation,
-                );
                 // A merged range can store its outer edges on covered cells.
                 let mut outline = style.borders.clone();
                 if cols > 1 && outline.right.is_none() {
@@ -2389,12 +2321,7 @@ impl CopyBuffer {
                     let last = (r + rows - 1) * width + c;
                     outline.bottom.clone_from(&self.cells[last].style.borders.bottom);
                 }
-                let borders = if outline == CellBorders::default() {
-                    String::new()
-                } else {
-                    serde_json::to_string(&outline).expect("serialize cell borders")
-                };
-                let _ = write!(html, " data-wxele-borders=\"{}\"", escape(&borders));
+                append_cell_style(&mut html, style, &outline);
                 if let Some(fill) = ClipboardComplexFill::from_style(style) {
                     let encoded = serde_json::to_string(&fill).expect("serialize cell fill");
                     let _ = write!(html, " data-wxele-fill=\"{}\"", escape(&encoded));
@@ -3797,6 +3724,120 @@ fn escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn append_cell_style(html: &mut String, style: &Style, outline: &CellBorders) {
+    let mut css = clipboard_font_css(style);
+    if let Some(CellFill::Solid([r, g, b])) = style.visible_cell_fill() {
+        let _ = write!(css, "background-color:#{r:02X}{g:02X}{b:02X};");
+    }
+    for (side, border) in [
+        ("left", &style.borders.left),
+        ("right", &style.borders.right),
+        ("top", &style.borders.top),
+        ("bottom", &style.borders.bottom),
+    ] {
+        let Some(border) = border else {
+            continue;
+        };
+        let Some(stroke) = clipboard_css_stroke(&border.style) else {
+            continue;
+        };
+        let width = crate::cells::border_width(&border.style);
+        let [r, g, b] = border.color;
+        let _ = write!(
+            css,
+            "border-{side}:{width}pt {stroke} #{r:02X}{g:02X}{b:02X};"
+        );
+    }
+    match style.horizontal.as_str() {
+        "left" | "center" | "right" | "justify" => {
+            let _ = write!(css, "text-align:{};", style.horizontal);
+        }
+        _ => {}
+    }
+    match style.vertical.as_str() {
+        "top" => css.push_str("vertical-align:top;"),
+        "center" => css.push_str("vertical-align:middle;"),
+        _ => css.push_str("vertical-align:bottom;"),
+    }
+    if style.wrap {
+        css.push_str("white-space:pre-wrap;");
+    }
+    match style.reading_order {
+        CellReadingOrder::Context => {}
+        CellReadingOrder::LeftToRight => css.push_str("direction:ltr;"),
+        CellReadingOrder::RightToLeft => css.push_str("direction:rtl;"),
+    }
+    append_clipboard_font_family(&mut css, &style.font);
+    let _ = write!(
+        html,
+        " style=\"{}\" data-wxele-font=\"{}\"",
+        escape(&css),
+        escape(&style.font)
+    );
+    append_clipboard_font_language(html, style);
+    let _ = write!(
+        html,
+        " data-wxele-font-effects=\"{} {}\"",
+        style.cell_script as u16,
+        escape(&style.underline)
+    );
+    let _ = write!(
+        html,
+        " data-wxele-alignment=\"{} {} {} {} {} {} {} {}\"",
+        escape(&style.horizontal),
+        escape(&style.vertical),
+        style.reading_order as u8,
+        u8::from(style.wrap),
+        u8::from(style.justify_last_line),
+        u8::from(style.shrink_to_fit),
+        style.indent,
+        style.text_rotation,
+    );
+    let borders = if *outline == CellBorders::default() {
+        String::new()
+    } else {
+        serde_json::to_string(outline).expect("serialize cell borders")
+    };
+    let _ = write!(html, " data-wxele-borders=\"{}\"", escape(&borders));
+}
+
+fn word_edge(edge: &Option<WordBorder>) -> Option<CellBorder> {
+    let edge = edge.as_ref().filter(|e| e.width > 0.)?;
+    let medium = edge.width >= 1.;
+    let kind = match edge.style.as_str() {
+        "nil" | "none" => return None,
+        "double" => "double",
+        "dotted" => "dotted",
+        "dashSmallGap" | "dashed" => if medium { "mediumDashed" } else { "dashed" },
+        "dotDash" => if medium { "mediumDashDot" } else { "dashDot" },
+        "dotDotDash" => if medium { "mediumDashDotDot" } else { "dashDotDot" },
+        "dashDotStroked" => "slantDashDot",
+        _ if edge.width >= 1.875 => "thick",
+        _ if medium => "medium",
+        _ if edge.width <= 0.25 => "hair",
+        _ => "thin",
+    };
+    Some(CellBorder { style: kind.into(), color: edge.color })
+}
+
+fn word_cell_layout(style: &mut Style, cell: &formats::docx_tables::Cell, last: &formats::docx_tables::Cell) {
+    let down = word_edge(&cell.diagonals[0]);
+    let up = word_edge(&cell.diagonals[1]);
+    style.borders = CellBorders {
+        top: word_edge(&cell.borders[0]),
+        right: word_edge(&cell.borders[1]),
+        bottom: word_edge(&last.borders[2]).or_else(|| word_edge(&cell.borders[2])),
+        left: word_edge(&cell.borders[3]),
+        diagonal_down: down.is_some(),
+        diagonal_up: up.is_some(),
+        diagonal: down.or(up),
+    };
+    style.fill = cell.fill.and_then(|fill| fill.background);
+    style.vertical = cell.vertical.clone();
+    style.shrink_to_fit = cell.fit_text;
+    style.wrap = !cell.no_wrap && !cell.fit_text;
+}
+
 fn append_word_font(html: &mut String, style: &Style) {
     let mut css = clipboard_font_css(style);
     append_clipboard_font_family(&mut css, &style.font);
@@ -3811,6 +3852,7 @@ pub(crate) fn append_word_cell(
     value: &str,
     paragraphs: &[Paragraph],
     spans: &[Vec<formats::word_runs::Span>],
+    layout: Option<(&formats::docx_tables::Cell, &formats::docx_tables::Cell)>,
 ) -> Result<()> {
     use formats::word_runs::RubyAlignment;
     let mut runs = Vec::new();
@@ -3855,8 +3897,23 @@ pub(crate) fn append_word_cell(
         }
         offset += paragraph.text.len() + 1;
     }
-    if let Some(style) = spans.iter().flatten().next().map(|s| &s.style) {
-        append_word_font(html, style);
+    if let Some((cell, last)) = layout {
+        let mut style = spans.iter().flatten().next().map(|s| &s.style)
+            .or_else(|| paragraphs.first().map(|p| &p.style)).cloned().unwrap_or_default();
+        word_cell_layout(&mut style, cell, last);
+        if let Some(first) = paragraphs.first() {
+            style.horizontal = match first.format.alignment {
+                ParagraphAlignment::Left => "left",
+                ParagraphAlignment::Center => "center",
+                ParagraphAlignment::Right => "right",
+                ParagraphAlignment::Justify => "justify",
+                ParagraphAlignment::Distributed => "distributed",
+            }.into();
+            if first.format.word_right_to_left {
+                style.reading_order = CellReadingOrder::RightToLeft;
+            }
+        }
+        append_cell_style(html, &style, &style.borders);
     }
     if valid_clipboard_text_runs(value, &runs) && runs.len() > 1 {
         let encoded = serde_json::to_string(&runs).map_err(|e| e.to_string())?;

@@ -20238,6 +20238,42 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn word_table_copy_returns_merged_outline_shading_and_alignment_to_sheet() {
+        let mut source = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut source.content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        sheet.merges.push("A1:B2".into());
+        let title = sheet.ensure_cell(1, 1);
+        title.input = "見積書".into();
+        title.style.fill = Some([221, 238, 255]);
+        title.style.horizontal = "center".into();
+        title.style.vertical = "center".into();
+        let bottom = crate::model::CellBorder { style: "double".into(), color: [9, 15, 23] };
+        let right = crate::model::CellBorder { style: "mediumDashDot".into(), color: [125, 34, 50] };
+        sheet.ensure_cell(2, 1).style.borders.bottom = Some(bottom.clone());
+        sheet.ensure_cell(1, 2).style.borders.right = Some(right.clone());
+        sheet.ensure_cell(1, 3).input = "合計".into();
+        sheet.ensure_cell(2, 3).input = "120".into();
+        source.recalculate();
+        let copy = crate::sheet_clipboard::CopyBuffer::copy(&source, 0, (1, 1, 2, 3)).unwrap();
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        formats::docx_tables::paste_table(app.doc_mut(), 0, copy.text(), Some(&copy.html("test"))).unwrap();
+        app.sync();
+        let (text, html) = app.word_table_clipboard(1).unwrap();
+        let mut book = Document::new(Kind::Spreadsheet);
+        crate::sheet_clipboard::paste_text_with_html(&mut book, 0, (1, 1), &text, Some(&html), None).unwrap();
+        let Content::Sheets(sheets) = &book.content else { unreachable!() };
+        assert_eq!(sheets[0].merges, ["A1:B2"]);
+        let style = &sheets[0].cell(1, 1).unwrap().style;
+        assert_eq!(style.fill, Some([221, 238, 255]));
+        assert_eq!(style.horizontal, "center");
+        assert_eq!(style.vertical, "center");
+        assert_eq!(style.borders.right, Some(right));
+        assert_eq!(style.borders.bottom, Some(bottom));
+    }
+
+    #[test]
     fn word_table_copy_preserves_ruby_across_runs_after_emoji() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
