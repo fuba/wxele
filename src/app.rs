@@ -57139,7 +57139,7 @@ impl App {
             }
             Message::NarrowFormula => {
                 if !self.doc().read_only && !self.ruby_preedit && self.cell_clipboard_available()
-                    && let Some(draft) = formula_guide::narrow_formula(&self.cell_input)
+                    && let Some(draft) = formula_guide::FormulaNames::new(self.doc()).narrow(&self.cell_input)
                 {
                     use unicode_segmentation::UnicodeSegmentation;
                     let position = draft.graphemes(true).count();
@@ -57151,7 +57151,8 @@ impl App {
             }
             Message::CompleteFunction(name) => {
                 if !self.doc().read_only && !self.ruby_preedit && self.cell_clipboard_available()
-                    && formula_guide::suggestions(&self.cell_input, self.formula_cursor).contains(&name)
+                    && formula_guide::FormulaNames::new(self.doc())
+                        .suggestions(&self.cell_input, self.formula_cursor).contains(&name)
                     && let Some((draft, position)) = formula_guide::complete(&self.cell_input, self.formula_cursor, name)
                 {
                     let _ = self.update(Message::CellInput(draft));
@@ -75904,14 +75905,15 @@ impl App {
                     && (inline || self.formula_edit_origin.is_some() || !input_unchanged);
                 // Keep completion at the right edge while editing a formula. Adjacent
                 // aggregate actions commit the draft before starting a new calculation.
+                let formula_names = formula_guide::FormulaNames::new(self.doc());
                 let functions = if pending_input {
-                    formula_guide::suggestions(formula_value, self.formula_cursor)
+                    formula_names.suggestions(formula_value, self.formula_cursor)
                 } else {
                     Vec::new()
                 };
                 let completion = functions.first().copied();
                 let narrow = (pending_input && completion.is_none())
-                    .then(|| formula_guide::narrow_formula(formula_value)).flatten();
+                    .then(|| formula_names.narrow(formula_value)).flatten();
                 let editing_formula = completion.is_some() || narrow.is_some()
                     || (pending_input && formula_value.starts_with('='));
                 let text_cell = active_cell_in_filter

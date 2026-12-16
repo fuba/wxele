@@ -225,7 +225,45 @@ fn split(input: &str, cursor: Option<State>) -> Option<(&str, &str, &str)> {
     Some((start, token, rest))
 }
 
-pub(super) fn suggestions(input: &str, cursor: Option<State>) -> Vec<&'static str> {
+// Keep the workbook lookup lazy. Plain ASCII drafts and localized punctuation
+// alone do not need to parse workbook.xml. Protect all scopes since the input
+// can refer to a name qualified by another sheet. A malformed name list must
+// not authorize rewriting a possible reference.
+pub(super) struct FormulaNames<'a> {
+    doc: &'a crate::model::Document,
+    names: std::cell::OnceCell<Option<std::collections::HashSet<String>>>,
+}
+
+impl<'a> FormulaNames<'a> {
+    pub(super) fn new(doc: &'a crate::model::Document) -> Self {
+        Self { doc, names: Default::default() }
+    }
+
+    fn contains(&self, token: &str) -> bool {
+        self.names.get_or_init(|| {
+            crate::defined_names::list(self.doc).ok().map(|entries| {
+                entries.into_iter().map(|entry| entry.key.name.to_lowercase()).collect()
+            })
+        }).as_ref().is_none_or(|names| names.contains(&token.to_lowercase()))
+    }
+
+    pub(super) fn suggestions(&self, input: &str, cursor: Option<State>) -> Vec<&'static str> {
+        let options = suggestions(input, cursor);
+        if !options.is_empty()
+            && let Some((_, token, _)) = split(input, cursor)
+            && !token.is_ascii() && self.contains(token)
+        {
+            return Vec::new();
+        }
+        options
+    }
+
+    pub(super) fn narrow(&self, input: &str) -> Option<String> {
+        narrow_formula(input, |token| self.contains(token))
+    }
+}
+
+fn suggestions(input: &str, cursor: Option<State>) -> Vec<&'static str> {
     let Some((start, token, _)) = split(input, cursor) else {
         return vec![];
     };
@@ -404,7 +442,7 @@ fn ime_shortcuts_fold_only_the_function_being_completed() {
 
 /// Convert an explicitly requested draft only. Keep strings, quoted sheet
 /// names and bracketed references verbatim, including escaped delimiters.
-pub(super) fn narrow_formula(input: &str) -> Option<String> {
+fn narrow_formula(input: &str, defined: impl Fn(&str) -> bool) -> Option<String> {
     if !input.starts_with(['=', '＝']) || input.is_ascii() {
         return None;
     }
@@ -460,12 +498,18 @@ pub(super) fn narrow_formula(input: &str) -> Option<String> {
             }
             let end = chars.peek().map_or(input.len(), |&(pos, _)| pos);
             out.push_str(&input[i..end]);
-        } else if c.is_alphanumeric() || matches!(c, '_' | '＿' | '.' | '．') {
-            while chars.next_if(|&(_, ch)| ch.is_alphanumeric() || matches!(ch, '_' | '＿' | '.' | '．')).is_some() {}
+        } else if c.is_alphanumeric() || matches!(c, '_' | '＿' | '.' | '．' | '\\') {
+            while chars.next_if(|&(_, ch)| {
+                ch.is_alphanumeric() || matches!(ch, '_' | '＿' | '.' | '．' | '\\')
+            }).is_some() {}
             let end = chars.peek().map_or(input.len(), |&(pos, _)| pos);
             let token = &input[i..end];
             // Unquoted sheet and table identifiers can contain full-width ASCII.
-            if input[end..].starts_with(['!', '！', '[']) {
+            if input[end..].starts_with(['!', '！', '['])
+                || (token.chars().any(|ch| narrow(ch) != ch)
+                    && !token.chars().all(|ch| matches!(narrow(ch), '0'..='9' | '.'))
+                    && defined(token))
+            {
                 out.push_str(token);
             } else {
                 out.extend(token.chars().map(narrow));
@@ -479,6 +523,7 @@ pub(super) fn narrow_formula(input: &str) -> Option<String> {
 
 #[test]
 fn narrow_ime_formula_keeps_literals_and_qualified_references() {
+    let narrow_formula = |input: &str| narrow_formula(input, |_| false);
     assert_eq!(narrow_formula("＝ＳＵＭ（＄Ａ＄１：Ａ３、１２。５）").unwrap(), "=SUM($A$1:A3,12.5)");
     assert_eq!(narrow_formula("＝ＩＦ（売上１！Ｂ２＞０，＂Ａ１、🦀＂，＇本社Ａ＇！Ｃ２）").unwrap(),
         r#"=IF(売上１!B2>0,"Ａ１、🦀",'本社Ａ'!C2)"#);
@@ -487,4 +532,22 @@ fn narrow_ime_formula_keeps_literals_and_qualified_references() {
     for input in ["Ａ１", "'＝Ａ１", "=A1", "＝Ａ１+＂未確定", "=表[列１", r#"="Ａ１""#] {
         assert!(narrow_formula(input).is_none(), "{input}");
     }
+}
+
+#[test]
+fn names_win_over_ime_shortcuts_and_width_conversion() {
+    use crate::model::{Document, Kind, XlsDefinedName};
+    let mut doc = Document::new(Kind::Spreadsheet);
+    for (name, scope) in [("合計", None), ("税率１", None), ("Ａ１", Some(0)), ("価格.Ｂ", None)] {
+        doc.xls_defined_names.push(XlsDefinedName {
+            name: name.into(), scope, formula: Some("42".into()), hidden: true,
+        });
+    }
+    let names = FormulaNames::new(&doc);
+    assert!(names.suggestions("=合計", None).is_empty());
+    assert!(names.suggestions("=IF(1,合計", None).is_empty());
+    assert_eq!(names.suggestions("=ごうけい", None)[0], "SUM");
+    assert_eq!(names.narrow("＝ＳＵＭ（税率１、Ａ１、Ｂ２、価格.ｂ）").unwrap(),
+        "=SUM(税率１,Ａ１,B2,価格.ｂ)");
+    assert!(names.narrow("=税率１+Ａ１").is_none());
 }
