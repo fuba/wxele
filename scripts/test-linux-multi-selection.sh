@@ -37,6 +37,15 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 960 600
 sleep 1
+# Remove B3 from A3:C3 and verify the remaining cells through the clipboard.
+xdotool mousemove --window "$window" 80 208 sleep .3 mousedown 1 sleep .3
+xdotool mousemove --window "$window" 205 208 sleep .4 mouseup 1 sleep .5
+xdotool keydown ctrl sleep .3 mousemove --window "$window" 143 208 sleep .3 click 1 sleep .4 keyup ctrl
+xdotool key ctrl+c sleep .6
+copied=$(timeout 3 xclip -selection clipboard -o)
+[[ $copied == $'100\t10' ]] || { echo "After deselection: $copied"; exit 1; }
+echo "Ctrl+click removed only B3"
+xdotool key Escape sleep .5
 # Format A3 and C3 together without changing the intervening cell.
 xdotool mousemove --window "$window" 80 208 sleep .3 click 1 sleep .5
 xdotool keydown ctrl sleep .3

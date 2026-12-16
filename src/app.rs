@@ -1381,6 +1381,30 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn ctrl_drag_removes_only_covered_cells_in_all_overlapping_areas() {
+        let mut app = app();
+        app.select_cells((1, 1), (4, 3));
+        for (start, end) in [((2, 2), (5, 4)), ((3, 3), (2, 2))] {
+            let _ = app.update(Message::GridAddSelection(start.0, start.1));
+            let _ = app.update(Message::GridFinishDrag(Some(end)));
+        }
+        let areas = app.selected_areas();
+        for row in 1..=5 {
+            for col in 1..=4 {
+                let expected = ((row <= 4 && col <= 3) || (row >= 2 && col >= 2))
+                    && !((2..=3).contains(&row) && (2..=3).contains(&col));
+                assert_eq!(areas.iter().any(|&(a,b,z,d)| (a..=z).contains(&row)
+                    && (b..=d).contains(&col)), expected, "{row},{col} {areas:?}");
+            }
+        }
+        app.select_cells((1, 1), (1, 1));
+        let _ = app.update(Message::GridAddSelection(1, 1));
+        let _ = app.update(Message::GridFinishDrag(None));
+        assert_eq!(app.selected_areas(), [(1, 1, 1, 1)]);
+        assert!(app.tabs[0].undo.is_empty());
+    }
+
+    #[test]
     fn disjoint_entry_rebases_from_active_cell_and_preserves_hidden_fields() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
@@ -47677,6 +47701,7 @@ pub struct App {
     formula_cursor: Option<text_input::cursor::State>,
     grid_text_selection: Option<(usize, usize)>,
     grid_selection_dragging: bool,
+    grid_toggle_pending: bool,
     grid_context_menu: Option<GridContextMenu>,
     filter_months: Option<bool>,
     filter_values: Vec<String>,
@@ -48875,6 +48900,7 @@ impl App {
             formula_cursor: None,
             grid_text_selection: None,
             grid_selection_dragging: false,
+            grid_toggle_pending: false,
             grid_context_menu: None,
             filter_values: Vec::new(),
             filter_months: None,
@@ -49786,7 +49812,42 @@ impl App {
             }))
     }
 
+    // Wait for button release: a drag starting inside the selection may
+    // extend into new cells. Keep that gesture additive.
+    fn finish_grid_toggle(&mut self) {
+        if !std::mem::take(&mut self.grid_toggle_pending) || self.extra_areas.is_empty() {
+            return;
+        }
+        let Content::Sheets(sheets) = &self.doc().content else { return };
+        let sheet = &sheets[self.sheet];
+        let limits = self.doc().sheet_cell_limits();
+        let cut = expand_grid_selection(sheet, self.selected_range(), limits);
+        if !uncovered_print_areas(cut, &self.extra_areas).is_empty() {
+            return;
+        }
+        let mut parts = Vec::new();
+        for &area in &self.extra_areas {
+            subtract_print_area(area, cut, &mut parts);
+        }
+        // Re-expanding a fragment across a merge could silently reselect
+        // excluded cells. Preserve the previous selection in that case.
+        let split_merge = !sheet.merges.is_empty() && parts.iter().any(|&part| {
+            expand_grid_selection(sheet, part, limits) != part
+        });
+        if parts.is_empty() || split_merge {
+            parts = std::mem::take(&mut self.extra_areas);
+        }
+        let (a, b, z, d) = parts.pop().unwrap();
+        self.select_cells((a, b), (z, d));
+        self.extra_areas = parts;
+        self.selection_summary_cache.replace(None);
+        if split_merge {
+            self.status = "結合セルを分割するため、選択を解除できません".into();
+        }
+    }
+
     fn clear_extra_areas(&mut self) {
+        self.grid_toggle_pending = false;
         if !self.extra_areas.is_empty() {
             self.extra_areas.clear();
             self.selection_summary_cache.replace(None);
@@ -56310,6 +56371,7 @@ impl App {
                     previous.push(area);
                 }
                 self.select_cells((r, c), (r, c));
+                self.grid_toggle_pending = true;
                 self.extra_areas = previous;
                 self.selection_summary_cache.replace(None);
                 return iced::advanced::widget::operate(
@@ -57249,6 +57311,7 @@ impl App {
                 if let Some(cell) = cell {
                     self.extend_cell_selection(cell);
                 }
+                self.finish_grid_toggle();
                 self.cell_palette = None;
                 if matches!(message, Message::GridFinishSelection(_))
                     && self.selected == self.end
