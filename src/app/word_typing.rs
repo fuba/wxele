@@ -356,7 +356,10 @@ mod tests {
         assert_eq!(app.tabs[0].undo.len(), 1);
         let _ = app.update(Message::Undo);
         assert_eq!(app.doc().text(), "AA");
-        assert!(app.word_typing_style.is_none());
+        assert_eq!(app.font_size, "24");
+        let pending = app.word_typing_style.as_ref().unwrap();
+        assert!(pending.bold && pending.size == 24.);
+        assert!(glyphs(&app).iter().all(|g| g.size != 24. && g.weight.0 < 600));
         let _ = app.update(Message::Redo);
         assert_eq!(app.doc().text(), "AAA");
         let g = glyphs(&app);

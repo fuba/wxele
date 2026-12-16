@@ -34329,10 +34329,13 @@ mod format_editor_tests {
         );
         let _ = app.update(Message::Undo);
         assert_eq!(app.doc().word_document_xml.as_ref(), Some(&revised));
+        assert_eq!(app.word_ruby, "とうきょうと");
         let _ = app.update(Message::Undo);
         assert_eq!(app.doc().word_document_xml.as_ref(), Some(&original));
+        assert_eq!(app.word_ruby, "とうきょう");
         let _ = app.update(Message::Redo);
         assert_eq!(app.doc().word_document_xml.as_ref(), Some(&revised));
+        assert_eq!(app.word_ruby, "とうきょうと");
         let _ = app.update(Message::Redo);
         assert!(
             !app.doc()
@@ -34402,6 +34405,47 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn switching_documents_keeps_ruby_drafts_and_typing_style_local() {
+        use text_editor::{Action, Edit, Motion};
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let first = app.active;
+        app.doc_mut().set_text("東京");
+        app.sync();
+        let _ = app.update(Message::Editor(Action::Move(Motion::DocumentEnd)));
+        let _ = app.update(Message::Editor(Action::Select(Motion::Left)));
+        let _ = app.update(Message::WordRubyDraft("けい".into()));
+        let _ = app.update(Message::ApplyWordRuby);
+        assert_eq!(app.word_editor.ruby_at(app.editor.cursor()), Some("けい"));
+        let _ = app.update(Message::WordRubyDraft("きょう".into()));
+        let _ = app.update(Message::WordRubyBaseDraft("京".into()));
+        let _ = app.update(Message::New(Kind::Document));
+        let second = app.active;
+        assert!(app.word_ruby.is_empty() && app.word_ruby_base.is_empty());
+        let _ = app.update(Message::FontSize("22".into()));
+        app.activate_tab(first);
+        assert_eq!(app.word_ruby, "きょう");
+        assert_eq!(app.word_ruby_base, "京");
+        assert!(app.word_typing_style.is_none());
+        let _ = app.update(Message::ApplyWordRuby);
+        assert_eq!(app.word_editor.ruby_at(app.editor.cursor()), Some("きょう"));
+        app.activate_tab(second);
+        assert!(app.word_ruby.is_empty());
+        assert_eq!(app.font_size, "22");
+        let _ = app.update(Message::Editor(Action::Edit(Edit::Insert('春'))));
+        app.activate_tab(first);
+        app.activate_tab(second);
+        let _ = app.update(Message::Editor(Action::Edit(Edit::Insert('夏'))));
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.doc().text(), "春");
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.doc().text(), "");
+        assert_eq!(app.font_size, "22");
+        let _ = app.update(Message::Editor(Action::Edit(Edit::Insert('秋'))));
+        assert_eq!(app.word_editor.style_at(0, 0, false).unwrap().size, 22.);
+    }
+
+    #[test]
     fn word_caret_font_controls_follow_inline_style_and_history() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
@@ -34440,6 +34484,7 @@ mod format_editor_tests {
             18.
         );
         let _ = app.update(Message::Undo);
+        assert_eq!(app.font_size, normal);
         assert_ne!(
             app.word_editor
                 .style_at(0, "A日本".len(), false)
@@ -34448,6 +34493,7 @@ mod format_editor_tests {
             18.
         );
         let _ = app.update(Message::Redo);
+        assert_eq!(app.font_size, "18");
         assert_eq!(
             app.word_editor
                 .style_at(0, "A日本".len(), false)
@@ -45960,6 +46006,7 @@ struct Snapshot {
     clipboard_state: Option<(String, crate::sheet_clipboard::CopyBuffer)>,
     active_sheet: Option<usize>,
     word_body_cursor: Option<text_editor::Cursor>,
+    word_input_style: Option<Box<Style>>,
     restore_sheet_selection: bool,
     restore_sheet_tab_view: bool,
     sheet_view_offset: Option<(u32, u32)>,
@@ -45973,7 +46020,12 @@ struct Snapshot {
 // Keep the native editor while its document is hidden. Its selection, scroll
 // position and shaping cache belong to this tab, never to the saved file.
 enum SuspendedEditor {
-    Word(text_editor::Content),
+    Word {
+        editor: text_editor::Content,
+        typing_style: Option<Box<Style>>,
+        ruby: String,
+        ruby_base: String,
+    },
     Slides {
         index: usize,
         show_notes: bool,
@@ -46063,6 +46115,7 @@ impl Tab {
             clipboard_state: None,
             active_sheet: None,
             word_body_cursor: None,
+            word_input_style: None,
             restore_sheet_selection: false,
             restore_sheet_tab_view: false,
             sheet_view_offset: None,
@@ -48486,7 +48539,15 @@ impl App {
     fn suspend_editor(&mut self) {
         let state = match self.doc().kind() {
             Kind::Spreadsheet => return,
-            Kind::Document => SuspendedEditor::Word(std::mem::take(&mut self.editor)),
+            Kind::Document => {
+                self.tabs[self.active].last_grouped_edit = None;
+                SuspendedEditor::Word {
+                    editor: std::mem::take(&mut self.editor),
+                    typing_style: self.word_typing_style.take().map(Box::new),
+                    ruby: std::mem::take(&mut self.word_ruby),
+                    ruby_base: std::mem::take(&mut self.word_ruby_base),
+                }
+            }
             Kind::Presentation => SuspendedEditor::Slides {
                 index: self.slide,
                 show_notes: self.show_slide_notes,
@@ -48580,7 +48641,14 @@ impl App {
         let mut suspended = self.tabs[self.active].suspended.take().map(|state| *state);
         let text = self.doc().text();
         self.editor = match suspended.take() {
-            Some(SuspendedEditor::Word(editor)) if editor.text() == text => editor,
+            Some(SuspendedEditor::Word { editor, typing_style, ruby, ruby_base })
+                if editor.text() == text =>
+            {
+                self.word_typing_style = typing_style.map(|style| *style);
+                self.word_ruby = ruby;
+                self.word_ruby_base = ruby_base;
+                editor
+            }
             other => {
                 suspended = other;
                 text_editor::Content::with_text(&text)
@@ -49622,7 +49690,10 @@ impl App {
         tab.checkpoint(group);
         if let Some(cursor) = cursor && let Some(snapshot) = tab.undo.last_mut() {
             // A run of continuous typing shares the position before its first edit.
-            snapshot.word_body_cursor.get_or_insert(cursor);
+            if snapshot.word_body_cursor.is_none() {
+                snapshot.word_body_cursor = Some(cursor);
+                snapshot.word_input_style = self.word_typing_style.clone().map(Box::new);
+            }
         }
     }
     fn checkpoint_sheet_selection(&mut self) {
@@ -56957,7 +57028,6 @@ impl App {
                 if self.doc().read_only {
                     return Task::none();
                 }
-                self.word_typing_style = None;
                 let quick_entry = self.grid_quick_entry;
                 let undo = matches!(message, Message::Undo);
                 let tab = &mut self.tabs[self.active];
@@ -56997,6 +57067,7 @@ impl App {
                     };
                     if s.word_body_cursor.is_some() {
                         current.word_body_cursor = Some(self.editor.cursor());
+                        current.word_input_style = self.word_typing_style.take().map(Box::new);
                     }
                     if s.restore_sheet_selection {
                         current.restore_sheet_selection = true;
@@ -57180,12 +57251,14 @@ impl App {
                     } else {
                         self.clear_preview_pages();
                     }
+                    self.word_typing_style = s.word_input_style.map(|style| *style);
+                    // Rebuild run and ruby data before reading the style at the restored caret.
+                    self.persist();
                     if let Some(cursor) = s.word_body_cursor {
                         self.editor.move_to(cursor);
                         self.sync_paragraph_format();
                         self.sync_word_ruby();
                     }
-                    self.persist();
                     return self.resume_grid_entry(quick_entry);
                 }
             }
