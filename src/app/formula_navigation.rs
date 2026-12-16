@@ -137,28 +137,56 @@ fn visit(
     }
 }
 
-fn destination(doc: &Document, active: usize, cell: (u32, u32), reverse: bool)
-    -> Option<(usize, PrintArea)>
+type Target = (usize, PrintArea);
+
+pub(super) struct Trail {
+    origin: Target,
+    targets: Vec<Target>,
+    index: usize,
+    reverse: bool,
+}
+
+impl Trail {
+    pub(super) fn label(&self) -> String {
+        let kind = if self.reverse { "参照元" } else { "参照先" };
+        format!("{kind} {}/{}", self.index + 1, self.targets.len())
+    }
+
+    pub(super) fn multiple(&self) -> bool {
+        self.targets.len() > 1
+    }
+}
+
+#[cfg(test)]
+fn destination(doc: &Document, active: usize, cell: (u32, u32), reverse: bool) -> Option<Target> {
+    destinations(doc, active, cell, reverse)?.into_iter().next()
+}
+
+fn destinations(doc: &Document, active: usize, cell: (u32, u32), reverse: bool)
+    -> Option<Vec<Target>>
 {
     let Content::Sheets(sheets) = &doc.content else { return None };
     let mut links = Links { doc, sheets, names: None, tables: None };
     let current = sheets.get(active)?;
+    let mut targets = Vec::new();
     let visible = |sheet: &Sheet| sheet.visibility.visible() && sheet.chart_sheet_print.is_none();
     if !reverse {
         let formula = current.cell(cell.0, cell.1)?;
         if current.cells_protected() && formula.style.formula_hidden {
             return None;
         }
-        let mut first = None;
+        let mut seen = std::collections::HashSet::new();
         visit(&mut links, active, cell, &formula.input, |name, area| {
             let index = match name {
                 None => Some(active),
                 Some(name) => sheets.iter().position(|s| visible(s) && sheet_names_match(name, &s.name)),
             };
-            first = index.map(|index| (index, area));
-            first.is_some()
+            if let Some(index) = index && seen.insert((index, area)) {
+                targets.push((index, area));
+            }
+            false
         });
-        return first;
+        return Some(targets);
     }
 
     // Search occupied cells only. Whole-column references stay intervals.
@@ -166,13 +194,13 @@ fn destination(doc: &Document, active: usize, cell: (u32, u32), reverse: bool)
         let sheet = &sheets[index];
         if !visible(sheet) { continue; }
         let protected = sheet.cells_protected();
-        let mut best = None;
+        let start = targets.len();
         for (key, formula) in &sheet.cells {
             if !formula.input.starts_with('=') || (protected && formula.style.formula_hidden) {
                 continue;
             }
             let Some(pos) = parse_address(key) else { continue };
-            if best.is_some_and(|found| found <= pos) || (index == active && pos == cell)
+            if (index == active && pos == cell)
                 || sheet.row_hidden(pos.0) || sheet.column_hidden(pos.1)
             {
                 continue;
@@ -181,39 +209,71 @@ fn destination(doc: &Document, active: usize, cell: (u32, u32), reverse: bool)
                 (r..=z).contains(&cell.0) && (c..=d).contains(&cell.1)
                     && name.map_or(index == active, |name| sheet_names_match(name, &current.name))
             }) {
-                best = Some(pos);
+                targets.push((index, (pos.0, pos.1, pos.0, pos.1)));
             }
         }
-        if let Some((r, c)) = best {
-            return Some((index, (r, c, r, c)));
-        }
+        targets[start..].sort_unstable();
     }
-    None
+    Some(targets)
 }
 
 impl App {
     pub(super) fn follow_cell_reference(&mut self, reverse: bool) -> Task<Message> {
-        let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
-        let Some((index, (r, c, mut z, mut d))) = destination(self.doc(), self.sheet, self.selected, reverse)
-        else {
+        let targets = destinations(self.doc(), self.sheet, self.selected, reverse).unwrap_or_default();
+        if targets.is_empty() {
             self.status = if reverse {
                 "このセルを直接参照する数式が見つかりません"
             } else {
                 "移動できるセル参照が見つかりません"
             }.into();
             return Task::none();
+        }
+        let (r, c) = self.selected;
+        let (z, d) = self.end;
+        self.reference_trail = Some(Trail {
+            origin: (self.sheet, (r, c, z, d)), targets, index: 0, reverse,
+        });
+        self.step_reference(Some(0))
+    }
+
+    // Take the trail out while changing sheets. Manual navigation and edits
+    // clear it, and a jump must not reattach it after a rejected destination.
+    pub(super) fn step_reference(&mut self, step: Option<i8>) -> Task<Message> {
+        if !self.cell_clipboard_available() || self.grid_inline_edit || self.ruby_preedit {
+            return Task::none();
+        }
+        let Some(mut trail) = self.reference_trail.take() else { return Task::none() };
+        let (index, (r, c, mut z, mut d)) = if let Some(step) = step {
+            let count = trail.targets.len();
+            trail.index = (trail.index + count).wrapping_add_signed(step as isize) % count;
+            trail.targets[trail.index]
+        } else {
+            trail.origin
         };
+        let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
+        let Some(sheet) = sheets.get(index) else { return Task::none() };
         let (rows, cols) = self.doc().sheet_cell_limits();
         if r == 1 && z == 1_048_576 { z = rows; }
         if c == 1 && d == 16_384 { d = cols; }
-        let mut target = format!("'{}'!{}", sheets[index].name.replace('\'', "''"), address(r, c));
+        let mut target = format!("'{}'!{}", sheet.name.replace('\'', "''"), address(r, c));
         if (r, c) != (z, d) {
             target.push(':');
             target.push_str(&address(z, d));
         }
         self.grid_extend_mode = false;
         self.cell_address = target;
-        self.update(Message::GoToCellAddress)
+        let task = self.update(Message::GoToCellAddress);
+        if self.sheet == index && self.selected == (r.min(z), c.min(d))
+            && self.end == (r.max(z), c.max(d))
+        {
+            if step.is_some() {
+                self.reference_trail = Some(trail);
+            } else if self.selected != (r, c) {
+                self.select_cells((r, c), (z, d));
+                self.reveal_grid_cell((r, c));
+            }
+        }
+        task
     }
 }
 

@@ -248,7 +248,8 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
             && let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event
             && !modifiers.alt()
             && match key.as_ref() {
-                keyboard::Key::Character("." | "[" | "]") => modifiers.command() && !modifiers.shift(),
+                keyboard::Key::Character(".") => modifiers.command() && !modifiers.shift(),
+                keyboard::Key::Character("[" | "]" | "{" | "}") => modifiers.command(),
                 keyboard::Key::Named(keyboard::key::Named::Backspace) =>
                     *modifiers == keyboard::Modifiers::SHIFT || (modifiers.command() && !modifiers.shift()),
                 _ => false,

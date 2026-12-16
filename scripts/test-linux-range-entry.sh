@@ -52,6 +52,25 @@ if [[ ${2:-} == links ]]; then
     PYTHONPATH=scripts python3 -B -c 'import grid_links_fixture as g, sys; g.verify(*sys.argv[1:])' "$binary" "$input"
     exit 0
 fi
+if [[ ${2:-} == trail ]]; then
+    xdotool key --delay 140 ctrl+Home Right Right Right
+    xdotool type --delay 100 '=SUM(C2:C3,B2,B2,B3)'
+    xdotool key --delay 180 Return Up ctrl+bracketleft
+    sleep .5
+    check $'300\n750'
+    for value in 2 3; do
+        xdotool key --delay 180 ctrl+shift+bracketright
+        sleep .5
+        check "$value"
+    done
+    xdotool key --delay 180 ctrl+shift+bracketleft
+    sleep .5
+    check 2
+    xdotool key --delay 180 ctrl+bracketright
+    sleep .5
+    check 1057
+    exit 0
+fi
 if [[ ${2:-} == references ]]; then
     xdotool key --delay 140 ctrl+Home Right Right Right
     xdotool type --delay 100 '=SUM(C2:C3)'

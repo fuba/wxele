@@ -1004,6 +1004,8 @@ pub enum Shortcut {
     DeleteSheetDimension,
     FirstPrecedent,
     FirstDependent,
+    PreviousReference,
+    NextReference,
 }
 
 #[derive(Clone, Copy)]

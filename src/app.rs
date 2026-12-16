@@ -37204,6 +37204,43 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn reference_trail_cycles_unique_links_across_sheets_and_restores_anchor() {
+        use keyboard::{Key, Modifiers};
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets.push(Sheet::new("明細"));
+        sheets[0].ensure_cell(5, 4).input = "=SUM(B1:B2,B1:B2,'明細'!C6,A1)".into();
+        sheets[0].ensure_cell(10, 1).input = "=B1".into();
+        sheets[0].ensure_cell(3, 1).input = "=B1+B1".into();
+        app.doc_mut().recalculate();
+        app.select_cells((5, 4), (4, 3));
+        let key = |ch: &str, shift| Message::Key(Key::Character(ch.into()),
+            Modifiers::COMMAND | if shift { Modifiers::SHIFT } else { Modifiers::empty() });
+        let _ = app.update(key("[", false));
+        assert_eq!(app.selected_range(), (1, 2, 2, 2));
+        assert_eq!(app.reference_trail.as_ref().unwrap().label(), "参照先 1/3");
+        let _ = app.update(key("]", true));
+        assert_eq!((app.sheet, app.selected), (1, (6, 3)));
+        let _ = app.update(Message::StepReference(Some(1)));
+        assert_eq!((app.sheet, app.selected), (0, (1, 1)));
+        let _ = app.update(key("]", true));
+        assert_eq!(app.selected_range(), (1, 2, 2, 2));
+        let _ = app.update(key("[", true));
+        assert_eq!(app.selected, (1, 1));
+        let _ = app.update(Message::StepReference(None));
+        assert_eq!((app.selected, app.end), ((5, 4), (4, 3)));
+        assert!(app.reference_trail.is_none());
+        app.select_cells((1, 2), (1, 2));
+        let _ = app.update(key("]", false));
+        assert_eq!(app.selected, (3, 1));
+        assert_eq!(app.reference_trail.as_ref().unwrap().label(), "参照元 1/3");
+        let _ = app.update(key("[", true));
+        assert_eq!(app.selected, (10, 1));
+        let _ = app.update(Message::GridSelect(5, 1));
+        assert!(app.reference_trail.is_none());
+    }
+
+    #[test]
     fn formula_navigation_follows_quoted_ranges_and_finds_a_dependent_in_another_tab() {
         use keyboard::{Key, Modifiers};
         let mut app = app();
@@ -45243,6 +45280,7 @@ pub enum Message {
     CellAddressDraft(String),
     SubmitCellAddress,
     GoToCellAddress,
+    StepReference(Option<i8>),
     Commit,
     CommitUp,
     ApplyCellDraft,
@@ -47106,6 +47144,7 @@ pub struct App {
     entry_area: Option<PrintArea>,
     grid_inline_edit: bool,
     grid_extend_mode: bool,
+    reference_trail: Option<formula_navigation::Trail>,
     formula_cursor: Option<text_input::cursor::State>,
     grid_text_selection: Option<(usize, usize)>,
     grid_selection_dragging: bool,
@@ -48300,6 +48339,7 @@ impl App {
             entry_area: None,
             grid_inline_edit: false,
             grid_extend_mode: false,
+            reference_trail: None,
             formula_cursor: None,
             grid_text_selection: None,
             grid_selection_dragging: false,
@@ -48811,6 +48851,7 @@ impl App {
         &self.tabs[self.active].doc
     }
     fn doc_mut(&mut self) -> &mut Document {
+        self.reference_trail = None;
         self.print_guide_cache.get_mut().take();
         self.overflow_index.get_mut().take();
         self.sheet_note_cache.get_mut().take();
@@ -48863,6 +48904,7 @@ impl App {
     }
 
     fn sync(&mut self) {
+        self.reference_trail = None;
         self.grid_extend_mode = false;
         self.word_picture_panel = None;
         self.source_sheet = None;
@@ -49210,6 +49252,7 @@ impl App {
     }
 
     fn sync_cell(&mut self) {
+        self.reference_trail = None;
         if self.source_sheet != Some((self.active, self.sheet))
             && (self.ribbon_tab == "挿入" || (self.ribbon_tab == "データ"
                 && self.data_page == crate::ui_abi::DataPage::Summary))
@@ -50742,6 +50785,7 @@ impl App {
     }
 
     fn extend_cell_selection(&mut self, end: (u32, u32)) {
+        self.reference_trail = None;
         self.entry_area = None;
         self.grid_context_menu = None;
         let end = match &self.doc().content {
@@ -56725,6 +56769,7 @@ impl App {
                 return self.keep_scrolled_cell_draft(origin);
             }
             Message::CellInput(s) => {
+                self.reference_trail = None;
                 if !self.doc().read_only {
                     let origin = self.formula_origin();
                     if let Content::Sheets(sheets) = &self.doc().content
@@ -56778,6 +56823,7 @@ impl App {
                 }
                 return task;
             }
+            Message::StepReference(step) => return self.step_reference(step),
             Message::GoToCellAddress => {
                 if self.doc().kind() != Kind::Spreadsheet {
                     return Task::none();
@@ -72172,14 +72218,18 @@ impl App {
                         }
                         self.cell_font_shortcut(action)
                     }
-                    Shortcut::FirstPrecedent | Shortcut::FirstDependent => {
+                    Shortcut::FirstPrecedent | Shortcut::FirstDependent | Shortcut::PreviousReference | Shortcut::NextReference => {
                         if modifiers.alt() || !self.cell_clipboard_available() || self.ruby_preedit
                             || self.grid_inline_edit || self.formula_edit_origin.is_some()
                             || self.can_begin_formula_reference()
                         {
                             return Task::none();
                         }
-                        return self.follow_cell_reference(action == Shortcut::FirstDependent);
+                        return match action {
+                            Shortcut::PreviousReference => self.step_reference(Some(-1)),
+                            Shortcut::NextReference => self.step_reference(Some(1)),
+                            _ => self.follow_cell_reference(action == Shortcut::FirstDependent),
+                        };
                     }
                     Shortcut::NextCorner | Shortcut::RevealCell | Shortcut::CollapseRange => {
                         if modifiers.alt() || !self.cell_clipboard_available() || self.ruby_preedit
@@ -74544,6 +74594,22 @@ impl App {
                         status = status
                             .push(self.sheet_navigation(sheets))
                             .push(widget::rule::vertical(1));
+                        if let Some(trail) = &self.reference_trail
+                            && self.cell_clipboard_available()
+                        {
+                            let link = |caption: &'static str, step| {
+                                button(text(caption).size(layout.status_text_size))
+                                    .padding([0, 4])
+                                    .style(button::text)
+                                    .on_press(Message::StepReference(step))
+                            };
+                            status = status.push(text(trail.label()).size(layout.status_text_size)
+                                .wrapping(text::Wrapping::None));
+                            if trail.multiple() {
+                                status = status.push(link("前へ", Some(-1))).push(link("次へ", Some(1)));
+                            }
+                            status = status.push(link("戻る", None)).push(widget::rule::vertical(1));
+                        }
                         if let Some(items) = self.sheet_summary_items(&sheets[self.sheet]) {
                             if items.len() > 1 {
                                 let (label, hint) = if self.show_selection_extremes {

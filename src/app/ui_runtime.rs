@@ -1008,6 +1008,8 @@ pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: b
         DeleteSheetDimension,
         FirstPrecedent,
         FirstDependent,
+        PreviousReference,
+        NextReference,
     ][action as usize]
 }
 
