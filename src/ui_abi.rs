@@ -1002,6 +1002,8 @@ pub enum Shortcut {
     SelectSheetColumns,
     InsertSheetDimension,
     DeleteSheetDimension,
+    FirstPrecedent,
+    FirstDependent,
 }
 
 #[derive(Clone, Copy)]

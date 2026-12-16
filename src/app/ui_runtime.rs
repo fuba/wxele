@@ -1006,6 +1006,8 @@ pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: b
         SelectSheetColumns,
         InsertSheetDimension,
         DeleteSheetDimension,
+        FirstPrecedent,
+        FirstDependent,
     ][action as usize]
 }
 

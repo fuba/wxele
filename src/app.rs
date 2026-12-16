@@ -26,6 +26,7 @@ mod chart_sources;
 mod extended_bar;
 mod convert_numbers;
 mod formula_guide;
+mod formula_navigation;
 mod grid_formula_input;
 mod name_editor;
 mod preview_wheel_zoom;
@@ -37203,6 +37204,28 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn formula_navigation_follows_quoted_ranges_and_finds_a_dependent_in_another_tab() {
+        use keyboard::{Key, Modifiers};
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets.push(Sheet::new("売上 '26"));
+        sheets[0].ensure_cell(1, 1).input = r#"=IF("C7"="C7",SUM('売上 ''26'!$B$2:C4),0)"#.into();
+        sheets[1].ensure_cell(3, 3).input = "30".into();
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let jump = |key: &str| Message::Key(Key::Character(key.into()), Modifiers::COMMAND);
+        let history = app.tabs[0].undo.len();
+        let _ = app.update(jump("["));
+        assert_eq!(app.sheet, 1, "{}", app.status);
+        assert_eq!(app.selected_range(), (2, 2, 4, 3));
+        let _ = app.update(Message::GridSelect(3, 3));
+        let _ = app.update(jump("]"));
+        assert_eq!(app.sheet, 0, "{}", app.status);
+        assert_eq!(app.selected, (1, 1));
+        assert_eq!(app.tabs[0].undo.len(), history);
+    }
+
+    #[test]
     fn range_shortcuts_rotate_reveal_and_collapse_without_editing() {
         use keyboard::{Key, Modifiers, key::Named};
         let mut app = app();
@@ -72148,6 +72171,15 @@ impl App {
                             return Task::none();
                         }
                         self.cell_font_shortcut(action)
+                    }
+                    Shortcut::FirstPrecedent | Shortcut::FirstDependent => {
+                        if modifiers.alt() || !self.cell_clipboard_available() || self.ruby_preedit
+                            || self.grid_inline_edit || self.formula_edit_origin.is_some()
+                            || self.can_begin_formula_reference()
+                        {
+                            return Task::none();
+                        }
+                        return self.follow_cell_reference(action == Shortcut::FirstDependent);
                     }
                     Shortcut::NextCorner | Shortcut::RevealCell | Shortcut::CollapseRange => {
                         if modifiers.alt() || !self.cell_clipboard_available() || self.ruby_preedit

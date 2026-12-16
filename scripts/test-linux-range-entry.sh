@@ -39,6 +39,17 @@ check() {
     printf '%s\n' "$actual"
     test "$actual" = "$1"
 }
+if [[ ${2:-} == references ]]; then
+    xdotool key --delay 140 ctrl+Home Right Right Right
+    xdotool type --delay 100 '=SUM(C2:C3)'
+    xdotool key --delay 150 Return Up ctrl+bracketleft
+    sleep .5
+    check $'300\n750'
+    xdotool key --delay 150 ctrl+bracketright
+    sleep .5
+    check '1050'
+    exit 0
+fi
 if [[ ${2:-} == extend ]]; then
     # Start at C3. Extend back to A1 by mouse, then shrink to A2 by keyboard.
     xdotool key --delay 140 ctrl+Home Right Right Down Down F8

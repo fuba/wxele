@@ -1915,6 +1915,8 @@ pub extern "C" fn keyboard_shortcut(key: u32, modifiers: u32) -> u32 {
         Some('=') if shift => Shortcut::InsertSheetDimension,
         Some('-') if !shift => Shortcut::DeleteSheetDimension,
         Some('.') if !shift => Shortcut::NextCorner,
+        Some('[') if !shift => Shortcut::FirstPrecedent,
+        Some(']') if !shift => Shortcut::FirstDependent,
         Some(';') if !shift => Shortcut::InsertToday,
         Some(';' | ':') => Shortcut::InsertCurrentTime,
         Some('9') if !shift => Shortcut::HideRows,
