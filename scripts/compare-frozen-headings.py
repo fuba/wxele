@@ -2,7 +2,7 @@
 
 Run scripts/test-linux-range-drag.sh <binary> freeze <new-relative-folder>
 first. For --print-folder, also run the same command with freeze-print in a
-separate new folder. Use WSL paths relative to the checkout for the Windows process.
+separate new folder. Use freeze-dynamic for --dynamic-folder. Use WSL paths relative to the checkout for the Windows process.
 """
 import argparse
 import re
@@ -105,9 +105,16 @@ def compare(folder, bundle, driver):
     verify_fill(destination / "sales.xlsx")
 
 
-def compare_titles(folder, bundle, driver):
+def compare_titles(folder, bundle, driver, dynamic=False):
     windows = folder / "windows"
-    subprocess.run([driver, bundle, folder / "source.xlsx", windows, "--freeze-print"],
+    mode = "--freeze-dynamic" if dynamic else "--freeze-print"
+    if dynamic:
+        with zipfile.ZipFile(folder / "source.xlsx") as book:
+            root = ET.fromstring(book.read("xl/workbook.xml"))
+        formula = root.findtext("./{*}definedNames/{*}definedName[@name='_xlnm.Print_Titles']", "")
+        if formula.count("OFFSET(") != 2 or formula.count("$A$1") != 2:
+            raise ValueError("Expected dynamic row and column titles controlled by A1")
+    subprocess.run([driver, bundle, folder / "source.xlsx", windows, mode],
                    stdin=subprocess.DEVNULL, timeout=65, check=True)
     for path in (folder / "linux.xlsx", windows / "sales.xlsx"):
         with zipfile.ZipFile(path) as book:
@@ -125,6 +132,8 @@ def compare_titles(folder, bundle, driver):
     pages = runpy.run_path(str(Path(__file__).with_name("compare-business-prints.py")))["print_pages"]
     expected = ["".join(f"{c}{r}" for r in rows for c in cols)
                 for cols in ("ABC", "ABD") for rows in ("123", "124")]
+    if dynamic:
+        expected = [page.replace("A1", "2") for page in expected]
     for path in (folder / "linux.pdf", pdf):
         actual = ["".join(op for op in page if isinstance(op, str)) for page in pages(path)]
         if actual != expected:
@@ -137,7 +146,10 @@ if __name__ == "__main__":
     for arg in ("folder", "bundle", "driver"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("--print-folder", type=Path)
+    parser.add_argument("--dynamic-folder", type=Path)
     args = parser.parse_args()
     compare(args.folder, args.bundle, args.driver)
     if args.print_folder:
         compare_titles(args.print_folder, args.bundle, args.driver)
+    if args.dynamic_folder:
+        compare_titles(args.dynamic_folder, args.bundle, args.driver, dynamic=True)

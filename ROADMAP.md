@@ -78,6 +78,9 @@
 
 ### 2026-12-16 の配布版検証
 
+- bc6d7df8 の Windows・Linux x64 配布版で帳票37件のPDF描画命令とプレビュー71枚が一致。両OSの隔離画面で、行と列の印刷見出しが OFFSET 式の結果と一致する状態から固定範囲に置き換え、画面の固定を解除して A1 を変更。保存後の印刷見出しと4ページのセル順を scripts/compare-frozen-headings.py の --dynamic-folder で確認。
+- 同版の Linux でセルと見出しから行高・列幅だけを貼り付けた4件を保存。scripts/compare-pasted-dimensions.py で Windows・Linux のPDF描画命令が一致。Windows の貼り付け操作は未確認。書式定義のない検証用 XLSX の初回保存で E5 の文字の縦位置が期待値から約1.06 pt ずれる。両OSで同じ差があり、原因は未確定。
+
 - 7bc28b72 の Windows・Linux x64 配布版で、帳票37件のPDF描画命令とプレビュー71枚が一致。Linux で scripts/test-linux-range-drag.sh の第2引数に freeze、第3引数に未作成の相対パスを指定して実行し、scripts/compare-frozen-headings.py で Windows の隔離デスクトップからも同じ元ファイルを編集。見出しを右クリックして固定した先頭2行・2列、スクロール開始位置 C3、既存の数式と計算結果が一致した。長押しでの連続入力・範囲移動・選択の加速は Linux の仮想画面で確認。Windows の隔離デスクトップでは、scripts/compare-frozen-headings.py と scripts/isolated-windows.rs で押下位置とウィンドウの右下をわずかに越える移動を送信し、保存した XLSX を検査。C3 から対角に選択すると 0.35 秒で開始位置 G7・選択 C3:Z39、5 秒で BN98・C3:CG130 となり、どちらも先頭2行・2列の固定を保持。Windows のフィルハンドルも5秒間のドラッグで A1:B129 まで入力し、全行の相対参照と計算結果、範囲外の C1 が変わらないことを確認。到達位置は負荷により変わる。実マウスと macOS の確認は含まない。
 
 - 7b05a1ea の Windows・Linux x64 配布版で、同梱フォント・ja-JP による帳票37件と動的印刷範囲20件の描画命令、プレビュー71枚が一致。Linux 仮想画面でステータスバーの基本・詳細から6項目ずつを2画面サイズでコピー。scripts/test-linux-auto-sum.sh の第2引数を fragmented-min、fragmented-max、fragmented-average とし、第3引数に同じ空の出力先を指定して順に実行。保存した3冊を scripts/compare-filtered-aggregates.py で両OSの配布版に読み込ませ、B511 の変更と B512 のキャッシュ除去後も同じ式で最小値 10→−7、最大値 −10→7、平均 11→10 を確認。Windows のステータスバー操作、実機印刷、macOS はこの検証に含めていない。

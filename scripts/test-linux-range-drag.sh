@@ -51,6 +51,8 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
     if sys.argv[2] in ("widths", "widths-heading"):
         cols = ('<cols><col min="1" max="1" width="21" customWidth="1"/>'
                 '<col min="2" max="2" width="9" customWidth="1"/></cols>')
+    if sys.argv[2] in ("heights", "heights-heading", "widths", "widths-heading"):
+        rows += '<row r="5"><c r="E5" t="inlineStr"><is><t>END</t></is></c></row>'
     z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}">{cols}<sheetData>{rows}</sheetData>{merges}</worksheet>')
 PY
 "$1" --open "$book" &
@@ -62,6 +64,10 @@ sleep 1
 if [[ $kind == widths || $kind == widths-heading || $kind == heights || $kind == heights-heading ]]; then
     xdotool windowsize --sync "$window" 1460 940
     sleep .5
+    if [[ -n ${3:-} ]]; then
+        mkdir "$3"
+        cp "$book" "$3/source.xlsx"
+    fi
     direction=Right item=12 x=310 y=201
     if [[ $kind == heights* ]]; then
         direction=Down item=13 x=28 y=294
@@ -106,6 +112,12 @@ assert all(abs(widths[i]-widths[i+2]) < .1 for i in (1,2))
 assert sheet.find(".//{*}c[@r='C1']/{*}f").text == "B1+1"
 assert sheet.find(".//{*}c[@r='D1']") is None
 PY
+    if [[ -n ${3:-} ]]; then
+        cp "$book" "$3/linux.xlsx"
+        for stage in source linux; do
+            "$1" --portable-fonts --export-print "$3/$stage.xlsx" "$3/$stage.pdf"
+        done
+    fi
     exit 0
 fi
 if [[ $kind == freeze || $kind == freeze-print || $kind == freeze-dynamic ]]; then
