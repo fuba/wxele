@@ -14,6 +14,7 @@ import table_sales_fixture
 import table_combo_chart
 import bubble_blanks
 import saved_filter_fixture
+import filtered_sort_fixture
 import protected_sheet
 import column_filter_fixture
 
@@ -251,7 +252,7 @@ def verify_table_charts(run, bundle, output):
     return failures
 
 
-def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False):
+def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False, filtered_sort_only=False):
     output.mkdir()
     def run(source, name, *flags):
         destination = output / name
@@ -261,6 +262,19 @@ def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False):
 
     failures = []
     check_errors = (AssertionError, ValueError, OSError, subprocess.SubprocessError)
+    if not merged_entry_only:
+        for mode in ("saved-filter", "cleared-unique"):
+            try:
+                source = output / (mode + ".xlsx")
+                filtered_sort_fixture.create(source, mode)
+                saved = run(source, mode, "--" + mode) / "sales.xlsx"
+                filtered_sort_fixture.verify(saved, mode)
+            except check_errors as error:
+                failures.append(f"{mode}: {error}")
+    if filtered_sort_only:
+        if failures:
+            sys.exit("\n".join(failures))
+        return
     for ext in ("xlsx", "xls"):
         source = bundle / "examples" / f"見積書.{ext}"
         for mode in ("merged-entry", "merged-formula"):
@@ -436,7 +450,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("driver", "bundle", "fixtures", "output"):
         parser.add_argument(arg, type=Path)
-    parser.add_argument("--merged-entry-only", action="store_true", help="Only check merged estimate fields")
+    subset = parser.add_mutually_exclusive_group()
+    subset.add_argument("--filtered-sort-only", action="store_true", help="Only check AutoFilter sorting and duplicate removal")
+    subset.add_argument("--merged-entry-only", action="store_true", help="Only check merged estimate fields")
     parser.add_argument("--mouse", action="store_true", help="Also test synthetic mouse gestures")
     parser.add_argument("--preview-menu", dest="mouse", action="store_true",
                         help="Alias for --mouse, which now includes preview menus")

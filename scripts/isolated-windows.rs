@@ -122,7 +122,12 @@ fn merged_mode(mode: &str) -> bool {
     matches!(mode, "--merged-entry" | "--merged-formula")
 }
 
+fn sort_mode(mode: &str) -> bool {
+    matches!(mode, "--saved-filter" | "--cleared-unique")
+}
+
 fn private_mode(mode: &str) -> bool {
+    if sort_mode(mode) { return true; }
     resize_mode(mode) || merged_mode(mode) || matches!(mode, "--spill-four" | "--spill-two" | "--spill-price" | "--paste-formats" | "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
 }
 
@@ -196,7 +201,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         let mut owner = 0;
         GetWindowThreadProcessId(w, &mut owner);
         let mut frame = [0; 4];
-        let (width, height) = if freeze || private_mode(mode) { (1460, 940) } else if wildcard { (1100, 720) } else { (960, 600) };
+        let (width, height) = if sort_mode(mode) { (1280, 850) } else if freeze || private_mode(mode) { (1460, 940) } else if wildcard { (1100, 720) } else { (960, 600) };
         let size = [(width * dpi / 96) as i32, (height * dpi / 96) as i32];
         if owner != pid || GetWindowRect(w, frame.as_mut_ptr()) == 0
             || SetWindowPos(w, null_mut(), 0, 0,
@@ -630,7 +635,27 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     };
     let chord = |modifier, key, scan| modified_key(modifier, key, scan, false, false);
     let ctrl = |key, scan| chord(0x11, key, scan);
-    let filled = if merged_mode(mode) {
+    let filled = if sort_mode(mode) {
+        let click = |x: isize, y: isize| {
+            let pos = ((y * dpi / 96) << 16) | (x * dpi / 96);
+            post(0x200, 0, pos);
+            delay(180);
+            post(0x201, 1, pos);
+            post(0x202, 0, pos);
+            delay(600);
+        };
+        if !ctrl(0x24, 0x147) { return false; }
+        press(0x27, 0x14d);
+        press(0x28, 0x150);
+        if mode == "--cleared-unique" {
+            click(393, 49);
+            press(0x42, 0x30);
+            click(683, 60);
+        } else {
+            click(273, 63);
+        }
+        ctrl(0x5a, 0x2c) && ctrl(0x59, 0x15)
+    } else if merged_mode(mode) {
         // Select both groups of merged fields in the estimate header A3:F7.
         let home = ctrl(0x24, 0x147);
         for _ in 0..2 { press(0x28, 0x150); }
@@ -881,7 +906,7 @@ fn main() -> io::Result<()> {
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--saved-filter|--cleared-unique|--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };
@@ -905,7 +930,7 @@ fn main() -> io::Result<()> {
         std::fs::copy(input, &copy)?;
         let tab = match args[4].as_str() {
             "--sheet-wildcard" => " --ribbon 検索と置換",
-            "--sales-filter-header" => " --ribbon データ",
+            "--saved-filter" | "--cleared-unique" | "--sales-filter-header" => " --ribbon データ",
             "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" => " --preview",
             _ => "",
         };

@@ -214,6 +214,8 @@
 
 ## 0.2 の現状
 
+- 6c4e581d の Windows・Linux x64 配布版で、絞り込み後の数量順並べ替えと条件解除後の重複削除を実行。取り消し・やり直し・保存後に scripts/filtered_sort_fixture.py で XLSX のリンク先、ヒント、非表示行、管理番号、数式、合計を検査。Windows では scripts/test-windows-isolated.py の --filtered-sort-only、Linux では scripts/test-linux-table-sort.sh の saved-filter と cleared-unique を使用。別途、同梱フォントで PDF 61件の描画命令とプレビュー184枚が両OSで一致。
+
 - 表示セルの一括更新は部分対応。Linux 仮想画面の `scripts/test-linux-visible-copy.sh` で、XLSX・XLS の見積書から非表示の2行・2列を除いて値をコピーし、内部コピーと外部 TSV を表示セルに貼り付けて保存・再読込。元の数式と税込143,000円を維持。`scripts/test-linux-paste-values.sh` の `saved-filter` で、明細の表示行が足りないときに合計行へはみ出さず、直前の変更を1回で取り消せることを確認。
 - 結合欄の Ctrl+Enter は部分対応。Linux 仮想画面の `scripts/test-linux-merged-entry.sh` で、見積書 A3:F7 の XLSX 11欄・XLS 10欄に相対参照の数式を入力し、保存・再読込、結合と入力欄の書式維持、PDF 1ページ、1回の取り消し後の再保存を確認。結合の一部だけが非表示の場合は一括入力を中止。Windows の定数・数式入力は上記の配布版検証を参照。macOS での実操作と Microsoft Excel での再読込は未確認。
 
