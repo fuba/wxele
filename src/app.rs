@@ -457,6 +457,46 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn paste_heights_uses_visible_order_and_preserves_hidden_rows_and_formulas() {
+        use crate::sheet_edit::Axis::Row;
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut ss[0];
+        sheet.heights.extend([(1, 38.), (2, 27.), (5, 65.), (7, 42.)]);
+        sheet.automatic_row_heights.insert(1, 38.);
+        sheet.hidden_rows.insert(5);
+        for row in [4, 6, 8, 10] {
+            sheet.ensure_cell(row, 1).input = "対象".into();
+        }
+        sheet.ensure_cell(4, 2).input = "=3+4".into();
+        app.doc_mut().recalculate();
+        app.select_cells((1, 1), (2, 1));
+        let _ = app.update(Message::Copy);
+        let _ = app.update(Message::Filter("対象".into()));
+        let _ = app.update(Message::ApplyFilter);
+        app.select_cells((8, 1), (8, 1));
+        let _ = app.update(Message::PasteDimension(Row, Some(10)));
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(!ss[0].heights.contains_key(&10));
+        app.select_cells((4, 1), (10, 1));
+        let history = app.tabs[0].undo.len();
+        let _ = app.update(Message::PasteDimension(Row, None));
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        for (row, height) in [(4, 38.), (5, 65.), (6, 27.), (7, 42.), (8, 38.), (10, 27.)] {
+            assert_eq!(ss[0].heights.get(&row), Some(&height), "{row}: {}", app.status);
+            assert!(!ss[0].row_height_is_automatic(row));
+        }
+        assert!(ss[0].hidden_rows.contains(&5));
+        assert_eq!(ss[0].cell(4, 2).unwrap().input, "=3+4");
+        let _ = app.update(Message::PasteDimension(Row, None));
+        assert_eq!(app.tabs[0].undo.len(), history + 1);
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(ss[0].row_height_is_automatic(4));
+        assert!(!ss[0].heights.contains_key(&10));
+    }
+
+    #[test]
     fn paste_widths_repeats_without_touching_hidden_columns_or_cell_contents() {
         use crate::sheet_edit::Axis::Column;
         let mut app = app();
@@ -471,13 +511,13 @@ mod format_editor_tests {
         app.select_cells((1, 1), (1, 2));
         let _ = app.update(Message::Copy);
         app.select_cells((1, 4), (1, 6));
-        let _ = app.update(Message::PasteWidths(None));
+        let _ = app.update(Message::PasteDimension(Column, None));
         assert!(app.tabs[0].undo.is_empty());
         let edge = app.doc().sheet_cell_limits().1;
-        let _ = app.update(Message::PasteWidths(Some(edge)));
+        let _ = app.update(Message::PasteDimension(Column, Some(edge)));
         assert!(app.tabs[0].undo.is_empty());
         app.select_cells((1, 4), (2, 7));
-        let _ = app.update(Message::PasteWidths(None));
+        let _ = app.update(Message::PasteDimension(Column, None));
         let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
         assert_eq!(ss[0].widths[&4], 110., "{}", app.status);
         assert!(!ss[0].automatic_column_widths.contains_key(&4));
@@ -486,14 +526,14 @@ mod format_editor_tests {
         assert_eq!((ss[0].widths[&6], ss[0].widths[&7]), (110., 45.));
         assert_eq!(ss[0].cell(1, 4).unwrap().input, "=A1+3");
         assert!(ss[0].cell(1, 4).unwrap().style.bold);
-        let _ = app.update(Message::PasteWidths(None));
+        let _ = app.update(Message::PasteDimension(Column, None));
         assert_eq!(app.tabs[0].undo.len(), 1);
         let _ = app.update(Message::Undo);
         let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
         assert_eq!(ss[0].widths, original);
         assert_eq!(ss[0].automatic_column_widths.get(&4), Some(&80.));
         let _ = app.update(Message::GridSelectDimension(Column, 8));
-        let _ = app.update(Message::PasteWidths(Some(8)));
+        let _ = app.update(Message::PasteDimension(Column, Some(8)));
         let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
         assert_eq!((ss[0].widths[&8], ss[0].widths[&9]), (110., 45.));
     }
@@ -516,7 +556,8 @@ mod format_editor_tests {
         let _ = app.update(Message::Copy);
         let _ = app.update(Message::Select(2, 1));
         let menu = items(&app, true);
-        assert_eq!(menu.len(), base.len() + 6);
+        assert_eq!(menu.len(), base.len() + 7);
+        assert_eq!(menu[13], (C::PasteHeights, true));
         assert_eq!(menu[12], (C::PasteWidths, true));
         assert_eq!(&base[3..7], &[
             (C::Paste, true),
@@ -43788,7 +43829,7 @@ pub enum Message {
     Cut,
     Paste,
     PasteCellStyles,
-    PasteWidths(Option<u32>),
+    PasteDimension(crate::sheet_edit::Axis, Option<u32>),
     PasteCellFormulas,
     InsertCopied(crate::sheet_edit::Axis),
     PasteCellValues,
@@ -47997,6 +48038,7 @@ impl App {
                 (C::PasteNonBlankValues, true),
                 (C::PasteTransposedValues, true),
                 (C::PasteWidths, sheet.can_format_dimension(crate::sheet_edit::Axis::Column)),
+                (C::PasteHeights, sheet.can_format_dimension(crate::sheet_edit::Axis::Row)),
             ]));
         } else if editable && axis.is_none() && self.cell_clipboard_available()
             && self.sheet_clipboard.is_none()
@@ -48012,11 +48054,14 @@ impl App {
         if editable && let GridContextTarget::Dimension(axis, index) = target {
             let frozen = sheet.frozen_panes.unwrap_or_default();
             let limits = self.doc().sheet_cell_limits();
-            if matches!(axis, crate::sheet_edit::Axis::Column)
-                && self.cell_clipboard_available()
+            if self.cell_clipboard_available()
                 && self.sheet_clipboard.as_ref().is_some_and(|(_, _, buffer)| !buffer.cut)
             {
-                commands.push((C::PasteWidths, true));
+                let paste = match axis {
+                    crate::sheet_edit::Axis::Column => C::PasteWidths,
+                    crate::sheet_edit::Axis::Row => C::PasteHeights,
+                };
+                commands.push((paste, true));
             }
             let (split, limit) = match axis {
                 crate::sheet_edit::Axis::Row => (frozen.0, limits.0),
@@ -53075,7 +53120,8 @@ impl App {
             use crate::sheet_edit::Axis;
             let axis = match &message {
                 Message::AutoFitRows => Some(Axis::Row),
-                Message::AutoFitColumns | Message::PasteWidths(_) => Some(Axis::Column),
+                Message::AutoFitColumns => Some(Axis::Column),
+                Message::PasteDimension(axis, _) => Some(*axis),
                 Message::GridAutoFit(axis, _) | Message::GridResizeDimension(axis, ..)
                 | Message::ApplyCellSize(axis) | Message::ApplyDefaultSize(axis)
                 | Message::SetDimensionHidden(axis, _) => Some(*axis),
@@ -54350,9 +54396,11 @@ impl App {
                     (C::Cut, GridContextTarget::Cell(_)) => Message::Cut,
                     (C::Copy, GridContextTarget::Cell(_)) => Message::Copy,
                     (C::Paste, GridContextTarget::Cell(_)) => Message::Paste,
-                    (C::PasteWidths, GridContextTarget::Cell(_)) => Message::PasteWidths(None),
-                    (C::PasteWidths, GridContextTarget::Dimension(Axis::Column, index)) => {
-                        Message::PasteWidths(Some(index))
+                    (C::PasteWidths, GridContextTarget::Cell(_)) => Message::PasteDimension(Axis::Column, None),
+                    (C::PasteHeights, GridContextTarget::Cell(_)) => Message::PasteDimension(Axis::Row, None),
+                    (C::PasteWidths, GridContextTarget::Dimension(Axis::Column, index))
+                    | (C::PasteHeights, GridContextTarget::Dimension(Axis::Row, index)) => {
+                        Message::PasteDimension(if command == C::PasteWidths { Axis::Column } else { Axis::Row }, Some(index))
                     }
                     (C::PasteStyles, GridContextTarget::Cell(_)) => Message::PasteCellStyles,
                     (C::PasteValues, GridContextTarget::Cell(_)) => Message::PasteCellValues,
@@ -55825,7 +55873,7 @@ impl App {
                 }
                 return iced::clipboard::read().map(Message::Pasted);
             }
-            Message::PasteWidths(_) | Message::PasteCellStyles | Message::PasteCellValues | Message::PasteNonBlankValues | Message::PasteTransposedValues | Message::PasteCellFormulas | Message::PasteTransposed | Message::InsertCopied(_) => {
+            Message::PasteDimension(..) | Message::PasteCellStyles | Message::PasteCellValues | Message::PasteNonBlankValues | Message::PasteTransposedValues | Message::PasteCellFormulas | Message::PasteTransposed | Message::InsertCopied(_) => {
                 use crate::sheet_clipboard::PastePart;
                 let transpose = matches!(message, Message::PasteTransposed);
                 let (part, status) = if matches!(message, Message::PasteTransposedValues) {
@@ -55875,8 +55923,8 @@ impl App {
                 }
                 let quick_entry = self.grid_quick_entry;
                 self.commit();
-                if let Message::PasteWidths(index) = message {
-                    self.paste_column_widths(index);
+                if let Message::PasteDimension(axis, index) = message {
+                    self.paste_dimensions(axis, index);
                     return Task::none();
                 }
                 if let Message::InsertCopied(axis) = message {
@@ -71387,55 +71435,78 @@ impl App {
         }
     }
 
-    fn paste_column_widths(&mut self, heading: Option<u32>) {
-        use crate::sheet_edit::Axis::Column;
+    fn paste_dimensions(&mut self, axis: crate::sheet_edit::Axis, heading: Option<u32>) {
+        use crate::sheet_edit::Axis::{Column, Row};
         let Some((_, _, buffer)) = &self.sheet_clipboard else { return };
-        if buffer.cut || buffer.column_widths.is_empty() { return; }
-        let (first, last) = if let Some(index) = heading {
-            self.grid_dimension_range(Column, index)
-        } else {
-            let (_, left, _, right) = self.selected_range();
-            (left, right)
+        let (rows, cols) = self.doc().sheet_cell_limits();
+        let (sizes, limit, unit, label) = match axis {
+            Row => (&buffer.row_heights, rows, "行", "行高"),
+            Column => (&buffer.column_widths, cols, "列", "列幅"),
         };
-        let widths = &buffer.column_widths;
-        let count = if first == last { widths.len() } else { (last - first + 1) as usize };
-        if first == 0 || first as usize + count - 1 > self.doc().sheet_cell_limits().1 as usize {
-            self.status = "貼り付け先がシートの右端を超えます".into();
-            return;
-        }
-        if !count.is_multiple_of(widths.len()) {
-            self.status = "コピー元の列数の倍数になる範囲を選択してください".into();
-            return;
-        }
+        if buffer.cut || sizes.is_empty() { return; }
+        let (first, last) = if let Some(index) = heading {
+            self.grid_dimension_range(axis, index)
+        } else {
+            let (top, left, bottom, right) = self.selected_range();
+            match axis { Row => (top, bottom), Column => (left, right) }
+        };
+        if first == 0 || last > limit || last < first { return; }
         let Content::Sheets(sheets) = &self.doc().content else { return };
         let sheet = &sheets[self.sheet];
-        if !sheet.can_format_dimension(Column) { return; }
+        if !sheet.can_format_dimension(axis) { return; }
+        let visible = if matches!(axis, Row) {
+            match self.paste_rows() {
+                Ok(rows) => rows,
+                Err(error) => { self.status = error; return; }
+            }
+        } else { None };
+        let end = if first == last { limit } else { last };
+        let max = if first == last { sizes.len() } else { MAX_CELL_FORMAT_RANGE as usize + 1 };
+        let targets: Vec<_> = if let Some(visible) = visible {
+            visible.range(first..=end).take(max).copied().collect()
+        } else {
+            (first..=end).take(max).collect()
+        };
+        if targets.len() as u64 > MAX_CELL_FORMAT_RANGE {
+            self.status = "選択した行・列が多すぎます".into();
+            return;
+        }
+        if targets.len() < sizes.len() || !targets.len().is_multiple_of(sizes.len()) {
+            self.status = format!("コピー元の{unit}数の倍数になる貼り付け先を確保してください");
+            return;
+        }
         let mut updates = Vec::new();
-        for (offset, &width) in widths.iter().cycle().take(count).enumerate() {
-            let col = first + offset as u32;
-            if width == 0. || sheet.hidden_columns.contains(&col) { continue; }
-            if !sheet_dimension_size_range(Column).contains(&width) {
-                self.status = "コピー元に設定可能な範囲外の列幅があります".into();
+        for (target, &size) in targets.into_iter().zip(sizes.iter().cycle()) {
+            let (current, automatic) = match axis {
+                Row => (sheet.row_height(target), sheet.row_height_is_automatic(target)),
+                Column => (sheet.stored_column_width(target), sheet.automatic_column_widths.contains_key(&target)),
+            };
+            if size == 0. || current == 0. { continue; }
+            if !sheet_dimension_size_range(axis).contains(&size) {
+                self.status = format!("コピー元に設定可能な範囲外の{label}があります");
                 return;
             }
-            if sheet.stored_column_width(col) != width || sheet.automatic_column_widths.contains_key(&col) {
-                updates.push((col, width));
-            }
+            if current != size || automatic { updates.push((target, size)); }
         }
         if updates.is_empty() {
-            self.status = "変更する列幅がありません".into();
+            self.status = format!("変更する{label}がありません");
             return;
         }
         self.checkpoint_sheet_selection();
         let index = self.sheet;
         if let Content::Sheets(sheets) = &mut self.doc_mut().content {
-            for &(col, width) in &updates {
-                sheets[index].widths.insert(col, width);
-                sheets[index].automatic_column_widths.remove(&col);
+            let sheet = &mut sheets[index];
+            let (values, automatic) = match axis {
+                Row => (&mut sheet.heights, &mut sheet.automatic_row_heights),
+                Column => (&mut sheet.widths, &mut sheet.automatic_column_widths),
+            };
+            for &(target, size) in &updates {
+                values.insert(target, size);
+                automatic.remove(&target);
             }
         }
-        self.refresh_automatic_row_heights(Some(index));
-        self.status = format!("{}列の列幅を貼り付けました", updates.len());
+        if matches!(axis, Column) { self.refresh_automatic_row_heights(Some(index)); }
+        self.status = format!("{}{unit}の{label}を貼り付けました", updates.len());
         self.persist();
     }
 

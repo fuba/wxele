@@ -43,6 +43,10 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
         rows = ('<row r="1"><c r="A1"><v>7</v></c><c r="C1"><v>9</v></c>'
                 '<c r="G1"><f>A1*3</f><v>21</v></c></row>')
         merges = '<mergeCells count="2"><mergeCell ref="A1:B2"/><mergeCell ref="C1:D2"/></mergeCells>'
+    if sys.argv[2] in ("heights", "heights-heading"):
+        rows = ('<row r="1" ht="30" customHeight="1"><c r="A1"><v>5</v></c></row>'
+                '<row r="2" ht="21" customHeight="1"><c r="A2"><v>6</v></c></row>'
+                '<row r="3"><c r="A3"><f>A1+A2</f><v>11</v></c></row>')
     cols = ""
     if sys.argv[2] in ("widths", "widths-heading"):
         cols = ('<cols><col min="1" max="1" width="21" customWidth="1"/>'
@@ -55,19 +59,23 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1440 900
 sleep 1
-if [[ $kind == widths || $kind == widths-heading ]]; then
+if [[ $kind == widths || $kind == widths-heading || $kind == heights || $kind == heights-heading ]]; then
     xdotool windowsize --sync "$window" 1460 940
     sleep .5
-    xdotool key --delay 140 ctrl+Home shift+Right ctrl+c
+    direction=Right item=12 x=310 y=201
+    if [[ $kind == heights* ]]; then
+        direction=Down item=13 x=28 y=294
+    fi
+    xdotool key --delay 140 ctrl+Home "shift+$direction" ctrl+c
     sleep .4
-    if [[ $kind == widths-heading ]]; then
-        xdotool mousemove --window "$window" 310 201 sleep .25 click 3
+    if [[ $kind == *-heading ]]; then
+        xdotool mousemove --window "$window" "$x" "$y" sleep .25 click 3
         sleep .45
         xdotool key End
     else
-        xdotool key --delay 140 ctrl+Home Right Right shift+F10
+        xdotool key --delay 140 ctrl+Home "$direction" "$direction" shift+F10
         sleep .4
-        xdotool key --delay 95 --repeat 12 Down
+        xdotool key --delay 95 --repeat "$item" Down
     fi
     sleep .25
     xdotool key Return
@@ -78,6 +86,16 @@ if [[ $kind == widths || $kind == widths-heading ]]; then
 import sys, zipfile, xml.etree.ElementTree as ET
 with zipfile.ZipFile(sys.argv[1]) as book:
     sheet=ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+if sys.argv[2].startswith("heights"):
+    heights={int(row.get("r")):float(row.get("ht")) for row in sheet.findall("./{*}sheetData/{*}row")
+             if row.get("customHeight") in ("1","true")}
+    print("Row heights", heights)
+    if sys.argv[2] == "heights-heading":
+        assert sheet.find(".//{*}selection").get("sqref") == "A3:XFD3"
+    assert heights == {1:30,2:21,3:30,4:21}
+    assert sheet.find(".//{*}c[@r='A3']/{*}f").text == "A1+A2"
+    assert sheet.find(".//{*}c[@r='A4']") is None
+    sys.exit(0)
 widths={i:float(col.get("width")) for col in sheet.findall("./{*}cols/{*}col")
         for i in range(int(col.get("min")),int(col.get("max"))+1)}
 print("Column widths", widths)
