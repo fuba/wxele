@@ -108,7 +108,7 @@ struct UiRuntime {
     chart_axis_label_spec: TypedFunc<(u32, u32), u64>,
     word_insert_states: TypedFunc<(i32, i32, u32), u64>,
     word_insert_label: TypedFunc<(u32, i32), u64>,
-    word_table_panel_rows: TypedFunc<(u32, u32), u64>,
+    word_table_panel_rows: TypedFunc<(u32, u32, u32, u32), u64>,
     word_table_panel_spec: TypedFunc<u32, u64>,
     home_format_text: TypedFunc<i32, u64>,
     home_format_metrics: TypedFunc<i32, u64>,
@@ -4974,9 +4974,13 @@ fn bundled_bubble_controls_keep_selection_in_read_only_charts() {
 }
 
 pub(super) fn word_table_panel_rows(active: usize, count: usize) -> std::ops::Range<usize> {
+    word_table_view_rows(active, count, 0, 0)
+}
+
+pub(super) fn word_table_view_rows(active: usize, count: usize, height: u32, headers: usize) -> std::ops::Range<usize> {
     let bounds = UI.with_borrow_mut(|ui| {
         ui.word_table_panel_rows
-            .call(&mut ui.store, (active as u32, count as u32))
+            .call(&mut ui.store, (active as u32, count as u32, height, headers as u32))
             .expect("read Word table row window from Wasm")
     });
     bounds as u32 as usize..(bounds >> 32) as usize

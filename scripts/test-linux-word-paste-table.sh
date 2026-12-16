@@ -36,6 +36,7 @@ export EDIT_PARTS=no
 if [[ $MODE == parts ]]; then EDIT_PARTS=yes; MODE=multiline; fi
 export MULTILINE=no
 if [[ $MODE == multiline ]]; then MULTILINE=yes; MODE=grow; fi
+if [[ $MODE == expanded ]]; then MODE=pages; fi
 export WIDEN_TABLE=no
 if [[ $MODE == widen ]]; then MODE=pages; WIDEN_TABLE=yes; fi
 export GROW_TABLE=no
@@ -247,6 +248,38 @@ PY
     for book in "$scratch/edited.docx" "$TABLE_DOC"; do
         launch "$book" ホーム
         check_jump 244 明細005
+        if [[ ${2:-} == expanded ]]; then
+            xdotool mousemove --window "$window" 501 206 sleep .3 click 1 sleep .8
+            read_cell() {
+                printf pending | xclip -selection clipboard
+                xdotool key --delay 130 ctrl+a ctrl+c
+                sleep .3
+                timeout 3 xclip -selection clipboard -o
+            }
+            xdotool mousemove --window "$window" 130 640 click 1 sleep .5
+            selected=$(read_cell)
+            echo "Expanded selection: $selected"
+            [[ $selected == 明細015 ]]
+            xdotool mousemove --window "$window" 130 650 click 5 sleep .6
+            next=$(read_cell)
+            echo "After wheel: $next"
+            [[ $next =~ ^明細0[23][0-9]$ ]]
+            xdotool click 4 sleep .6
+            xdotool mousemove --window "$window" 130 640 click 1 sleep .5
+            [[ $(read_cell) == "$selected" ]]
+            printf '東京支店' | xclip -selection clipboard
+            xdotool key ctrl+v sleep .5 key Return sleep .6
+            check_jump 82 品名
+            save_changed_workbook "$book"
+            "$binary" --inspect "$book" | python3 -c '
+import json, sys
+rows = [p["text"] for p in json.load(sys.stdin)["content"]["Text"]]
+i = rows.index("東京支店")
+assert rows[i-3:i+4] == ["明細014","1","14","東京支店","1","15","明細016"]
+assert "明細102" in rows and "明細015" not in rows'
+            "$binary" --export-print "$book" "$book.pdf"
+            continue
+        fi
         if [[ ${2:-} == widen ]]; then
             printf '東京支店\t3\t015\t受注\t担当甲\n大阪支店\t4\t024\t発送\t担当乙' | xclip -selection clipboard -silent 2>/dev/null
             xdotool mousemove --window "$window" 352 206 sleep .3 click 1 sleep .9
@@ -512,6 +545,8 @@ if os.environ["APPEND_ROW"] == "yes":
         assert rows[i+6:i+9] == ["追加明細104", "3", "0312"], rows[i:i+9]'
         "$binary" --export-print "$book" "$book.pdf"
     done
+    export EXPANDED_TABLE=no
+    if [[ ${2:-} == expanded ]]; then EXPANDED_TABLE=yes; fi
     python3 - "$scratch" <<'PY'
 from pathlib import Path
 import os, runpy, sys
@@ -521,6 +556,11 @@ def printed(name):
 edited = printed("edited.docx.pdf")
 assert edited == printed("legacy.doc.pdf")
 assert edited != printed("report.pdf")
+if os.environ["EXPANDED_TABLE"] == "yes":
+    text = "".join(op for op in edited if isinstance(op, str))
+    assert "東京支店115" in text and "明細1021102" in text
+    print("Expanded table edit matches after DOC and DOCX reload")
+    sys.exit(0)
 if os.environ["MODE"] == "pages" and os.environ.get("WIDEN_TABLE") == "yes":
     import zipfile, xml.etree.ElementTree as ET
     with zipfile.ZipFile(Path(sys.argv[1]) / "edited.docx") as z:

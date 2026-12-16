@@ -6374,7 +6374,17 @@ static FIND: [[u8; 5]; 2] = [[6, 11, 11, 7, 0], line(16, 16, 24, 24)];
 static REPLACE: [[u8; 5]; 4] = [FIND[0], FIND[1], line(2, 23, 11, 23), line(2, 23, 5, 20)];
 
 #[unsafe(no_mangle)]
-pub extern "C" fn word_table_panel_rows(active: u32, count: u32) -> u64 {
+pub extern "C" fn word_table_panel_rows(active: u32, count: u32, height: u32, headers: u32) -> u64 {
+    if height > 0 {
+        // Keep the rows stationary while clicking between cells on one page.
+        let capacity = (height.saturating_sub(52) / 29).clamp(1, 128);
+        let pinned = if headers < capacity { headers } else { 0 };
+        let rows = capacity - pinned;
+        let page = active.min(count.saturating_sub(1)).saturating_sub(pinned) / rows;
+        let start = if page == 0 { 0 } else { pinned + page * rows };
+        let end = if page == 0 { capacity } else { start.saturating_add(rows) };
+        return u64::from(start) | (u64::from(end.min(count)) << 32);
+    }
     let start = active.saturating_sub(1).min(count.saturating_sub(4));
     let end = start.saturating_add(4).min(count);
     u64::from(start) | (u64::from(end) << 32)

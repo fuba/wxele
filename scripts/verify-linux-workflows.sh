@@ -132,6 +132,7 @@ run_case word-paste-table pages
 run_case word-paste-table append
 run_case word-paste-table grow
 run_case word-paste-table widen
+run_case word-paste-table expanded
 run_case word-paste-table multiline
 run_case word-paste-table parts
 run_case word-paste-table paragraphs

@@ -568,6 +568,15 @@ impl App {
     }
 
     pub(super) fn word_table_panel(&self) -> Option<Element<'_, Message>> {
+        self.word_table_view(None)
+    }
+
+    pub(super) fn has_word_table(&self) -> bool {
+        self.document_paragraph_index().is_some_and(|index|
+            self.word_table_plan().is_some_and(|plan| table_near(&plan, index).is_some()))
+    }
+
+    pub(super) fn word_table_view(&self, size: Option<iced::Size>) -> Option<Element<'_, Message>> {
         let Content::Text(paragraphs) = &self.doc().content else {
             return None;
         };
@@ -586,11 +595,20 @@ impl App {
                     .any(|cell| cell.paragraphs.contains(&current))
             })
             .unwrap_or_default();
-        let window = ui_runtime::word_table_panel_rows(active_row, table.rows.len());
+        let headers = table.rows.iter().take_while(|row| row.header).count();
+        let window = match size {
+            Some(size) => ui_runtime::word_table_view_rows(active_row, table.rows.len(), size.height.max(1.) as u32, headers),
+            None => ui_runtime::word_table_panel_rows(active_row, table.rows.len()),
+        };
+        let mut nearby = (None, None);
         let spec = ui_runtime::word_table_panel_spec();
         let mut heading = row![text(spec.label.as_str()).size(spec.label_text_size)]
             .align_y(iced::Alignment::Center)
             .spacing(5);
+        if size.is_some() {
+            heading = heading.push(button(text("本文に戻る").size(spec.label_text_size))
+                .padding([2, 7]).style(button::secondary).on_press(Message::WordTableCellReturnToBody));
+        }
         if table.rows.len() > window.len() {
             let column = table.rows[active_row].cells.iter()
                 .find(|cell| cell.paragraphs.contains(&current))
@@ -603,6 +621,7 @@ impl App {
                 .filter(|&target| target != current);
             let previous = (0..window.start).rev().find_map(|r| row_target(table, r, column));
             let next = (window.end..table.rows.len()).find_map(|r| row_target(table, r, column));
+            nearby = (previous, next);
             let jump = |label: &'static str, target: Option<usize>| {
                 button(text(label).size(spec.label_text_size))
                     .padding([2, 7])
@@ -659,12 +678,38 @@ impl App {
             .padding([2, 7])
             .style(button::secondary)
             .on_press(Message::CopyWordTable(current)));
+        if size.is_none() {
+            let target = table.rows[active_row].cells.iter()
+                .find(|cell| cell.paragraphs.contains(&current))
+                .and_then(|cell| cell_target(table, active_row, cell))
+                .or_else(|| row_target(table, active_row, 0));
+            heading = heading.push(button(text("表を広げる").size(spec.label_text_size))
+                .padding([2, 7]).style(button::secondary)
+                .on_press_maybe(target.map(Message::ExpandWordTable)));
+        }
+        let label_width = if size.is_some() { 44. } else { spec.row_label_width };
+        let total: f32 = table.grid.iter().sum();
+        let widths: Vec<_> = table.grid.iter().map(|w| match size {
+            Some(view) if total > 0. => {
+                let space = view.width - 22. - label_width - spec.cell_spacing * table.grid.len() as f32;
+                (space * w / total).max(86.)
+            }
+            _ => spec.cell_width,
+        }).collect();
+        let span_width = |start: usize, count: usize| {
+            widths.get(start..start + count).map_or(spec.cell_width * count as f32,
+                |slice| slice.iter().sum::<f32>()) + spec.cell_spacing * count.saturating_sub(1) as f32
+        };
         let mut grid = column![].spacing(spec.cell_spacing);
-        for row_number in window {
+        let pinned = if window.start > 0 && headers > 0 && size.is_some_and(|v| {
+            let first = ui_runtime::word_table_view_rows(0, table.rows.len(), v.height.max(1.) as u32, headers);
+            headers < first.len()
+        }) { headers } else { 0 };
+        for row_number in (0..pinned).chain(window) {
             let mut cells = row![
                 text((row_number + 1).to_string())
                     .size(spec.label_text_size)
-                    .width(spec.row_label_width)
+                    .width(label_width)
             ]
             .spacing(spec.cell_spacing)
             .align_y(iced::Alignment::Center);
@@ -672,7 +717,7 @@ impl App {
             for cell in &table.rows[row_number].cells {
                 if column < cell.column {
                     cells = cells.push(
-                        widget::Space::new().width((cell.column - column) as f32 * spec.cell_width),
+                        widget::Space::new().width(span_width(column, cell.column - column)),
                     );
                 }
                 column = cell.column + cell.span;
@@ -687,8 +732,30 @@ impl App {
                         .unwrap_or_default()
                 };
                 let selected = cell.paragraphs.contains(&current);
-                let width = spec.cell_width * cell.span as f32
-                    + spec.cell_spacing * cell.span.saturating_sub(1) as f32;
+                let width = span_width(cell.column, cell.span);
+                use crate::model::ParagraphAlignment;
+                use iced::alignment::Horizontal;
+                let paragraph = size.and_then(|_| paragraphs.get(
+                    if selected { current } else { cell.paragraphs.start }
+                ));
+                let alignment = match paragraph.map(|p| p.format.alignment) {
+                    Some(ParagraphAlignment::Right) => Horizontal::Right,
+                    Some(ParagraphAlignment::Center) => Horizontal::Center,
+                    _ => Horizontal::Left,
+                };
+                let font = paragraph.map(|p| crate::font_assets::editor_font(&p.style)).unwrap_or_default();
+                let rgb = |[r, g, b]: [u8; 3]| iced::Color::from_rgb8(r, g, b);
+                let ink = paragraph.map_or(spec.text, |p| rgb(p.style.color));
+                let fill = if size.is_some() {
+                    cell.fill.as_ref().and_then(|fill| fill.background).map(rgb)
+                        .unwrap_or_else(|| if row_number < headers {
+                            iced::Color::from_rgb8(222, 232, 243)
+                        } else {
+                            iced::Color::WHITE
+                        })
+                } else {
+                    spec.unselected
+                };
                 if selected
                     && !self.doc().read_only
                     && let Some(value) = inline_value(paragraphs, cell, current)
@@ -697,6 +764,8 @@ impl App {
                     cells = cells.push(
                         container(
                             text_input("", value)
+                                .font(font)
+                                .align_x(alignment)
                                 .id(CELL_INPUT)
                                 .on_input(move |value| Message::WordTableCellInput(current, value))
                                 .on_submit(Message::WordTableCellReturnToBody)
@@ -712,10 +781,12 @@ impl App {
                 let cell_button = button(
                     container(
                         text(label)
+                            .font(font)
                             .size(spec.cell_text_size)
                             .wrapping(text::Wrapping::None),
                     )
                     .width(Length::Fill)
+                    .align_x(alignment)
                     .clip(true),
                 )
                 .width(width)
@@ -727,11 +798,11 @@ impl App {
                         if selected {
                             spec.selected
                         } else {
-                            spec.unselected
+                            fill
                         }
                         .into(),
                     );
-                    style.text_color = spec.text;
+                    style.text_color = if selected { spec.text } else { ink };
                     style.border = iced::Border {
                         color: spec.border,
                         width: 1.,
@@ -746,8 +817,7 @@ impl App {
             }
             grid = grid.push(cells);
         }
-        Some(
-            container(
+        let panel = container(
                 column![
                     heading,
                     scrollable(container(grid).padding(iced::Padding {
@@ -763,9 +833,13 @@ impl App {
             )
             .padding([4, 10])
             .width(Length::Fill)
-            .style(|_| container::Style::default().background(spec.background))
-            .into(),
-        )
+            .style(|_| container::Style::default().background(spec.background));
+        Some(if size.is_some() {
+            widget::mouse_area(panel.height(Length::Fill))
+                .on_scroll(move |delta| Message::WordTablePage(delta, nearby.0, nearby.1)).into()
+        } else {
+            panel.into()
+        })
     }
 }
 

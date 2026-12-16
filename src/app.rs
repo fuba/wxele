@@ -20254,6 +20254,32 @@ mod format_editor_tests {
         assert!(app.doc().word_document_xml.is_none());
     }
     #[test]
+    fn expanded_table_keeps_rows_stationary_and_returns_to_the_edited_cell() {
+        assert_eq!(ui_runtime::word_table_view_rows(0, 102, 632, 0), 0..20);
+        assert_eq!(ui_runtime::word_table_view_rows(19, 102, 632, 0), 0..20);
+        assert_eq!(ui_runtime::word_table_view_rows(20, 102, 632, 0), 20..40);
+        assert_eq!(ui_runtime::word_table_view_rows(101, 102, 632, 0), 100..102);
+        assert_eq!(ui_runtime::word_table_view_rows(20, 102, 632, 2), 20..38);
+        assert_eq!(ui_runtime::word_table_view_rows(37, 102, 632, 2), 20..38);
+        assert_eq!(ui_runtime::word_table_view_rows(38, 102, 632, 2), 38..56);
+        assert_eq!(ui_runtime::word_table_view_rows(38, 102, 64, 2), 38..39);
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let _ = app.update(Message::InsertWordTable);
+        let before = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::ExpandWordTable(1));
+        assert!(app.tabs[app.active].expanded_table);
+        assert!(app.word_table_view(Some(iced::Size::new(960., 500.))).is_some());
+        let _ = app.update(Message::WordTableCellFocus(2));
+        let _ = app.update(Message::WordTableCellInput(2, "担当者".into()));
+        let _ = app.update(Message::WordTableCellReturnToBody);
+        assert!(!app.tabs[app.active].expanded_table);
+        assert_eq!(app.document_paragraph_index(), Some(2));
+        assert_eq!(app.tabs[app.active].undo.len(), before + 1);
+        assert!(app.doc().text().contains("担当者"));
+    }
+
+    #[test]
     fn word_table_panel_moves_the_caret_and_edits_the_target_cell() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
@@ -44727,6 +44753,8 @@ pub enum Message {
         backwards: bool,
         focused: bool,
     },
+    ExpandWordTable(usize),
+    WordTablePage(iced::mouse::ScrollDelta, Option<usize>, Option<usize>),
     WordTableCellReturnToBody,
     WordTableColumn(WordTableColumnEdit),
     ParagraphIndentUnit(&'static str),
@@ -45381,6 +45409,8 @@ enum SuspendedEditor {
 
 struct Tab {
     id: String,
+    expanded_table: bool,
+    table_wheel: f32,
     suspended: Option<Box<SuspendedEditor>>,
     preview_return: Option<PreviewReturn>,
     doc: Document,
@@ -45424,6 +45454,8 @@ impl Tab {
         let show_slide_canvas = doc.kind() == Kind::Presentation && doc.path.is_some();
         Self {
             id: new_chart_id(),
+            expanded_table: false,
+            table_wheel: 0.,
             suspended: None,
             preview_return: None,
             doc,
@@ -61192,7 +61224,28 @@ impl App {
             Message::WordTableCellStep { backwards, focused } => {
                 return self.step_word_table_cell(backwards, focused);
             }
-            Message::WordTableCellReturnToBody => return self.word_editor_focus(),
+            Message::ExpandWordTable(target) => {
+                if !self.preview && !self.browser && self.word_table_panel().is_some() {
+                    self.tabs[self.active].expanded_table = true;
+                    self.tabs[self.active].table_wheel = 0.;
+                    return self.jump_to_word_table_cell(target);
+                }
+            }
+            Message::WordTablePage(delta, previous, next) => {
+                if self.tabs[self.active].expanded_table && !self.preview && !self.browser {
+                    let step = ui_runtime::preview_wheel(
+                        Some(crate::ui_abi::PreviewScroll::None), delta,
+                        &mut self.tabs[self.active].table_wheel,
+                    );
+                    if step != 0 && let Some(target) = if step < 0 { previous } else { next } {
+                        return self.jump_to_word_table_cell(target);
+                    }
+                }
+            }
+            Message::WordTableCellReturnToBody => {
+                self.tabs[self.active].expanded_table = false;
+                return self.word_editor_focus();
+            }
             Message::WordTableRow(edit) => {
                 self.apply_word_table_row(edit);
             }
@@ -74735,6 +74788,11 @@ impl App {
             (WorkspacePane::Word, Content::Text(_)) => {
                 if let Some(page) = self.picture_page_view() {
                     return row![page].extend(self.picture_sidebar()).height(Length::Fill).into();
+                }
+                if self.tabs[self.active].expanded_table && self.has_word_table() {
+                    return widget::responsive(move |size| {
+                        self.word_table_view(Some(size)).unwrap_or_else(|| widget::Space::new().into())
+                    }).into();
                 }
                 let editor = text_editor(&self.editor)
                     .id("word-editor")
