@@ -136,3 +136,234 @@ mod tests {
         assert!(sheets[0].xls_hyperlinks.is_empty());
     }
 }
+
+// MS-OSHARED 2.3.7.1 (Hyperlink Object) and 2.3.7.6 (URLMoniker).
+const HLINK_ID: [u8; 16] = [
+    0x79, 0xea, 0xc9, 0xd0, 0xf9, 0xba, 0xce, 0x11, 0x8c, 0x82, 0, 0xaa, 0, 0x4b, 0xa9, 0x0b,
+];
+const URL_ID: [u8; 16] = [
+    0xe0, 0xc9, 0xea, 0x79, 0xf9, 0xba, 0xce, 0x11, 0x8c, 0x82, 0, 0xaa, 0, 0x4b, 0xa9, 0x0b,
+];
+
+struct Fields {
+    display: Option<String>,
+    frame: Option<String>,
+    target: Option<String>,
+    location: Option<String>,
+    tooltip: Option<String>,
+}
+
+fn terminated(bytes: &[u8]) -> Option<String> {
+    let text = bytes.strip_suffix(&[0, 0])?;
+    if text.len() % 2 != 0 { return None; }
+    let units = text.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]]));
+    let value = char::decode_utf16(units).collect::<std::result::Result<String, _>>().ok()?;
+    (!value.contains('\0')).then_some(value)
+}
+
+fn number(input: &mut &[u8]) -> Option<u32> {
+    Some(u32::from_le_bytes(input.split_off(..4)?.try_into().ok()?))
+}
+
+fn string(input: &mut &[u8]) -> Option<String> {
+    let bytes = (number(input)? as usize).checked_mul(2)?;
+    terminated(input.split_off(..bytes)?)
+}
+
+fn decode(link: &XlsHyperlink) -> Option<Fields> {
+    let mut full = Vec::new();
+    let mut input = if link.continuation.is_empty() {
+        link.payload.as_slice()
+    } else {
+        full.extend_from_slice(&link.payload);
+        for piece in link.continuation.iter() { full.extend_from_slice(piece); }
+        full.as_slice()
+    };
+    input = input.strip_prefix(&HLINK_ID)?;
+    if number(&mut input)? != 2 { return None; }
+    let flags = number(&mut input)?;
+    if flags & !0x3ff != 0 { return None; }
+    let display = if flags & 0x10 != 0 { Some(string(&mut input)?) } else { None };
+    let frame = if flags & 0x80 != 0 { Some(string(&mut input)?) } else { None };
+    let target = if flags & 1 == 0 {
+        None
+    } else if flags & 0x100 != 0 {
+        Some(string(&mut input)?)
+    } else {
+        input = input.strip_prefix(&URL_ID)?;
+        let len = number(&mut input)? as usize;
+        let url = input.split_off(..len)?;
+        let end = url.chunks_exact(2).position(|p| p == [0, 0])? * 2 + 2;
+        if !matches!(len - end, 0 | 24) { return None; }
+        Some(terminated(&url[..end])?)
+    };
+    if let Some(url) = &target {
+        let (scheme, path) = url.split_once(':')?;
+        if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "mailto")
+            || path.is_empty() || url.chars().any(char::is_control) { return None; }
+    }
+    let location = if flags & 8 != 0 { Some(string(&mut input)?) } else { None };
+    if target.is_none() && location.as_deref().is_none_or(str::is_empty) { return None; }
+    if flags & 32 != 0 { input.split_off(..16)?; }
+    if flags & 64 != 0 { input.split_off(..8)?; }
+    if !input.is_empty() { return None; }
+    let tooltip = match &link.tooltip {
+        Some(raw) => Some(terminated(raw)?),
+        None => None,
+    };
+    Some(Fields { display, frame, target, location, tooltip })
+}
+
+pub(super) fn export(
+    package: &mut super::Package, root: &mut super::Element, sheet: &Sheet, part: &str,
+) -> Result<()> {
+    use super::{Element, relpath, xlsx::{NS, encode_xstring_attribute, replace_ordered}};
+    use crate::model::address;
+    if sheet.xls_hyperlinks.is_empty() { return Ok(()); }
+    if root.child_ns("hyperlinks", NS).is_some() {
+        return Err("既存の XLSX リンクと旧 XLS のリンクを統合できません".into());
+    }
+    let path = relpath(part);
+    let mut rels = if package.parts.contains_key(&path) {
+        package.get(&path)?
+    } else {
+        Element::new("Relationships").with("xmlns", "http://schemas.openxmlformats.org/package/2006/relationships")
+    };
+    let mut links = root.new_child("hyperlinks");
+    let mut ids = std::collections::HashMap::new();
+    let mut next = 1usize;
+    for source in &sheet.xls_hyperlinks {
+        let (r, c, z, d) = source.area;
+        let mut reference = address(r, c);
+        if (r, c) != (z, d) {
+            reference.push(':');
+            reference.push_str(&address(z, d));
+        }
+        let fields = decode(source).ok_or_else(|| format!(
+            "{}!{reference}: リンク先または説明文を XLSX へ変換できません。XLS で保存してください。", sheet.name
+        ))?;
+        let mut link = links.new_child("hyperlink").with("ref", &reference);
+        for (key, value) in [("display", fields.display), ("targetFrame", fields.frame),
+                             ("location", fields.location), ("tooltip", fields.tooltip)] {
+            if let Some(value) = value { link.set(key, &encode_xstring_attribute(&value)); }
+        }
+        if let Some(target) = fields.target {
+            let id = ids.entry(target).or_insert_with_key(|target| {
+                let id = loop {
+                    let candidate = format!("wxeleLink{next}");
+                    next += 1;
+                    if !rels.elements().any(|r| r.attr("Id") == Some(candidate.as_str())) {
+                        break candidate;
+                    }
+                };
+                rels.push(rels.new_child("Relationship")
+                    .with("Id", &id)
+                    .with("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink")
+                    .with("TargetMode", "External").with("Target", target));
+                id
+            });
+            link.set("r:id", id);
+        }
+        links.push(link);
+    }
+    replace_ordered(root, links);
+    if !ids.is_empty() { package.put(&path, &rels); }
+    Ok(())
+}
+
+#[cfg(test)]
+mod conversion {
+    use super::*;
+    use crate::{formats, model::*};
+
+    fn wide(value: &str) -> Vec<u8> {
+        value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+    }
+
+    fn append(bytes: &mut Vec<u8>, value: &str) {
+        let text = wide(value);
+        bytes.extend(((text.len() / 2) as u32).to_le_bytes());
+        bytes.extend(text);
+    }
+
+    fn link(row: u32, flags: u32, body: &[u8]) -> XlsHyperlink {
+        let mut payload = HLINK_ID.to_vec();
+        payload.extend(2u32.to_le_bytes());
+        payload.extend(flags.to_le_bytes());
+        payload.extend(body);
+        XlsHyperlink {
+            area: (row, 1, row, 1), payload: payload.into(), continuation: Default::default(),
+            tooltip: Some(wide("説明 & 😀").into()),
+        }
+    }
+
+    #[test]
+    fn web_and_internal_links_survive_xls_to_xlsx_and_second_save() {
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        for row in 1..=3 { sheet.ensure_cell(row, 1).input = format!("資料{row}"); }
+        let mut body = Vec::new();
+        append(&mut body, "'Sheet1'!C7");
+        sheet.xls_hyperlinks.push(link(1, 8, &body));
+        let url = "https://example.org/prices?a=1&b=2";
+        body.clear();
+        append(&mut body, "価格表");
+        append(&mut body, "_blank");
+        body.extend(URL_ID);
+        let encoded = wide(url);
+        body.extend((encoded.len() as u32 + 24).to_le_bytes());
+        body.extend(encoded);
+        body.extend([0; 24]);
+        let mut external = link(2, 0x97, &body);
+        external.area.3 = 2;
+        sheet.xls_hyperlinks.push(external);
+        body.clear();
+        append(&mut body, "mailto:sales@example.org");
+        sheet.xls_hyperlinks.push(link(3, 0x103, &body));
+
+        let path = std::env::temp_dir().join(format!("wxele-links-{}.xls", new_chart_id()));
+        let output = path.with_extension("xlsx");
+        formats::save(&mut doc, &path).unwrap();
+        let mut doc = formats::open(&path).unwrap();
+        formats::save(&mut doc, &output).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let mut doc = formats::open(&output).unwrap();
+        let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+        sheets[0].ensure_cell(5, 1).input = "追記".into();
+        formats::save(&mut doc, &output).unwrap();
+        let doc = formats::open(&output).unwrap();
+        std::fs::remove_file(output).unwrap();
+        let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+        let package = doc.package.as_deref().unwrap();
+        let part = sheets[0].source_part.as_deref().unwrap();
+        let root = package.get(part).unwrap();
+        let links: Vec<_> = root.child("hyperlinks").unwrap().elements().collect();
+        assert_eq!(links.len(), 3);
+        assert_eq!(links[0].attr("location"), Some("'Sheet1'!C7"));
+        assert_eq!(links[0].attr("r:id"), None);
+        assert_eq!(links[1].attr("ref"), Some("A2:B2"));
+        assert_eq!(links[1].attr("display"), Some("価格表"));
+        assert_eq!(links[1].attr("targetFrame"), Some("_blank"));
+        assert!(links.iter().all(|link| link.attr("tooltip") == Some("説明 & 😀")));
+        let rels = package.get(&formats::relpath(part)).unwrap();
+        for (link, expected) in [(links[1], url), (links[2], "mailto:sales@example.org")] {
+            let id = link.attr("r:id").unwrap();
+            let rel = rels.elements().find(|r| r.attr("Id") == Some(id)).unwrap();
+            assert_eq!(rel.attr("TargetMode"), Some("External"));
+            assert_eq!(rel.attr("Target"), Some(expected));
+        }
+    }
+
+    #[test]
+    fn unsupported_or_truncated_target_fails_before_creating_output() {
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+        sheets[0].xls_hyperlinks.push(link(3, 1, &[0; 16]));
+        let output = std::env::temp_dir().join(format!("wxele-bad-link-{}.xlsx", new_chart_id()));
+        let error = formats::save(&mut doc, &output).unwrap_err();
+        assert!(error.contains("!A3"), "{error}");
+        assert!(!output.exists());
+        assert!(decode(&link(2, 8, &[255; 4])).is_none());
+    }
+}
