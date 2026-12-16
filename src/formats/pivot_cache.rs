@@ -3513,7 +3513,8 @@ fn local_source<'a>(
                 let formula = formula.strip_prefix('=').unwrap_or(formula).trim();
                 if formula.contains('!')
                     || super::xlsx::is_dynamic_cell_range_formula(formula)
-                    || scope.is_some() && crate::model::range(formula).is_some()
+                    || scope.is_some_and(|sheet| crate::model::range(formula).is_some()
+                        || super::xlsx::spill_anchor(formula, sheet).is_some())
                 {
                     break formula.to_owned();
                 }
@@ -5629,6 +5630,60 @@ mod tests {
                 |draw| matches!(draw, crate::layout::Draw::Path { stroke: Some(stroke), .. } if stroke.color[..3] == expected)
             ));
         }
+    }
+
+    #[test]
+    fn named_spill_source_refreshes_added_and_removed_records_after_save() {
+        use crate::defined_names::{self, Entry, Key};
+        let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("research/compatibility-fixtures/apache-poi/ExcelPivotTableSample.xlsx");
+        let mut doc = crate::formats::open(&input).unwrap();
+        let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        // Keep the original field headings, item keys, and date formats.
+        for row in 1..=4 {
+            for col in 1..=3 {
+                let input = sheet.cell(row, col).unwrap().input.clone();
+                sheet.ensure_cell(row, col + 9).set_input(input);
+                sheet.ensure_cell(row, col).set_input(String::new());
+            }
+        }
+        for col in 1..=3 {
+            let input = sheet.cell(2, col + 9).unwrap().input.clone();
+            sheet.ensure_cell(5, col + 9).set_input(input);
+        }
+        sheet.ensure_cell(5, 11).set_input("50.5".into());
+        sheet.ensure_cell(5, 3).style = sheet.cell(2, 3).unwrap().style.clone();
+        sheet.ensure_cell(1, 14).set_input("4".into());
+        sheet.ensure_cell(1, 1).set_input("=TAKE(J1:L5,N1)".into());
+        doc.recalculate();
+        defined_names::apply(&mut doc, None, Entry {
+            key: Key { name: "集計明細".into(), scope: None },
+            formula: Some("Tabelle1!$A$1#".into()),
+            hidden: false,
+        }).unwrap();
+        let source = PivotSourceRange::parse("集計明細").unwrap();
+        prepare_source_range_change(&doc, 1, (5, 2), source).unwrap().unwrap().apply(&mut doc);
+        let output = std::env::temp_dir().join(format!("wxele-pivot-spill-{}.xlsx", crate::model::new_chart_id()));
+        for (rows, total) in [(5, "54.5"), (4, "4")] {
+            let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+            sheets[0].ensure_cell(1, 14).set_input(rows.to_string());
+            doc.recalculate();
+            assert_eq!(source_selection(&doc, 1, (5, 2)).unwrap(), (0, (1, 1, rows, 3)));
+            prepare_refresh(&doc, 1, (5, 2)).unwrap().apply(&mut doc);
+            crate::formats::save(&mut doc, &output).unwrap();
+            doc = crate::formats::open(&output).unwrap();
+            doc.recalculate();
+            let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+            assert_eq!(sheets[1].cell(7, 4).unwrap().value, total);
+            let cache = doc.package.as_ref().unwrap()
+                .get("xl/pivotCache/pivotCacheDefinition1.xml").unwrap();
+            assert_eq!(cache.attr("recordCount").unwrap().parse::<u32>().unwrap(), rows - 1);
+            assert_eq!(cache.child("cacheSource").unwrap().child("worksheetSource").unwrap()
+                .attr("name"), Some("集計明細"));
+            assert!(!prepare_refresh(&doc, 1, (5, 2)).unwrap().has_changes());
+        }
+        std::fs::remove_file(output).unwrap();
     }
 
     #[test]

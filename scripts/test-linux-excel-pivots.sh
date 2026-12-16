@@ -15,7 +15,11 @@ out=${2:-$scratch}
 mkdir -p "$out"
 book=$out/pivots.xlsx
 test ! -e "$book" && test ! -L "$book" || exit 1
-cp "$src/$name" "$book"
+if [[ ${3:-} == spill ]]; then
+    python3 -B scripts/pivot_spill.py create "$src/$name" "$book"
+else
+    cp "$src/$name" "$book"
+fi
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 "$binary" --open "$book" --ribbon ホーム &
 app=$!
@@ -42,6 +46,21 @@ select_cell() {
     test "$value" = "$2"
 }
 click 195 930
+if [[ ${3:-} == spill ]]; then
+    previous=4
+    for rows in 5 4; do
+        select_cell N1 "$previous"
+        xdotool key --delay 140 F2 ctrl+a "$rows" Return
+        previous=$rows
+        sleep .5
+        xdotool key --delay 140 ctrl+shift+F5
+        sleep .8
+        xdotool key ctrl+s sleep 1
+        "$binary" --export-print "$book" "$out/pivot-$rows.pdf" --sheet Tabelle2
+        python3 -B scripts/pivot_spill.py check "$book" "$rows"
+    done
+    exit 0
+fi
 select_cell B2 1
 xdotool key --delay 130 7 7 Return
 sleep 0.5

@@ -11122,6 +11122,17 @@ pub(super) fn resolve_dynamic_cell_range(
 ) -> Option<PrintArea> {
     let formula = formula.trim();
     let formula = formula.strip_prefix('=').unwrap_or(formula).trim();
+    if let Some(((row, col), absolute)) = spill_anchor(formula, &sheet.name) {
+        // Cache sources have no evaluation origin. Do not resolve a relative
+        // anchor, or fall back to a stale cached rectangle after a collision.
+        if !absolute {
+            return None;
+        }
+        let key = address(row, col);
+        let cell = sheet.cells.get(&key)?;
+        return sheet.spill_ranges.get(&key).copied()
+            .filter(|_| cell.input.starts_with('=') && cell.display != "#SPILL!");
+    }
     if !is_dynamic_cell_range_formula(formula) {
         return None;
     }

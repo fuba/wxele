@@ -70,6 +70,7 @@ run_case ranked-sales
 run_case spill-print
 run_case spill-print sales
 run_case spill-print chart
+run_case excel-pivots "" spill
 run_case preview-cell xlsx
 run_case preview-cell xls
 run_case preview-cell workbook
