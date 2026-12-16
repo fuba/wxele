@@ -24457,6 +24457,44 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn selection_titles_repeat_from_the_selected_corner_only() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        let sheet = &mut sheets[0];
+        sheet.print.fit_width = false;
+        sheet.print.repeat_rows = "1:1".into();
+        sheet.print.repeat_columns = "A:A".into();
+        for (r, c, value) in [(1, 1, "範囲外"), (4, 3, "見出し"), (140, 20, "合計")] {
+            sheet.ensure_cell(r, c).input = value.into();
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((4, 3), (140, 20));
+        app.doc_mut().read_only = true;
+        let original = app.settings().clone();
+        let _ = app.update(Message::PreviewTarget(PrintTarget::Selection));
+        let _ = app.update(Message::SelectionTitles(false, 1));
+        let _ = app.update(Message::SelectionTitles(true, 1));
+        let labels = |app: &App| app.pages.iter().map(|page| page.draws.iter()
+            .filter_map(|draw| match draw {
+                layout::Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            }).collect::<String>()).collect::<Vec<_>>();
+        let text = labels(&app);
+        assert!(text.len() > 3);
+        assert!(text.iter().all(|page| page.matches("見出し").count() == 1 && !page.contains("範囲外")), "{text:?}");
+        assert!(text.last().unwrap().contains("合計"));
+        let _ = app.update(Message::SelectionTitles(true, 6));
+        assert_eq!(app.selection_titles, [1, 1]);
+        assert_eq!(labels(&app), text);
+        let _ = app.update(Message::SelectionTitles(false, 0));
+        let _ = app.update(Message::SelectionTitles(true, 0));
+        assert_eq!(labels(&app).concat().matches("見出し").count(), 1);
+        assert_eq!(app.settings(), &original);
+        assert!(!app.doc().dirty && app.tabs[0].undo.is_empty());
+    }
+
+    #[test]
     fn selection_scale_is_transient_even_for_read_only_workbooks() {
         for read_only in [false, true] {
             let mut app = app();
@@ -44577,6 +44615,7 @@ pub enum Message {
     RepeatTitlesFromSelection(bool),
     RepeatTitlesFromFrozen(bool),
     PreviewTitles(bool, String),
+    SelectionTitles(bool, u8),
     PreviewFrozenTitles(bool),
     ClearUnsupportedPrintTitles,
     RowBreaks(String),
@@ -46335,6 +46374,7 @@ pub struct App {
     print_target: PrintTarget,
     ignore_print_area: bool,
     selection_scale: PreviewScale,
+    selection_titles: [u8; 2],
     print_sheet_names: std::collections::BTreeSet<String>,
     include_hidden_slides: bool,
     slide_print_target: SlidePrintTarget,
@@ -47553,6 +47593,7 @@ impl App {
             print_target: PrintTarget::CurrentSheet,
             ignore_print_area: false,
             selection_scale: PreviewScale::Sheet,
+            selection_titles: [0; 2],
             print_sheet_names: Default::default(),
             include_hidden_slides: false,
             slide_print_target: SlidePrintTarget::All,
@@ -47729,6 +47770,7 @@ impl App {
         self.print_sheet_names.clear();
         self.ignore_print_area = false;
         self.selection_scale = PreviewScale::Sheet;
+        self.selection_titles = [0; 2];
         if matches!(
             self.print_target,
             PrintTarget::ChosenSheets | PrintTarget::SelectedChart
@@ -52910,6 +52952,7 @@ impl App {
 
     fn clear_output_pagination(&mut self) {
         self.selection_scale = PreviewScale::Sheet;
+        self.selection_titles = [0; 2];
         self.print_pages_draft.clear();
         self.clear_preview_pages();
     }
@@ -52952,6 +52995,7 @@ impl App {
                 }
                 PrintTarget::Selection => layout::PrintScope::ScaledSelection {
                     scale: self.selection_scale,
+                    repeat: self.selection_titles,
                     sheet: self.sheet,
                     area: self.selected_range(),
                 },
@@ -59017,6 +59061,17 @@ impl App {
                 self.page_find.feedback.clear();
             }
             Message::PreviewPageDraft(value) => self.preview_page_draft = value,
+            Message::SelectionTitles(column, count) => {
+                if self.preview && self.print_target == PrintTarget::Selection
+                    && self.doc().kind() == Kind::Spreadsheet
+                {
+                    let axis = usize::from(column);
+                    let previous = std::mem::replace(&mut self.selection_titles[axis], count);
+                    if previous != count && !self.refresh_sheet_print_scope(false) {
+                        self.selection_titles[axis] = previous;
+                    }
+                }
+            }
             Message::PreviewScale(preset) => self.apply_preview_scale(preset),
             Message::PreviewMargin(preset) => {
                 self.apply_preview_page_setup(|settings| {

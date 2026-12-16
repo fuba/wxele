@@ -3333,7 +3333,7 @@ impl App {
                     .spacing(8)
                     .align_y(iced::Alignment::Center),
                 );
-                if let Ok(titles) = formats::xlsx::print_title_settings(
+                if !selection && let Ok(titles) = formats::xlsx::print_title_settings(
                     &sheets[index], sheets, self.doc().package.as_deref(),
                 ) {
                     for (column, label, current) in [
@@ -3387,6 +3387,32 @@ impl App {
                     print_checkbox(PrintToggle::MarginGuides, self.preview_margin_guides)
                         .on_toggle(Message::PreviewMarginGuides),
                 );
+            }
+            if selection {
+                let (top, left, bottom, right) = self.selected_range();
+                for (column, label, limit) in [
+                    (false, "繰り返し行", bottom - top),
+                    (true, "繰り返し列", right - left),
+                ] {
+                    let unit = if column { "列" } else { "行" };
+                    let mut options = vec!["なし".to_owned()];
+                    options.extend((1..=limit.min(5)).map(|n| format!("先頭{n}{unit}")));
+                    let current = options.get(self.selection_titles[usize::from(column)] as usize).cloned();
+                    let counts = options.clone();
+                    let picker = pick_list(options, current, move |value: String| {
+                        let count = counts.iter().position(|s| s == &value).unwrap_or(0);
+                        Message::SelectionTitles(column, count as u8)
+                    })
+                    .text_size(ui_runtime::preview_toolbar(kind, 0).text_size)
+                    .padding([4, 6])
+                    .width(106)
+                    .style(toolbar_picker);
+                    header = header.push(
+                        row![widget::Space::new().width(8), text(label).size(13), picker]
+                            .spacing(4)
+                            .align_y(iced::Alignment::Center),
+                    );
+                }
             }
         }
         let header: Element<'_, Message> = if split_tabs {

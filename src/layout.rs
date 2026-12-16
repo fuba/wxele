@@ -2504,7 +2504,12 @@ pub enum PrintScope<'a> {
     Sheet(usize),
     Sheets(&'a [usize]),
     Selection { sheet: usize, area: PrintArea },
-    ScaledSelection { sheet: usize, area: PrintArea, scale: PreviewScale },
+    ScaledSelection {
+        sheet: usize,
+        area: PrintArea,
+        scale: PreviewScale,
+        repeat: [u8; 2],
+    },
     Chart { sheet: usize, chart: usize },
     GroupedChart { sheet: usize, chart: usize },
 }
@@ -2942,6 +2947,21 @@ fn build_pages(
                     }
                     settings.repeat_rows.clear();
                     settings.repeat_columns.clear();
+                    if let PrintScope::ScaledSelection { repeat: [rows, cols], .. } = scope {
+                        if rows > 5 || cols > 5 || u32::from(rows) > bottom - top
+                            || u32::from(cols) > right - left
+                        {
+                            return Err("繰り返し見出しは選択範囲の明細を残して5行・5列まで指定できます".into());
+                        }
+                        if rows > 0 {
+                            settings.repeat_rows = PrintRegion::Rows(top, top + u32::from(rows) - 1)
+                                .reference(false);
+                        }
+                        if cols > 0 {
+                            settings.repeat_columns = PrintRegion::Columns(left, left + u32::from(cols) - 1)
+                                .reference(false);
+                        }
+                    }
                     settings.unsupported_print_titles.clear();
                     let settings = crate::formats::xlsx::worksheet_page_break_settings(
                         std::borrow::Cow::Owned(settings),

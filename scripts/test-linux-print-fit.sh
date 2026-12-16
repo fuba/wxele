@@ -65,7 +65,7 @@ click() {
     xdotool click 1
     sleep 0.6
 }
-if [[ $route == selection ]]; then
+if [[ $route == selection || $route == selection-titles ]]; then
     keys ctrl+s
     sleep .8
     stop
@@ -75,6 +75,40 @@ if [[ $route == selection ]]; then
     sleep .8
     click 890 29
     click 940 140
+    if [[ $route == selection-titles ]]; then
+        click 790 79
+        click 790 136
+        click 973 79
+        click 973 136
+        click 105 28
+        for attempt in {1..60}; do
+            [[ -s $scratch/preview.pdf ]] && break
+            sleep .15
+        done
+        for area in A1:J131 B4:J131; do
+            "$binary" --export-print "$book" "$scratch/$area.pdf" --selection "$area" \
+                --selection-repeat-rows 1 --selection-repeat-columns 1
+        done
+        python3 - "$scratch" <<'CHECK_TITLES'
+from pathlib import Path
+import runpy, sys
+root = Path(sys.argv[1])
+pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"]
+def read(name):
+    return ["".join(op for op in p if isinstance(op, str)) for p in pages(root / (name+".pdf"))]
+printed = read("preview")
+assert printed == read("A1:J131"), [s[:45] for s in printed]
+assert len(printed) >= 4 and all(s.count("項目1項目") == 1 for s in printed)
+assert printed[-1].endswith("R130C10") and "R130C01" in printed[-1]
+offset = read("B4:J131")
+assert len(offset) >= 4 and all(s.startswith("R003C02") for s in offset)
+assert all("C01" not in s and "項目" not in s for s in offset)
+assert "R130C02" in offset[-1] and offset[-1].endswith("R130C10")
+print("Repeated selection titles verified on", len(printed), "and", len(offset), "pages")
+CHECK_TITLES
+        sha256sum -c "$scratch/before"
+        exit 0
+    fi
     for mode in sheet width page; do
         if [[ $mode != sheet ]]; then
             click 1190 30

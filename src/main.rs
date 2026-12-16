@@ -67,6 +67,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut included_sheets = Vec::new();
         let mut selection: Option<&str> = None;
         let mut selection_scale: Option<&str> = None;
+        let mut repeat_rows: Option<&str> = None;
+        let mut repeat_columns: Option<&str> = None;
         let mut chart: Option<(&str, bool)> = None;
         let mut page_range: Option<&str> = None;
         let mut render_page = None;
@@ -134,6 +136,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "--sheet" => &mut sheet,
                 "--selection" => &mut selection,
                 "--selection-scale" => &mut selection_scale,
+                "--selection-repeat-rows" => &mut repeat_rows,
+                "--selection-repeat-columns" => &mut repeat_columns,
                 "--locale" => &mut locale,
                 "--page" if args[1] == "--render" => &mut render_page,
                 "--pages"
@@ -157,6 +161,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if selection_scale.is_some() && selection.is_none() {
             return Err("--selection-scale には --selection が必要です".into());
         }
+        if selection.is_none() && (repeat_rows.is_some() || repeat_columns.is_some()) {
+            return Err("選択範囲の見出し指定には --selection が必要です".into());
+        }
+        let repeat_count = |input: Option<&str>| {
+            input.unwrap_or("0").parse::<u8>().ok().filter(|&n| n <= 5)
+                .ok_or("選択範囲の繰り返し行・列は0から5で指定してください")
+        };
         let mut sheet_indices = Vec::new();
         let scope = if !included_sheets.is_empty() {
             if sheet.is_some() || selection.is_some() || chart.is_some() {
@@ -207,6 +218,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             } else if let Some(area) = selection {
                 layout::PrintScope::ScaledSelection {
+                    repeat: [repeat_count(repeat_rows)?, repeat_count(repeat_columns)?],
                     scale: match selection_scale {
                         None | Some("sheet") => layout::PreviewScale::Sheet,
                         Some("actual") => layout::PreviewScale::Actual,
