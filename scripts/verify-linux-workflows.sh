@@ -169,6 +169,7 @@ run_case bubble-blanks 150
 run_case roster names
 run_case roster kana
 run_case roster kana single
+run_case roster-xlsx
 run_case edge-selection
 run_case edge-selection horizontal-page
 run_case range-drag resize

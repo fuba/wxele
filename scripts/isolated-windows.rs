@@ -123,7 +123,7 @@ fn merged_mode(mode: &str) -> bool {
 }
 
 fn sort_mode(mode: &str) -> bool {
-    matches!(mode, "--saved-filter" | "--cleared-unique")
+    matches!(mode, "--saved-filter" | "--cleared-unique" | "--roster-short" | "--roster-tall")
 }
 
 fn private_mode(mode: &str) -> bool {
@@ -201,7 +201,14 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         let mut owner = 0;
         GetWindowThreadProcessId(w, &mut owner);
         let mut frame = [0; 4];
-        let (width, height) = if sort_mode(mode) { (1280, 850) } else if freeze || private_mode(mode) { (1460, 940) } else if wildcard { (1100, 720) } else { (960, 600) };
+        let (width, height) = match mode {
+            "--roster-short" => (1280, 720),
+            "--roster-tall" => (1460, 940),
+            _ if sort_mode(mode) => (1280, 850),
+            _ if freeze || private_mode(mode) => (1460, 940),
+            _ if wildcard => (1100, 720),
+            _ => (960, 600),
+        };
         let size = [(width * dpi / 96) as i32, (height * dpi / 96) as i32];
         if owner != pid || GetWindowRect(w, frame.as_mut_ptr()) == 0
             || SetWindowPos(w, null_mut(), 0, 0,
@@ -677,6 +684,21 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         if !ctrl(0x5a, 0x2c) || !ctrl(0x59, 0x15) { return false; }
         press(0x33, 0x04);
         true
+    } else if matches!(mode, "--roster-short" | "--roster-tall") {
+        let short = mode == "--roster-short";
+        let select = |columns| {
+            ctrl(0x24, 0x147)
+                && (0..3).all(|_| chord(0x10, 0x28, 0x150))
+                && (1..columns).all(|_| chord(0x10, 0x27, 0x14d))
+        };
+        if !select(2) { return false; }
+        // Insert readings from column B, then sort the complete records.
+        if short { click(974, 111); } else { click(1154, 158); }
+        if !select(3) { return false; }
+        click(357, 71);
+        if short { click(416, 71); } else { click(357, 92); }
+        click(273, 63);
+        ctrl(0x5a, 0x2c) && ctrl(0x59, 0x15)
     } else if sort_mode(mode) {
         if !ctrl(0x24, 0x147) { return false; }
         press(0x27, 0x14d);
@@ -940,7 +962,7 @@ fn main() -> io::Result<()> {
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--saved-filter|--cleared-unique|--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--grid-links|--word-history|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--roster-short|--roster-tall|--saved-filter|--cleared-unique|--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--grid-links|--word-history|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };
@@ -968,7 +990,7 @@ fn main() -> io::Result<()> {
         std::fs::copy(input, &copy)?;
         let tab = match args[4].as_str() {
             "--sheet-wildcard" => " --ribbon 検索と置換",
-            "--saved-filter" | "--cleared-unique" | "--sales-filter-header" => " --ribbon データ",
+            mode if sort_mode(mode) || mode == "--sales-filter-header" => " --ribbon データ",
             "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" => " --preview",
             _ => "",
         };
