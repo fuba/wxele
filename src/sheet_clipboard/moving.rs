@@ -209,6 +209,23 @@ pub fn move_range_between(
         }
     }
     let mut moved_notes = Vec::new();
+    // Remove the source before clearing the destination so overlapping
+    // moves preserve just the translated portion of each hyperlink.
+    let mut moved_links = Vec::new();
+    for link in std::mem::take(&mut sheets[from].xls_hyperlinks) {
+        if let Some((r, c, z, d)) = rules::intersect(link.area, source) {
+            let area = (at.0 + r - source.0, at.1 + c - source.1,
+                        at.0 + z - source.0, at.1 + d - source.1);
+            moved_links.push(XlsHyperlink { area, ..link.clone() });
+        }
+        sheets[from].xls_hyperlinks.extend(rules::subtract(link.area, source)
+            .into_iter().map(|area| XlsHyperlink { area, ..link.clone() }));
+    }
+    for link in std::mem::take(&mut sheets[to].xls_hyperlinks) {
+        sheets[to].xls_hyperlinks.extend(rules::subtract(link.area, destination)
+            .into_iter().map(|area| XlsHyperlink { area, ..link.clone() }));
+    }
+    sheets[to].xls_hyperlinks.extend(moved_links);
     let notes = &mut sheets[from].legacy_notes;
     for (key, mut note) in std::mem::take(notes) {
         let (row, col) = parse_address(&key).ok_or("XLS 注釈のセル番地が不正です")?;

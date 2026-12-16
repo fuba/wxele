@@ -1780,8 +1780,19 @@ impl Cell {
             .filter(|n| n.is_finite())
     }
 }
+/// BIFF8 hyperlinks are inert. Only the placement changes during grid edits.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct XlsHyperlink {
+    pub area: PrintArea,
+    pub payload: std::sync::Arc<Vec<u8>>,
+    pub continuation: std::sync::Arc<Vec<Vec<u8>>>,
+    pub tooltip: Option<std::sync::Arc<Vec<u8>>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Sheet {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) xls_hyperlinks: Vec<XlsHyperlink>,
     /// Session-only search filter, independent of the workbook autoFilter.
     #[serde(skip)]
     pub(crate) view_filter: (String, bool),
@@ -2281,6 +2292,7 @@ impl Sheet {
             merges: vec![],
             conditional_rules: vec![],
             unsupported_xls_conditional: false,
+            xls_hyperlinks: Vec::new(),
             sheet_protection: None,
             extended_sheet_lock: false,
             allow_cell_formatting: false,

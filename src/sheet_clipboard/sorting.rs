@@ -473,6 +473,24 @@ fn rearrange(
     {
         remap_sorted_hyperlinks(package, part, area, mapped_row)?;
     }
+    let mut remaining = 1_000_000usize;
+    for link in std::mem::take(&mut sorted_sheet.xls_hyperlinks) {
+        if let Some((top, left, bottom, right)) = rules::intersect(link.area, area) {
+            remaining = remaining.checked_sub((bottom - top + 1) as usize)
+                .ok_or("並べ替え対象のリンク範囲が大きすぎます")?;
+            let mut rows: Vec<_> = (top..=bottom).filter_map(|r| mapped_row(r, left)).collect();
+            rows.sort_unstable();
+            if !rows.iter().copied().eq(top..=bottom) {
+                let mut pieces = rules::subtract(link.area, area);
+                pieces.extend(row_bands(&rows, left, right));
+                sorted_sheet.xls_hyperlinks.extend(pieces.into_iter().map(|area| {
+                    XlsHyperlink { area, ..link.clone() }
+                }));
+                continue;
+            }
+        }
+        sorted_sheet.xls_hyperlinks.push(link);
+    }
     for (cell, mut note) in std::mem::take(&mut sorted_sheet.legacy_notes) {
         let (row, col) = parse_address(&cell).ok_or("XLS 注釈のセル番地が不正です")?;
         let Some(target) = mapped_row(row, col) else {

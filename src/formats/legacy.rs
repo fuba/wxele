@@ -155,6 +155,9 @@ pub fn read_xls(path: &Path) -> Result<Document> {
             )
         })
     );
+    if sheets.iter().any(|sheet| !sheet.xls_hyperlinks.is_empty()) {
+        d.warnings.push("旧 XLS のセルリンクは XLS で再保存すると保持されます。リンク先は開きません。XLSX への変換ではリンクは保持されません。".into());
+    }
     d.warnings.extend(sheets.iter().filter(|sheet| sheet.unsupported_xls_conditional).map(|sheet| {
             format!(
                 "{}: 元の XLS の条件付き書式は読み込めません。XLS の再保存は停止します。XLSX に変換すると元の条件付き書式は含まれません。",
@@ -3734,7 +3737,6 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
             selection.extend([(left - 1) as u8, (right - 1) as u8]);
             record(0x001d, &selection, &mut b);
         }
-        super::xls_conditional::write(s, &mut fonts, &mut compiler, &mut b)?;
         let phonetic_font_id = s
             .phonetic_defaults
             .as_ref()
@@ -3743,6 +3745,8 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
             .transpose()?
             .unwrap_or(0);
         super::xls_print::write_phonetic_visibility(s, phonetic_font_id, &mut b)?;
+        super::xls_conditional::write(s, &mut fonts, &mut compiler, &mut b)?;
+        super::xls_links::write(s, &mut b)?;
         let tab_color_offset = super::xls_print::write_sheet_tab_color(s, &mut b);
         record(0x000A, &[], &mut b);
         let patch_locations: Vec<_> = std::iter::once((index_start + 16, column_position))

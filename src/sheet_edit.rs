@@ -1834,6 +1834,17 @@ pub fn apply(
             s.charts.push(chart);
         }
     }
+    for mut link in std::mem::take(&mut s.xls_hyperlinks) {
+        if let Some(area) = edit.rect(link.area) {
+            if area.2 > 65536 || area.3 > 256 {
+                return Err("XLS のリンクがシートの末尾を超えます".into());
+            }
+            link.area = area;
+            s.xls_hyperlinks.push(link);
+        } else if !edit.delete {
+            return Err("XLS のリンクがシートの末尾を超えます".into());
+        }
+    }
     s.merges = s
         .merges
         .iter()

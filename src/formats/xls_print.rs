@@ -949,6 +949,7 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
             match id {
                 SHEET_EXT => sheet.tab_color = read_sheet_tab_color(data, &fonts),
                 HF_PICTURE => sheet.xls_header_pictures.push(data.to_vec()),
+                0x01b8 | 0x0800 => super::xls_links::read(id, data, b, &mut pos, sheet)?,
                 432 => super::xls_conditional::read(data, b, &mut pos, sheet, &fonts)?,
                 // Orphan CF and extended conditional records (MS-XLS §2.3.1).
                 433 | 2169..=2171 => sheet.unsupported_xls_conditional = true,
