@@ -17670,6 +17670,56 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn slide_text_undo_separates_fields_and_returns_to_the_edited_slide() {
+        use text_editor::{Action, Edit, Motion};
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Presentation));
+        let _ = app.update(Message::DuplicateSlide);
+        let _ = app.update(Message::SlideSelect(0));
+        let start = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::SlideTitle("案内".into()));
+        let _ = app.update(Message::SlideTitle("案内".into()));
+        let _ = app.update(Message::SlideBody(Action::Move(Motion::DocumentEnd)));
+        let body_start = app.slide_editor.cursor();
+        let _ = app.update(Message::SlideBody(Action::Edit(Edit::Insert('甲'))));
+        let _ = app.update(Message::SlideBody(Action::Edit(Edit::Insert('乙'))));
+        let body_end = app.slide_editor.cursor();
+        let _ = app.update(Message::ToggleSlideNotes);
+        let _ = app.update(Message::SlideNotes(Action::Edit(Edit::Paste(
+            std::sync::Arc::new("日本語😀\nViệt".into()),
+        ))));
+        let notes_end = app.slide_notes_editor.cursor();
+        assert_eq!(app.tabs[app.active].undo.len(), start + 3);
+        let _ = app.update(Message::SlideSelect(1));
+        let _ = app.update(Message::SlideTitle("別紙".into()));
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.slide, 1);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.slide, 0);
+        assert!(app.show_slide_notes && app.slide_notes_editor.text().is_empty());
+        assert!(app.slide_editor.text().ends_with("甲乙"));
+        let _ = app.update(Message::Undo);
+        assert!(!app.show_slide_notes);
+        assert_eq!(app.slide_editor.cursor(), body_start);
+        let Content::Slides(slides) = &app.doc().content else { panic!() };
+        assert_eq!(slides[0].title, "案内");
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.slide_editor.cursor(), body_end);
+        let _ = app.update(Message::SlideSelect(1));
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.slide, 0);
+        assert!(app.show_slide_notes);
+        assert_eq!(app.slide_notes_editor.cursor(), notes_end);
+        assert_eq!(app.slide_notes_editor.text(), "日本語😀\nViệt");
+        let _ = app.update(Message::SlideNotes(Action::Select(Motion::Home)));
+        let selected = app.slide_notes_editor.cursor();
+        let _ = app.update(Message::SlideNotes(Action::Edit(Edit::Insert('声'))));
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.slide_notes_editor.cursor(), selected);
+        assert_eq!(app.slide_notes_editor.text(), "日本語😀\nViệt");
+    }
+
+    #[test]
     fn speaker_notes_can_be_created_on_a_new_slide_and_reopened() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Presentation));
@@ -45991,6 +46041,20 @@ pub enum Message {
     Exit,
     Noop,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlideTextField {
+    Title,
+    Body,
+    Notes,
+}
+
+#[derive(Clone, Copy)]
+struct SlideTextHistory {
+    field: SlideTextField,
+    before: text_editor::Cursor,
+    after: text_editor::Cursor,
+}
+
 #[derive(Clone)]
 struct Snapshot {
     chart_workbook_aliases: Vec<String>,
@@ -46012,6 +46076,7 @@ struct Snapshot {
     sheet_view_offset: Option<(u32, u32)>,
     edited_cell: Option<(u32, u32)>,
     active_slide: Option<usize>,
+    slide_text_history: Option<SlideTextHistory>,
     content: Content,
     print: PrintSettings,
     package: Option<std::sync::Arc<formats::Package>>,
@@ -46121,6 +46186,7 @@ impl Tab {
             sheet_view_offset: None,
             edited_cell: None,
             active_slide: None,
+            slide_text_history: None,
             content: self.doc.content.clone(),
             print: self.doc.print.clone(),
             package: self.doc.package.clone(),
@@ -46842,7 +46908,7 @@ pub struct App {
     slide_preview: Option<SlideCanvasPreview>,
     slide_edit_panes: widget::pane_grid::State<SlideEditRegion>,
     slide_preview_due: Option<Instant>,
-    focus_slide_title: bool,
+    focus_slide_field: Option<SlideTextField>,
     slide_notes_panes: widget::pane_grid::State<SlideNotesRegion>,
     slide_notes_editable: bool,
     show_slide_notes: bool,
@@ -48035,7 +48101,7 @@ impl App {
             slide_preview: None,
             slide_edit_panes: slide_edit_panes(),
             slide_preview_due: None,
-            focus_slide_title: false,
+            focus_slide_field: None,
             slide_notes_panes: slide_notes_panes(),
             slide_notes_editable: false,
             show_slide_notes: false,
@@ -48537,6 +48603,9 @@ impl App {
     }
 
     fn suspend_editor(&mut self) {
+        if self.doc().kind() == Kind::Presentation {
+            self.tabs[self.active].last_grouped_edit = None;
+        }
         let state = match self.doc().kind() {
             Kind::Spreadsheet => return,
             Kind::Document => {
@@ -48729,6 +48798,28 @@ impl App {
         !self.show_slide_notes && !self.show_slide_canvas
             && self.doc().kind() == Kind::Presentation
             && ui_runtime::slide_edit_preview(self.preview_viewport).2
+    }
+
+    fn checkpoint_slide_text(
+        &mut self, field: SlideTextField, before: text_editor::Cursor, after: text_editor::Cursor,
+    ) {
+        let tab = &mut self.tabs[self.active];
+        let continuing = tab.undo.last().is_some_and(|snapshot| {
+            snapshot.active_slide == Some(self.slide)
+                && snapshot.slide_text_history.is_some_and(|edit| {
+                    edit.field == field && edit.after == before
+                })
+        });
+        if !continuing {
+            tab.last_grouped_edit = None;
+        }
+        tab.checkpoint(true);
+        if let Some(snapshot) = tab.undo.last_mut() {
+            snapshot.active_slide = Some(self.slide);
+            snapshot.slide_text_history.get_or_insert(SlideTextHistory {
+                field, before, after,
+            }).after = after;
+        }
     }
 
     fn persist_slide_text(&mut self) {
@@ -54481,7 +54572,7 @@ impl App {
             events,
             Subscription::run(crate::macos_open::incoming).map(Message::OpenFile),
         ]);
-        let events = if self.focus_slide_title || self.slide_preview_due.is_some() {
+        let events = if self.focus_slide_field.is_some() || self.slide_preview_due.is_some() {
             Subscription::batch([events, iced::window::frames().map(|_| Message::SlidePreviewTick)])
         } else {
             events
@@ -54502,12 +54593,22 @@ impl App {
     }
     pub fn update(&mut self, message: Message) -> Task<Message> {
         if matches!(message, Message::SlidePreviewTick) {
-            if std::mem::take(&mut self.focus_slide_title) {
-                if self.doc().kind() == Kind::Presentation && !self.show_slide_canvas
-                    && !self.show_slide_notes && !self.preview && !self.browser
-                {
-                    return widget::operation::focus("slide-title")
-                        .chain(widget::operation::select_all("slide-title"));
+            if let Some(field) = self.focus_slide_field.take()
+                && self.doc().kind() == Kind::Presentation && !self.show_slide_canvas
+                && !self.preview && !self.browser
+            {
+                match field {
+                    SlideTextField::Title if !self.show_slide_notes => {
+                        return widget::operation::focus("slide-title")
+                            .chain(widget::operation::select_all("slide-title"));
+                    }
+                    SlideTextField::Body if !self.show_slide_notes => {
+                        return widget::operation::focus("slide-body");
+                    }
+                    SlideTextField::Notes if self.show_slide_notes => {
+                        return widget::operation::focus("slide-notes");
+                    }
+                    _ => {}
                 }
             }
             if self.slide_preview_due.is_some_and(|deadline| Instant::now() >= deadline) {
@@ -56762,11 +56863,12 @@ impl App {
             Message::SlideTitle(s) => {
                 if self.show_slide_canvas
                     || self.doc().read_only
-                    || !matches!(&self.doc().content, Content::Slides(slides) if self.slide < slides.len())
+                    || !matches!(&self.doc().content, Content::Slides(slides) if slides.get(self.slide).is_some_and(|slide| slide.title != s))
                 {
                     return Task::none();
                 }
-                self.checkpoint(true);
+                let cursor = self.slide_editor.cursor();
+                self.checkpoint_slide_text(SlideTextField::Title, cursor, cursor);
                 let i = self.slide;
                 if let Content::Slides(slides) = &mut self.doc_mut().content {
                     slides[i].set_title(s)
@@ -56781,13 +56883,19 @@ impl App {
                 {
                     return Task::none();
                 }
-                if edit {
-                    self.checkpoint(true)
-                }
+                let before = self.slide_editor.cursor();
                 self.slide_editor.perform(action);
+                let after = self.slide_editor.cursor();
+                if !edit && before != after {
+                    self.tabs[self.active].last_grouped_edit = None;
+                }
                 if edit {
                     let value = self.slide_editor.text();
                     let i = self.slide;
+                    if matches!(&self.doc().content, Content::Slides(slides) if slides[i].body == value) {
+                        return Task::none();
+                    }
+                    self.checkpoint_slide_text(SlideTextField::Body, before, after);
                     if let Content::Slides(slides) = &mut self.doc_mut().content {
                         slides[i].set_body(value);
                     }
@@ -56802,14 +56910,19 @@ impl App {
                 if edit && self.doc().read_only {
                     return Task::none();
                 }
+                let before = self.slide_notes_editor.cursor();
                 self.slide_notes_editor.perform(action);
+                let after = self.slide_notes_editor.cursor();
+                if !edit && before != after {
+                    self.tabs[self.active].last_grouped_edit = None;
+                }
                 if edit {
                     let index = self.slide;
                     let value = self.slide_notes_editor.text();
                     if matches!(&self.doc().content, Content::Slides(slides)
                         if slides.get(index).is_some_and(|slide| slide.notes != value))
                     {
-                        self.checkpoint(true);
+                        self.checkpoint_slide_text(SlideTextField::Notes, before, after);
                         if let Content::Slides(slides) = &mut self.doc_mut().content {
                             slides[index].notes = value;
                         }
@@ -56873,6 +56986,7 @@ impl App {
                             self.clear_preview_pages();
                         }
                     }
+                    self.tabs[self.active].last_grouped_edit = None;
                     self.slide = i;
                     self.sync_slide()
                 }
@@ -57082,7 +57196,10 @@ impl App {
                         current.active_sheet = Some(self.sheet);
                     }
                     current.restore_sheet_tab_view = s.restore_sheet_tab_view;
-                    if s.active_slide.is_some() {
+                    if s.slide_text_history.is_some() {
+                        current.active_slide = s.active_slide;
+                        current.slide_text_history = s.slide_text_history;
+                    } else if s.active_slide.is_some() {
                         current.active_slide = Some(self.slide);
                     }
                     let restore_clipboard = s
@@ -57169,6 +57286,12 @@ impl App {
                     self.word_ruby_base.clear();
                     if self.doc().kind() == Kind::Presentation {
                         self.clear_output_pagination();
+                    }
+                    if let Some(edit) = s.slide_text_history {
+                        self.show_slide_canvas = false;
+                        self.tabs[self.active].show_slide_canvas = false;
+                        self.show_slide_notes = edit.field == SlideTextField::Notes;
+                        self.preview = false;
                     }
                     self.sync_slide();
                     if s.restore_sheet_selection || s.restore_sheet_tab_view {
@@ -57258,6 +57381,16 @@ impl App {
                         self.editor.move_to(cursor);
                         self.sync_paragraph_format();
                         self.sync_word_ruby();
+                    }
+                    if let Some(edit) = s.slide_text_history {
+                        let cursor = if undo { edit.before } else { edit.after };
+                        match edit.field {
+                            SlideTextField::Title => {}
+                            SlideTextField::Body => self.slide_editor.move_to(cursor),
+                            SlideTextField::Notes => self.slide_notes_editor.move_to(cursor),
+                        }
+                        // PaneGrid replaces newly mounted input state on its first diff.
+                        self.focus_slide_field = Some(edit.field);
                     }
                     return self.resume_grid_entry(quick_entry);
                 }
@@ -71225,7 +71358,7 @@ impl App {
                     let _ = self.update(Message::ToggleSlideCanvas);
                     // PaneGrid initializes its pane order on the first diff, which
                     // replaces newly created input state. Focus after that frame.
-                    self.focus_slide_title = true;
+                    self.focus_slide_field = Some(SlideTextField::Title);
                 }
             }
             Message::ToggleSlideCanvas => {
@@ -75664,6 +75797,7 @@ impl App {
                                 let notes = selected.map(|s| s.notes.as_str()).unwrap_or_default();
                                 let editor: Element<'_, Message> = if layout.editable {
                                     text_editor(&self.slide_notes_editor)
+                                        .id("slide-notes")
                                         .on_action(Message::SlideNotes)
                                         .size(layout.body_size)
                                         .height(Length::Fill)
@@ -75725,6 +75859,7 @@ impl App {
                             title_input,
                             widget::rule::horizontal(layout.spacing),
                             text_editor(&self.slide_editor)
+                                .id("slide-body")
                                 .on_action(Message::SlideBody)
                                 .size(layout.body_size)
                                 .padding(layout.body_padding)

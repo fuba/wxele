@@ -97,6 +97,31 @@ changed = sum(before[i:i+4] != after[i:i+4] for i in range(0, len(before), 4))
 assert changed > 100, f"Slide preview did not update: {changed} changed pixels"
 print("Title edit updated the preview:", changed, "pixels changed")
 PY
+    # Navigating after a title edit must not redirect Undo/Redo to the last slide.
+    keys Escape Page_Down
+    check_title "$second"
+    keys Escape ctrl+z
+    keys ctrl+a ctrl+c
+    test "$(timeout 3 xclip -selection clipboard -o)" = "$first"
+    keys Escape Page_Down ctrl+y
+    keys ctrl+a ctrl+c
+    test "$(timeout 3 xclip -selection clipboard -o)" = 東京会議
+    # Replace a body selection. Undo must return to the original selection,
+    # even when the user has since navigated to the following slide.
+    xdotool mousemove --window "$window" 140 330 click 1
+    keys ctrl+a ctrl+c
+    body=$(timeout 3 xclip -selection clipboard -o)
+    test -n "$body" && test "$body" != 東京会議 || exit 1
+    printf '修正版😀' | xclip -selection clipboard -silent 2>"$scratch/clip.log"
+    sleep .2
+    keys ctrl+v Escape Page_Down ctrl+z
+    keys ctrl+c
+    test "$(timeout 3 xclip -selection clipboard -o)" = "$body"
+    keys ctrl+y
+    keys shift+Home ctrl+c
+    test "$(timeout 3 xclip -selection clipboard -o)" = 修正版😀
+    keys ctrl+z
+    echo "Title and body history restored the edited slide and selection ($ext)"
     keys Escape ctrl+s
     for attempt in {1..60}; do
         if [[ -s $file ]] && ! cmp -s "$src" "$file"; then break; fi
