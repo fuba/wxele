@@ -111,8 +111,12 @@ unsafe fn title(hwnd: Handle) -> String {
 fn delay(ms: u64) {
     std::thread::sleep(std::time::Duration::from_millis(ms));
 }
-fn paste_mode(mode: &str) -> bool {
-    matches!(mode, "--paste-formats" | "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
+fn resize_mode(mode: &str) -> bool {
+    matches!(mode, "--resize-both" | "--resize-width" | "--resize-original"
+        | "--resize-redo-width" | "--resize-redo-both")
+}
+fn private_mode(mode: &str) -> bool {
+    resize_mode(mode) || matches!(mode, "--paste-formats" | "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
 }
 
 // A private desktop alone shares the station clipboard. Never fall back to
@@ -148,12 +152,12 @@ impl Drop for PrivateStation {
 }
 
 unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
-    if paste_mode(mode) && SetThreadDesktop(desk) == 0 {
+    if private_mode(mode) && SetThreadDesktop(desk) == 0 {
         eprintln!("Cannot attach to private desktop: {}", io::Error::last_os_error());
         return false;
     }
     let mut target = Target {
-        private: paste_mode(mode),
+        private: private_mode(mode),
         pid,
         window: null_mut(),
     };
@@ -181,11 +185,11 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     let mode = mode.strip_suffix("-compact").unwrap_or(mode);
     let wildcard = mode == "--sheet-wildcard";
     let freeze = matches!(mode, "--freeze-dynamic" | "--freeze-print" | "--sheet-freeze" | "--freeze-short" | "--freeze-hold" | "--fill-hold");
-    if compact || wildcard || freeze || paste_mode(mode) {
+    if compact || wildcard || freeze || private_mode(mode) {
         let mut owner = 0;
         GetWindowThreadProcessId(w, &mut owner);
         let mut frame = [0; 4];
-        let (width, height) = if freeze || paste_mode(mode) { (1460, 940) } else if wildcard { (1100, 720) } else { (960, 600) };
+        let (width, height) = if freeze || private_mode(mode) { (1460, 940) } else if wildcard { (1100, 720) } else { (960, 600) };
         let size = [(width * dpi / 96) as i32, (height * dpi / 96) as i32];
         if owner != pid || GetWindowRect(w, frame.as_mut_ptr()) == 0
             || SetWindowPos(w, null_mut(), 0, 0,
@@ -232,7 +236,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     let search = matches!(mode, "--preview-match" | "--preview-exclude" | "--preview-address");
     let preview = matches!(mode, "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit");
     let bubble = matches!(mode, "--bubble-zero" | "--bubble-na");
-    if freeze || wildcard || preview || bubble || matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header") {
+    if resize_mode(mode) || freeze || wildcard || preview || bubble || matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header") {
         // Let the initial workbook render finish before the first grid click.
         // A visible top-level window can still be displaying the start screen.
         delay(900);
@@ -264,7 +268,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
                     return false;
                 }
             }
-            delay(if preview { 800 } else { 450 });
+            delay(if resize_mode(mode) { 180 } else if preview { 800 } else { 450 });
             true
         };
         let click = |x, y| drag(x, y, x, y);
@@ -307,7 +311,13 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             }
             press(0x1b, 1);
         }
-        if mode == "--fill-hold" {
+        if resize_mode(mode) {
+            // Resize A by 28 px, then row 1 by 24 px.
+            if !drag(190, 201, 218, 201) || !drag(25, 253, 25, 277) {
+                SetThreadDesktop(original);
+                return false;
+            }
+        } else if mode == "--fill-hold" {
             // Select A1:B1 and grab the lower-right fill handle. As for the
             // heading test, use the coordinates of the button event itself.
             if !drag(80, 225, 165, 225) {
@@ -539,7 +549,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         ] {
             press(key, scan);
         }
-    } else if paste_mode(mode) || matches!(mode, "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank") {
+    } else if private_mode(mode) || matches!(mode, "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank") {
         // Start at A1. Open the menu after setting up the private key state.
     } else if matches!(mode, "--sales-filter-clear" | "--sales-filter-fill") {
         // Start at C2. Shift+Down will extend to C4 across hidden row 3.
@@ -613,7 +623,17 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     };
     let chord = |modifier, key, scan| modified_key(modifier, key, scan, false, false);
     let ctrl = |key, scan| chord(0x11, key, scan);
-    let filled = if target.private && mode == "--paste-formats" {
+    let filled = if resize_mode(mode) {
+        let (undo, redo) = match mode {
+            "--resize-both" => (0, 0),
+            "--resize-width" => (1, 0),
+            "--resize-original" => (2, 0),
+            "--resize-redo-width" => (2, 1),
+            "--resize-redo-both" => (2, 2),
+            _ => unreachable!(),
+        };
+        (0..undo).all(|_| ctrl(0x5a, 0x2c)) && (0..redo).all(|_| ctrl(0x59, 0x15))
+    } else if target.private && mode == "--paste-formats" {
         let copied = (0..3).all(|_| chord(0x10, 0x27, 0x14d))
             && ctrl(0x43, 0x2e);
         delay(450);
@@ -793,14 +813,14 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if flag == "--estimate" || paste_mode(flag) => true,
+        [_, _, _, flag] if flag == "--estimate" || private_mode(flag) => true,
         [_, _, _, flag] if matches!(flag.as_str(),
             "--freeze-short" | "--freeze-hold" | "--fill-hold" | "--freeze-dynamic" | "--freeze-print" | "--sheet-freeze" | "--sheet-wildcard" | "--sales-mouse-buttons" | "--sales-mouse-compact" | "--sales-handle-compact" | "--sales-reverse-compact"
         ) => true,
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };
@@ -852,7 +872,7 @@ fn main() -> io::Result<()> {
     );
     unsafe {
         assert_ne!(SetProcessDpiAwarenessContext(-4), 0);
-        let private = editing && paste_mode(&args[4]);
+        let private = editing && private_mode(&args[4]);
         let _station = if private { Some(PrivateStation::create(&id)?) } else { None };
         let desktop = wide(&id);
         let mut name = if private { wide(&format!(r"{id}\{id}")) } else { desktop.clone() };

@@ -151,6 +151,7 @@ run_case bubble-blanks 150
 run_case roster names
 run_case roster kana
 run_case edge-selection
+run_case range-drag resize
 run_case range-drag layout
 run_case range-drag widths
 run_case range-drag widths-heading
