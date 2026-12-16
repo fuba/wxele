@@ -9,7 +9,11 @@ scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 book="$scratch/sales.xlsx"
 trap 'if [[ -n ${app:-} ]]; then kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; fi; rm -rf -- "$scratch"' EXIT
-python3 scripts/table_sales_fixture.py create "$book" "${2:-sort}"
+if [[ ${2:-} == saved-filter ]]; then
+    python3 scripts/saved_filter_fixture.py create "$book" saved-filter
+else
+    python3 scripts/table_sales_fixture.py create "$book" "${2:-sort}"
+fi
 if [[ ${3:-} =~ ^(combo|hierarchy|ordinal)$ ]]; then
     python3 -B scripts/table_combo_chart.py create "$book" "$3"
 elif [[ -n ${3:-} ]]; then python3 scripts/table_numeric_chart.py create "$book" "$3" "$2"; fi
@@ -19,6 +23,34 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1280 850
 sleep 1
+if [[ ${2:-} == saved-filter ]]; then
+    # Sort on quantity from B2. Hidden row 3 must not move into row 4.
+    xdotool key --delay 160 ctrl+Home Right Down
+    xdotool mousemove --window "$window" 273 63 sleep .3 click 1 sleep .7
+    xdotool key ctrl+z sleep .6 key ctrl+y sleep .6
+    save_changed_workbook "$book"
+    "$1" --export-print "$book" "$scratch/sales.pdf" | grep '^1 pages,'
+    python3 -B - "$book" <<'PY'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as book:
+    sheet = ET.fromstring(book.read('xl/worksheets/wxele-sheet1.xml'))
+cells = {c.get('r'): ''.join(c.itertext()) for c in sheet.findall('.//{*}c')}
+assert sheet.find('{*}autoFilter').get('ref') == "A1:D4"
+assert sorted(v.get('val') for v in sheet.findall('.//{*}filter')) == ["2", "3"]
+assert [r.get('r') for r in sheet.findall('.//{*}row') if r.get('hidden') in ('1', 'true')] == ["3"]
+for row, expected in enumerate([
+    ("商品", "数量", "単価", "金額"),
+    ("Tiếng Việt", "2", "2500", "B2*C25000"),
+    ("中文 / 한국어", "5", "800", "B3*C34000"),
+    ("日本語 🦀", "3", "1200", "B4*C43600"),
+    ("合計", "SUM(B2:B4)10", "", "SUM(D2:D4)12600"),
+], 1):
+    actual = tuple(cells.get(f"{col}{row}", "") for col in "ABCD")
+    assert actual == expected, (row, actual, expected)
+print("Saved filter sort preserved excluded row, formulas, header and total")
+PY
+    exit 0
+fi
 # Explicitly enabling headers must not skip the first record a second time.
 if [[ ${2:-} == header ]]; then
     xdotool mousemove --window "$window" 357 71 sleep .3 click 1 sleep .5

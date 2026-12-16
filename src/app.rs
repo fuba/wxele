@@ -11851,6 +11851,45 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn saved_filter_sort_preserves_hidden_rows_header_totals_and_neighbors() {
+        for (start, end) in [((2, 2), (2, 2)), ((1, 1), (5, 2)), ((2, 1), (5, 2))] {
+            let mut app = app();
+            app.tabs[app.active].doc = saved_filter_workbook();
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+            ss[0].ensure_cell(6, 1).input = "合計".into();
+            ss[0].ensure_cell(6, 2).input = "=SUM(B2:B5)".into();
+            ss[0].ensure_cell(2, 3).input = "隣".into();
+            app.doc_mut().recalculate();
+            app.sync_cell();
+            app.select_cells(start, end);
+            let _ = app.update(Message::SortHeader(true));
+            let _ = app.update(Message::SortColumn("B".into()));
+            let _ = app.update(Message::Sort(false));
+            let check = |doc: &Document| {
+                let Content::Sheets(ss) = &doc.content else { panic!() };
+                let sheet = &ss[0];
+                assert_eq!(sheet.cells["C2"].input, "隣");
+                for (r, value) in ["金額", "20", "500", "10", "100", "=SUM(B2:B5)"].iter().enumerate() {
+                    assert_eq!(sheet.cells[&format!("B{}", r + 1)].input, *value);
+                }
+                assert!(sheet.row_hidden(3) && sheet.row_hidden(5));
+                assert_eq!(sheet.cells["A3"].input, "大阪");
+            };
+            check(app.doc());
+            let path = std::env::temp_dir().join(format!("{}.xlsx", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let reopened = formats::open(&path);
+            std::fs::remove_file(path).unwrap();
+            check(&reopened.unwrap());
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            assert_eq!(ss[0].cells["B2"].input, "10");
+            let _ = app.update(Message::Redo);
+            check(app.doc());
+        }
+    }
+
+    #[test]
     fn saved_filter_fill_skips_excluded_records_and_stops_before_totals() {
         let mut app = app();
         app.tabs[app.active].doc = saved_filter_workbook();
@@ -73271,8 +73310,25 @@ impl App {
                 return;
             }
         };
+        // A saved AutoFilter defines the data rectangle independently of
+        // adjacent populated cells, including subtotals below the filter.
+        let selected = self.selected_range();
+        let saved_body = if table.is_none() && !unique {
+            sheets[self.sheet].saved_filter_bodies.iter().copied().find(|&(top, left, bottom, right)| {
+                let header = top.saturating_sub(1);
+                if single {
+                    (header..=bottom).contains(&selected.0) && (left..=right).contains(&selected.1)
+                } else {
+                    selected == (header, left, bottom, right) || selected == (top, left, bottom, right)
+                }
+            })
+        } else {
+            None
+        };
         let selection = if let Some(table) = table {
             table.body
+        } else if let Some(body) = saved_body {
+            body
         } else if single {
             match crate::sheet_clipboard::sorting::sort_region(
                 &sheets[self.sheet], self.selected, self.doc().sheet_cell_limits(),
@@ -73339,7 +73395,7 @@ impl App {
             self.sheet,
             selection,
             &keys,
-            table.is_none() && (self.sort_header
+            table.is_none() && saved_body.is_none() && (self.sort_header
                 || (selection.0 == 1 && visible.is_some() && sheets[self.sheet].view_filter_header)),
             self.sort_reading,
             visible.as_deref(),

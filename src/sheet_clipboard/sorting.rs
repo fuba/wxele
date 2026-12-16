@@ -315,13 +315,20 @@ fn rearrange(
     // Stable passes from the least significant key. Move cells only once,
     // after all comparisons have used the original calculated values.
     // Keep physical row numbers for relative references, notes and merge anchors.
-    let destinations: Vec<_> = crate::cells::format_rows(area.0, area.2, visible).collect();
+    let eligible = |row: u32| {
+        visible.is_none_or(|set| set.contains(&row))
+            && !sheet.row_hidden(row)
+            && !sheet.filtered_print_rows.contains(&row)
+    };
+    let destinations: Vec<_> = crate::cells::format_rows(area.0, area.2, visible)
+        .filter(|&row| eligible(row))
+        .collect();
     if destinations.len() < 2 {
         return Err("見出しを除いて表示行を2行以上選択してください".into());
     }
     let mut rows = destinations.clone();
     if unique {
-        if (area.0..=area.2).any(|r| sheet.row_hidden(r)) {
+        if destinations.len() as u32 != area.2 - area.0 + 1 {
             return Err("非表示行を再表示してから重複を削除してください".into());
         }
         let mut seen = std::collections::HashSet::new();
@@ -345,17 +352,11 @@ fn rearrange(
         });
     } else {
         for &(column, ascending) in keys.iter().rev() {
-            let values: Vec<_> = (area.0..=area.2)
-                .map(|row| {
-                    if visible.is_some_and(|set| !set.contains(&row)) {
-                        return None;
-                    }
-                    SortKey::for_cell(&effective(sheet, row, column), reading)
-                })
-                .collect();
-            rows.sort_by(|a, b| {
-                let left = &values[(*a - area.0) as usize];
-                let right = &values[(*b - area.0) as usize];
+            // Cache only the records taking part in this stable pass.
+            let mut keyed: Vec<_> = rows.iter().map(|&row| {
+                (row, SortKey::for_cell(&effective(sheet, row, column), reading))
+            }).collect();
+            keyed.sort_by(|(_, left), (_, right)| {
                 match (left, right) {
                     // Empty cells stay last in either direction.
                     (None, None) => Ordering::Equal,
@@ -367,6 +368,8 @@ fn rearrange(
                     }
                 }
             });
+            rows.clear();
+            rows.extend(keyed.into_iter().map(|(row, _)| row));
         }
     }
     let removed = destinations.len() - rows.len();
@@ -437,7 +440,7 @@ fn rearrange(
     let merges = merges
         .into_iter()
         .filter_map(|m| {
-            if contains(area, m) && visible.is_none_or(|set| set.contains(&m.0)) {
+            if contains(area, m) && eligible(m.0) {
                 mapping.get(&m.0).map(|&r| (r, m.1, r, m.3))
             } else {
                 Some(m)
@@ -447,7 +450,7 @@ fn rearrange(
         .collect();
     let mapped_row = |row, col| {
         if (area.1..=area.3).contains(&col) && (area.0..=area.2).contains(&row)
-            && visible.is_none_or(|set| set.contains(&row))
+            && destinations.binary_search(&row).is_ok()
         {
             mapping.get(&row).copied()
         } else {
