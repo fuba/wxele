@@ -1,6 +1,7 @@
 //! BIFF8 expression compiler. No formula interpreter is embedded in this module:
 //! IronCalc supplies the AST and cached result; this emits MS-XLS RPN tokens.
 use crate::{Result, model::*};
+use ironcalc_base::Function;
 use ironcalc_base::expressions::{
     parser::{Node, Parser, new_parser_english},
     token::{OpCompare, OpProduct, OpSum, OpUnary},
@@ -497,6 +498,28 @@ impl Code<'_> {
         self.word(index);
         Ok(())
     }
+    // SUMIF extends its sum range from the first cell. SUMIFS instead
+    // rejects mismatched dimensions, so only lower ranges of known equal size.
+    fn range_size(&self, node: &Node) -> Option<(i64, i64)> {
+        match node {
+            Node::ReferenceKind { .. } => Some((1, 1)),
+            Node::RangeKind {
+                row1, column1, absolute_row1, absolute_column1,
+                row2, column2, absolute_row2, absolute_column2, ..
+            } => {
+                let span = |a: i32, b: i32, abs_a: bool, abs_b: bool, origin: i32| {
+                    let pos = |v: i32, abs| i64::from(v) + if abs { 0 } else { i64::from(origin) };
+                    (pos(b, abs_b) - pos(a, abs_a)).abs() + 1
+                };
+                Some((
+                    span(*row1, *row2, *absolute_row1, *absolute_row2, self.context.row),
+                    span(*column1, *column2, *absolute_column1, *absolute_column2, self.context.column),
+                ))
+            }
+            _ => None,
+        }
+    }
+
     fn node(&mut self, n: &Node, ref_class: bool, depth: usize) -> Result<()> {
         let class = if ref_class { 0 } else { 0x20 };
         match n {
@@ -657,6 +680,41 @@ impl Code<'_> {
             Node::FunctionKind { kind, args } => {
                 if depth >= 8 {
                     return Err("xls 数式の関数は8階層以内です".into());
+                }
+                // Use the normal token writer for branch offsets, relative
+                // references and BIFF stack limits. Keep the original AST intact.
+                let legacy = match (kind, args.as_slice()) {
+                    (Function::Countifs, [range, criterion]) => Some(Node::FunctionKind {
+                        kind: Function::Countif,
+                        args: vec![range.clone(), criterion.clone()],
+                    }),
+                    (Function::Sumifs, [sum, range, criterion]) => {
+                        let size = self.range_size(sum);
+                        if size.is_none() || size != self.range_size(range) {
+                            return Err("xls SUMIFS の合計範囲と条件範囲は同じ大きさのセル範囲で指定してください".into());
+                        }
+                        Some(Node::FunctionKind {
+                            kind: Function::Sumif,
+                            args: vec![range.clone(), criterion.clone(), sum.clone()],
+                        })
+                    }
+                    (Function::Ifs, pairs) if !pairs.is_empty() && pairs.len() % 2 == 0 => {
+                        if pairs.len() / 2 + depth > 8 {
+                            return Err("xls IFS の変換後の関数は8階層以内です".into());
+                        }
+                        let mut tail = Node::FunctionKind { kind: Function::Na, args: vec![] };
+                        for pair in pairs.chunks_exact(2).rev() {
+                            tail = Node::FunctionKind {
+                                kind: Function::If,
+                                args: vec![pair[0].clone(), pair[1].clone(), tail],
+                            };
+                        }
+                        Some(tail)
+                    }
+                    _ => None,
+                };
+                if let Some(expression) = legacy {
+                    return self.node(&expression, ref_class, depth);
                 }
                 let name = kind.to_xlsx_string();
                 if matches!(name.as_str(), "RAND" | "NOW" | "TODAY") {

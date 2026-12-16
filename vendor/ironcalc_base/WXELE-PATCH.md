@@ -100,3 +100,6 @@ in chart sources without accepting relative or computed anchors.
 SEARCH uses Unicode case-insensitive matching on the original cell text so
 case conversion cannot shift character positions. Unanchored wildcards include
 in-cell line breaks. Anchored lookup criteria keep their existing behavior.
+
+Expose the existing Function enum so the BIFF8 compiler can construct
+equivalent legacy expressions without serializing and reparsing formulas.

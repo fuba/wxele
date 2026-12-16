@@ -26807,6 +26807,68 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn xls_conditional_sales_summary_recalculates_after_reopen() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        for (row, region, amount) in [(2, "東京", "15"), (3, "大阪", "10"), (4, "東京", "25")] {
+            sheet.ensure_cell(row, 1).input = region.into();
+            sheet.ensure_cell(row, 2).input = amount.into();
+        }
+        sheet.ensure_cell(1, 3).input = "東京".into();
+        for (row, formula) in [
+            (2, "=SUMIFS(B$2:B4,$A2:$A$4,C1)"),
+            (3, "=COUNTIFS(A2:A4,C1)"),
+            (4, "=IFS(C2>50,3,C2>=30,2,TRUE,1)"),
+            (5, "=IFNA(IFS(C2>50,1),0)"),
+            (6, r#"=COUNTIFS(A2:A4,"東*")"#),
+        ] {
+            sheet.ensure_cell(row, 3).input = formula.into();
+        }
+        app.doc_mut().recalculate();
+        let path = std::env::temp_dir().join(format!("wxele-sales-{}.xls", new_chart_id()));
+        formats::save(app.doc_mut(), &path).unwrap();
+        let mut doc = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let check = |doc: &Document, expected: [f64; 5]| {
+            let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+            for (i, value) in expected.into_iter().enumerate() {
+                let cell = sheets[0].cell(i as u32 + 2, 3).unwrap();
+                assert!(cell.input.starts_with('='), "{}", cell.input);
+                assert_eq!(cell.number(), Some(value), "{} -> {}", cell.input, cell.display);
+            }
+        };
+        check(app.doc(), [40., 2., 2., 0., 2.]);
+        doc.recalculate();
+        check(&doc, [40., 2., 2., 0., 2.]);
+        let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+        sheets[0].ensure_cell(1, 3).input = "大阪".into();
+        doc.recalculate();
+        check(&doc, [10., 1., 1., 0., 2.]);
+        let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+        sheets[0].ensure_cell(3, 2).input = "60".into();
+        doc.recalculate();
+        check(&doc, [60., 1., 3., 1., 2.]);
+    }
+
+    #[test]
+    fn xls_conditional_sales_never_discards_criteria_or_extends_mismatched_ranges() {
+        let mut app = app();
+        let path = std::env::temp_dir().join(format!("wxele-conditions-{}.xls", new_chart_id()));
+        for formula in [
+            "=SUMIFS(B2:B3,A2:A4,C1)",
+            "=SUMIFS(B2:B4,A2:A4,C1,B2:B4,5)",
+            "=COUNTIFS(A2:A4,C1,B2:B4,5)",
+        ] {
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+            sheets[0].ensure_cell(2, 3).input = formula.into();
+            let error = formats::save(app.doc_mut(), &path).unwrap_err();
+            assert!(error.contains("IFS"), "{formula}: {error}");
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
     fn xls_error_fallback_does_not_duplicate_volatile_expressions() {
         let mut app = app();
         let path = std::env::temp_dir().join(format!("wxele-volatile-{}.xls", new_chart_id()));

@@ -101,7 +101,7 @@ pub use utils::get_all_timezones;
 #[doc(hidden)]
 pub use arithmetic::{ScaledDispersion, ScaledProduct, ScaledSum, power};
 pub use functions::{
-    Rounding, approximate_match_position, count_matching_cells, exact_match_position,
+    Function, Rounding, approximate_match_position, count_matching_cells, exact_match_position,
     exact_table_lookup_position,
     round_number, with_cell_criterion, xlsx_function_name,
 };
