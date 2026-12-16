@@ -158,6 +158,42 @@ fn guides_follow_nested_calls_and_repeating_pairs() {
 
 use iced::widget::text_input::cursor::State;
 
+// Exact Japanese terms are completion shortcuts only. Do not translate formulas
+// on input or save: the same strings can be workbook-defined names.
+fn japanese_functions(term: &str) -> &'static [&'static str] {
+    match term {
+        "合計" | "合算" => &["SUM", "SUMIF", "SUMIFS", "SUBTOTAL"],
+        "条件合計" => &["SUMIF", "SUMIFS"],
+        "小計" => &["SUBTOTAL", "AGGREGATE"],
+        "平均" => &["AVERAGE", "AVERAGEIF", "AVERAGEIFS"],
+        "件数" | "個数" => &["COUNTA", "COUNT", "COUNTIF", "COUNTIFS", "COUNTBLANK"],
+        "最大" | "最大値" => &["MAX", "MAXIFS"],
+        "最小" | "最小値" => &["MIN", "MINIFS"],
+        "中央値" => &["MEDIAN"],
+        "標準偏差" => &["STDEV.S", "STDEV.P"],
+        "分散" => &["VAR.S", "VAR.P"],
+        "順位" => &["RANK.EQ", "RANK.AVG"],
+        "四捨五入" => &["ROUND", "MROUND"],
+        "切り上げ" | "切上げ" => &["ROUNDUP", "CEILING.MATH"],
+        "切り捨て" | "切捨て" => &["ROUNDDOWN", "FLOOR.MATH", "INT"],
+        "返済額" | "支払額" => &["PMT", "PPMT", "IPMT"],
+        "利率" | "金利" => &["RATE"],
+        "減価償却" => &["SLN", "DDB", "SYD"],
+        "検索" => &["XLOOKUP", "VLOOKUP", "HLOOKUP", "MATCH"],
+        "抽出" => &["FILTER", "UNIQUE"],
+        "並べ替え" => &["SORT", "SORTBY"],
+        "ふりがな" | "フリガナ" | "読み" | "ルビ" => &["PHONETIC"],
+        "半角" => &["ASC"],
+        "全角" => &["DBCS"],
+        "文字数" => &["LEN"],
+        "今日" | "本日" => &["TODAY"],
+        "現在日時" => &["NOW"],
+        "月末" => &["EOMONTH"],
+        "営業日" => &["WORKDAY", "NETWORKDAYS", "WORKDAY.INTL", "NETWORKDAYS.INTL"],
+        _ => &[],
+    }
+}
+
 fn split(input: &str, cursor: Option<State>) -> Option<(&str, &str, &str)> {
     if !input.starts_with('=') {
         return None;
@@ -167,10 +203,10 @@ fn split(input: &str, cursor: Option<State>) -> Option<(&str, &str, &str)> {
         Some(State::Index(i)) => prefix(input, i),
         None => input,
     };
-    let start = left.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '.');
+    let start = left.trim_end_matches(|c: char| c.is_alphabetic() || c == '.');
     let token = &left[start.len()..];
     let right = &input[left.len()..];
-    let rest = right.trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == '.');
+    let rest = right.trim_start_matches(|c: char| c.is_alphabetic() || c == '.');
     if rest.starts_with('(') {
         return Some((start, token, rest));
     }
@@ -194,6 +230,9 @@ pub(super) fn suggestions(input: &str, cursor: Option<State>) -> Vec<&'static st
         || !matches!(scan(start), Some((_, true)))
     {
         return vec![];
+    }
+    if !token.is_ascii() {
+        return japanese_functions(token).to_vec();
     }
     let mut names: Vec<_> = FUNCTION_GUIDES
         .iter()
@@ -315,4 +354,18 @@ pub(super) fn reference_slot(input: &str, cursor: Option<State>) -> (&str, usize
         return ("", 0);
     }
     (before, after.len())
+}
+
+#[test]
+fn japanese_terms_complete_only_at_formula_boundaries() {
+    assert_eq!(suggestions("=合計", None)[0], "SUM");
+    assert_eq!(suggestions("=IF(A1,ふりがな", None), ["PHONETIC"]);
+    assert_eq!(complete("=今日", None, "TODAY").unwrap(), ("=TODAY()".into(), 8));
+    assert_eq!(complete("=返済額(0,12,120)", Some(State::Index(4)), "PMT").unwrap().0, "=PMT(0,12,120)");
+    for input in ["=売上合計", "=合", "=表[合計", "=合計!A1", "=IF(A1,\"合計", "=SUM(東京!合計"] {
+        assert!(suggestions(input, None).is_empty(), "{input}");
+    }
+    assert_eq!(hint("=PMT(A1,A2,").unwrap().0, "PMT  現在価値");
+    assert_eq!(hint("=NPV(A1,B1,C1,").unwrap().0, "NPV  値3");
+    assert_eq!(hint("=STDEV.S(B1,C1,").unwrap().0, "STDEV.S  数値3");
 }

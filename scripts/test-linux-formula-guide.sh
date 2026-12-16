@@ -42,7 +42,7 @@ sleep 0.4
 if [[ ${2:-} == mouse ]]; then
     paste 'su'
     # In formula mode the rightmost menu holds completion, not quick aggregates.
-    for y in 159 232; do
+    for y in 111 184; do
         xdotool mousemove --window "$window" 870 "$y"
         sleep 0.3
         xdotool click 1
@@ -78,11 +78,11 @@ expect_copy 210
 # Replace just C2:C5 in =IFERROR(AVERAGE(50,C2:C5),0).
 xdotool key --delay 100 F2 End Left Left Left Left shift+Left shift+Left shift+Left shift+Left shift+Left
 sleep 0.4
-xdotool mousemove --window "$window" 257 269
+xdotool mousemove --window "$window" 257 221
 sleep 0.25
 xdotool mousedown 1
 sleep 0.25
-xdotool mousemove --window "$window" 257 319
+xdotool mousemove --window "$window" 257 271
 sleep 0.35
 xdotool mouseup 1
 sleep 0.45
@@ -128,10 +128,20 @@ check_formula '=SUM(tak' 'SORT(C2:C5,1,-1),2))' 700
 check_formula '=INDEX(sortb' 'B2:B5,C2:C5,-1),2,1)' 山田
 check_formula '=INDEX(textsp' '"東京|中文|서울|Việt|😀","|"),1,4)' Việt
 check_formula '=SUM(chooseco' 'B2:C5,2))' 1000
+# Complete Japanese terms, including nested calls, and verify calculated values.
+check_formula '=合計' 'C2:C5)' 1000
+check_formula '=条件合計' 'A2:A5,"東京",C2:C5)' 800
+check_formula '=文字数' '"東京")' 2
+check_formula '=ROUND(返済額' '0,12,-1200),0)' 100
+check_formula '=減価償却' '1200,200,5)' 200
+check_formula '=mro' '123,5)' 125
+check_formula '=ceiling.m' '123,5)' 125
+check_formula '=quartile.i' 'C2:C5,2)' 250
+check_formula '=ROUND(標準偏差' 'C2:C5),0)' 129
 # With the formula committed, the same spot must offer quick aggregates again.
 xdotool key --delay 120 ctrl+Home Right Right Down Down Down Down Down
 sleep .45
-for y in 159 182; do
+for y in 111 134; do
     xdotool mousemove --window "$window" 870 "$y"
     sleep .3
     xdotool click 1
