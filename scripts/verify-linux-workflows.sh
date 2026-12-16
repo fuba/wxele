@@ -94,6 +94,8 @@ run_case print-exclude xls
 run_case print-fit preview
 run_case print-fit selection
 run_case print-fit selection "" xls
+run_case print-fit selection-paper
+run_case print-fit selection-paper "" xls
 run_case print-fit selection-titles
 run_case print-fit selection-titles "" xls
 run_case print-fit orientation

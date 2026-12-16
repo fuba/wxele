@@ -65,7 +65,7 @@ click() {
     xdotool click 1
     sleep 0.6
 }
-if [[ $route == selection || $route == selection-titles ]]; then
+if [[ $route == selection || $route == selection-titles || $route == selection-paper ]]; then
     keys ctrl+s
     sleep .8
     stop
@@ -75,6 +75,26 @@ if [[ $route == selection || $route == selection-titles ]]; then
     sleep .8
     click 890 29
     click 940 140
+    if [[ $route == selection-paper ]]; then
+        click 1265 29
+        click 105 28
+        for attempt in {1..60}; do
+            [[ -s $scratch/preview.pdf ]] && break
+            sleep .15
+        done
+        "$binary" --export-print "$book" "$scratch/original.pdf" --selection A1:J131
+        python3 - "$scratch" <<'CHECK_PAPER'
+from pathlib import Path
+import re, sys
+for name, landscape in [("original", False), ("preview", True)]:
+    data = (Path(sys.argv[1]) / (name + ".pdf")).read_bytes()
+    boxes = re.findall(rb"/MediaBox\s*\[0(?:\.0+)? 0(?:\.0+)? ([0-9.]+) ([0-9.]+)\]", data)
+    assert boxes and all((float(w) > float(h)) == landscape for w, h in boxes), (name, boxes)
+    print(name, len(boxes), "pages", boxes[0])
+CHECK_PAPER
+        sha256sum -c "$scratch/before"
+        exit 0
+    fi
     if [[ $route == selection-titles ]]; then
         click 790 79
         click 790 136

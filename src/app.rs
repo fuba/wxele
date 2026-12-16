@@ -24495,6 +24495,38 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn selection_paper_is_transient_for_print_and_pdf() {
+        for read_only in [false, true] {
+            let mut app = app();
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+            sheets[0].ensure_cell(1, 1).input = "見出し".into();
+            sheets[0].ensure_cell(135, 16).input = "総額".into();
+            app.doc_mut().recalculate();
+            app.sync_cell();
+            app.select_cells((1, 1), (135, 16));
+            app.doc_mut().read_only = read_only;
+            let original = app.settings().clone();
+            let _ = app.update(Message::PreviewTarget(PrintTarget::Selection));
+            let _ = app.update(Message::PreviewLandscape(true));
+            let _ = app.update(Message::PreviewPaper("A3".into()));
+            assert_eq!(app.preview_paper().unwrap().0, "A3 横");
+            assert!(app.build_preview_for(false));
+            let _ = app.update(Message::PreviewCenterHorizontal(true));
+            let _ = app.update(Message::PreviewCenterVertical(true));
+            let _ = app.update(Message::PreviewMargin(PreviewMargin::Uniform(200)));
+            let setup = app.preview_settings(app.settings());
+            assert!(setup.center_horizontal && setup.center_vertical);
+            assert!(PreviewMargin::Uniform(200).matches(setup.page_margins()));
+            assert_eq!(app.preview_paper().unwrap().0, "A3 横");
+            let _ = app.update(Message::PrintTarget(PrintTarget::CurrentSheet));
+            assert_eq!(app.preview_paper().unwrap().0, "A4 縦");
+            assert_eq!(app.settings(), &original);
+            assert!(!app.doc().dirty);
+            assert!(app.tabs[0].undo.is_empty());
+        }
+    }
+
+    #[test]
     fn selection_scale_is_transient_even_for_read_only_workbooks() {
         for read_only in [false, true] {
             let mut app = app();
@@ -46374,6 +46406,7 @@ pub struct App {
     print_target: PrintTarget,
     ignore_print_area: bool,
     selection_scale: PreviewScale,
+    selection_setup: Option<PrintSettings>,
     selection_titles: [u8; 2],
     print_sheet_names: std::collections::BTreeSet<String>,
     include_hidden_slides: bool,
@@ -47593,6 +47626,7 @@ impl App {
             print_target: PrintTarget::CurrentSheet,
             ignore_print_area: false,
             selection_scale: PreviewScale::Sheet,
+            selection_setup: None,
             selection_titles: [0; 2],
             print_sheet_names: Default::default(),
             include_hidden_slides: false,
@@ -47770,6 +47804,7 @@ impl App {
         self.print_sheet_names.clear();
         self.ignore_print_area = false;
         self.selection_scale = PreviewScale::Sheet;
+        self.selection_setup = None;
         self.selection_titles = [0; 2];
         if matches!(
             self.print_target,
@@ -52827,12 +52862,22 @@ impl App {
     }
 
     fn preview_setup_sheet(&self) -> Option<usize> {
-        if !self.preview_physical || self.doc().read_only || self.print_target == PrintTarget::SelectedChart {
+        if !self.preview || self.print_target == PrintTarget::SelectedChart
+            || (self.print_target != PrintTarget::Selection && (!self.preview_physical || self.doc().read_only))
+        {
             return None;
         }
         let Content::Sheets(sheets) = &self.doc().content else { return None };
         let label = self.preview_page_label()?;
         sheets.iter().position(|s| s.name == label && s.chart_sheet_print.is_none())
+    }
+
+    fn preview_settings<'a>(&'a self, saved: &'a PrintSettings) -> &'a PrintSettings {
+        if self.print_target == PrintTarget::Selection {
+            self.selection_setup.as_ref().unwrap_or(saved)
+        } else {
+            saved
+        }
     }
 
     fn apply_preview_scale(&mut self, preset: PreviewScale) {
@@ -52864,6 +52909,17 @@ impl App {
 
     fn apply_preview_page_setup(&mut self, change: impl FnOnce(&mut PrintSettings)) {
         let Some(index) = self.preview_setup_sheet() else { return };
+        if self.print_target == PrintTarget::Selection {
+            let original = self.preview_settings(self.settings());
+            let mut settings = original.clone();
+            change(&mut settings);
+            if settings == *original { return; }
+            let previous = self.selection_setup.replace(settings);
+            if !self.refresh_sheet_print_scope(false) {
+                self.selection_setup = previous;
+            }
+            return;
+        }
         let Content::Sheets(sheets) = &mut self.doc_mut().content else { return };
         let settings = &mut sheets[index].print;
         let original = settings.clone();
@@ -52952,6 +53008,7 @@ impl App {
 
     fn clear_output_pagination(&mut self) {
         self.selection_scale = PreviewScale::Sheet;
+        self.selection_setup = None;
         self.selection_titles = [0; 2];
         self.print_pages_draft.clear();
         self.clear_preview_pages();
@@ -52975,6 +53032,37 @@ impl App {
         }
         self.print_target =
             ui_runtime::effective_print_target(self.on_chart_sheet(), self.print_target);
+        // All layout paths (including filtered rows and headers) must see the same
+        // paper settings. Swap only the settings for this synchronous render.
+        let index = self.sheet;
+        let saved = if self.print_target == PrintTarget::Selection
+            && let Some(setup) = self.selection_setup.clone()
+            && let Content::Sheets(sheets) = &mut self.doc_mut().content
+        {
+            Some(std::mem::replace(&mut sheets[index].print, setup))
+        } else {
+            None
+        };
+        let result = self.render_preview_pages(physical, page_index, anchor, keep_previous, start_at_first);
+        if result && self.print_target != PrintTarget::Selection {
+            self.selection_setup = None;
+        }
+        if let Some(original) = saved
+            && let Content::Sheets(sheets) = &mut self.doc_mut().content
+        {
+            sheets[index].print = original;
+        }
+        result
+    }
+
+    fn render_preview_pages(
+        &mut self,
+        physical: bool,
+        page_index: usize,
+        anchor: Option<(String, usize)>,
+        keep_previous: bool,
+        start_at_first: bool,
+    ) -> bool {
         let mut chosen_sheets = Vec::new();
         let mut scope = if let Content::Sheets(sheets) = &self.doc().content {
             match self.print_target {
@@ -62229,6 +62317,7 @@ impl App {
                 let preview = preview_input.is_some() || matches!(message, Message::PreviewFrozenTitles(_));
                 let frozen = matches!(message, Message::RepeatTitlesFromFrozen(_) | Message::PreviewFrozenTitles(_));
                 let target = if preview {
+                    if self.print_target == PrintTarget::Selection { return Task::none(); }
                     let Some(target) = self.preview_setup_sheet() else { return Task::none() };
                     target
                 } else {
@@ -73324,7 +73413,7 @@ impl App {
             let zoom = self.preview_zoom;
             let guides = if self.preview_margin_guides {
                 self.preview_setup_sheet().and_then(|index| match &self.doc().content {
-                    Content::Sheets(sheets) => Some(sheets[index].print.page_margins()),
+                    Content::Sheets(sheets) => Some(self.preview_settings(&sheets[index].print).page_margins()),
                     _ => None,
                 })
             } else {

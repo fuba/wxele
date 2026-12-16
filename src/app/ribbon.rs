@@ -3262,7 +3262,7 @@ impl App {
                 && let Content::Sheets(sheets) = &self.doc().content
             {
                 use super::PreviewScale;
-                let settings = &sheets[index].print;
+                let settings = self.preview_settings(&sheets[index].print);
                 let active = if settings.fit_width {
                     match settings.fit_pages.unwrap_or([1, 0]) {
                         [1, 0] => Some(PreviewScale::Width),
