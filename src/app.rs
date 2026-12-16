@@ -21065,7 +21065,7 @@ mod format_editor_tests {
             let path = std::env::temp_dir().join(format!("{}.docx", crate::model::new_chart_id()));
             formats::save(&mut app.doc().clone(), &path).unwrap();
             let doc = formats::open(&path).unwrap();
-            std::fs::remove_file(path).unwrap();
+            std::fs::remove_file(&path).unwrap();
             let root = formats::word_document(&doc).unwrap().unwrap();
             let plan = formats::docx_tables::read(&root).unwrap();
             let table = &plan.tables[0];
@@ -21080,6 +21080,20 @@ mod format_editor_tests {
                     assert_eq!(parts[cell.paragraphs.start].text, text);
                     assert_eq!(cell.fill.and_then(|f| f.background), Some([0x12, 0x34, 0x56]));
                 }
+            }
+            let legacy = path.with_extension("doc");
+            formats::save(&mut app.doc().clone(), &legacy).unwrap();
+            let returned = formats::open(&legacy).unwrap();
+            std::fs::remove_file(legacy).unwrap();
+            assert_eq!(returned.text(), after);
+            let returned_root = formats::word_document(&returned).unwrap().unwrap();
+            let returned_plan = formats::docx_tables::read(&returned_root).unwrap();
+            let returned_table = &returned_plan.tables[0];
+            assert_eq!(returned_table.grid, table.grid);
+            assert_eq!(returned_table.rows.len(), table.rows.len());
+            for row in &returned_table.rows[1..] {
+                assert_eq!(row.cells[0].column, 1);
+                assert_eq!(row.cells[0].fill.and_then(|f| f.background), Some([0x12, 0x34, 0x56]));
             }
             let _ = app.update(Message::Undo);
             assert_eq!(app.doc().text(), before);

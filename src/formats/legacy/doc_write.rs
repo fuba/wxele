@@ -4095,10 +4095,9 @@ fn generated_table_marks(
             .iter()
             .zip(xml.elements().filter(|e| e.local() == "tr"))
         {
-            if row.grid_after != 0
-                || row_xml
-                    .elements()
-                    .any(|e| !matches!(e.local(), "tblPrEx" | "trPr" | "tc"))
+            if row_xml
+                .elements()
+                .any(|e| !matches!(e.local(), "tblPrEx" | "trPr" | "tc"))
                 || row_xml.child("tblPrEx").is_some_and(|properties| {
                     properties
                         .elements()
@@ -4106,7 +4105,11 @@ fn generated_table_marks(
                 })
                 || row_xml.child("trPr").is_some_and(|p| {
                     p.elements()
-                        .any(|e| !matches!(e.local(), "trHeight" | "cantSplit" | "tblHeader"))
+                        .any(|e| !matches!(
+                            e.local(),
+                            "trHeight" | "cantSplit" | "tblHeader"
+                                | "gridBefore" | "gridAfter" | "wBefore" | "wAfter"
+                        ))
                 })
                 || row_xml
                     .elements()
@@ -4163,14 +4166,19 @@ fn generated_table_marks(
             );
             row_layout.append_table_placement(placement);
             let mut end = 0;
+            // DOC stores absolute edge coordinates per row, but cell property
+            // indices are relative to that row's first physical cell.
+            let first = row.cells[0].column;
+            let last = table.grid.len() - row.grid_after;
+            let row_edges = &edges[first..=last];
+            let count = last - first;
             let mut column = 0;
             for (cell, xml_cell) in row
                 .cells
                 .iter()
                 .zip(row_xml.elements().filter(|e| e.local() == "tc"))
             {
-                if cell.column != column || cell.span == 0 || column + cell.span > table.grid.len()
-                {
+                if cell.column != first + column || cell.span == 0 || column + cell.span > count {
                     return Err(FALLBACK.into());
                 }
                 let vertical = if cell.continuation {
@@ -4198,14 +4206,14 @@ fn generated_table_marks(
                 marks[end - 1].covered_cells = cell.span - 1;
                 column += cell.span;
             }
-            if column != table.grid.len() {
+            if column != count {
                 return Err(FALLBACK.into());
             }
-            let width_count = u16::try_from(edges.len() * 2 + 2).map_err(|_| FALLBACK)?;
+            let width_count = u16::try_from(row_edges.len() * 2 + 2).map_err(|_| FALLBACK)?;
             let mut records = vec![8, 0xd6];
             records.extend(width_count.to_le_bytes());
-            records.push(table.grid.len() as u8);
-            records.extend(edges.iter().flat_map(|edge| edge.to_le_bytes()));
+            records.push(count as u8);
+            records.extend(row_edges.iter().flat_map(|edge| edge.to_le_bytes()));
             if let Some(outline) = exceptions
                 .and_then(|e| e.child("tblBorders"))
                 .or_else(|| props.child("tblBorders"))
@@ -4220,7 +4228,7 @@ fn generated_table_marks(
                     }
                 }
             }
-            records.extend([0x35, 0xd6, 5, 0, table.grid.len() as u8, 1, 0, 0]);
+            records.extend([0x35, 0xd6, 5, 0, count as u8, 1, 0, 0]);
             records.extend(row_layout.table_records()?);
             for (index, side) in [0, 3, 2, 1].into_iter().enumerate() {
                 let twips = (margins[side] * 20.).round();
@@ -4533,7 +4541,19 @@ fn normalize_generated_doc_projection(package: &mut Package) -> Result<()> {
         }
     }
     let mut root = package.get(PART)?;
+    // Imported DOCX tables can come from a minimal document without an
+    // explicit final section. Compare its defaults to the same generated
+    // defaults as a new document, without discarding explicit page settings.
+    root.ensure_namespace("r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships");
+    root.children.retain(|n| !matches!(n, Node::Text(t) if t.trim().is_empty()));
     let body = root.child_ns_mut("body", W).ok_or(FALLBACK)?;
+    body.children.retain(|n| !matches!(n, Node::Text(t) if t.trim().is_empty()));
+    if body.child_ns("sectPr", W).is_none() {
+        let defaults = docx::write(&Document::new(Kind::Document))?.get(PART)?;
+        let section = defaults.child_ns("body", W)
+            .and_then(|b| b.child_ns("sectPr", W)).ok_or(FALLBACK)?;
+        body.push(section.clone());
+    }
     for paragraph in body
         .elements_mut()
         .filter(|e| e.namespace_uri() == Some(W) && e.local() == "p")
@@ -4576,6 +4596,9 @@ fn normalize_generated_doc_projection(package: &mut Package) -> Result<()> {
             })
         {
             properties.remove_ns("rPr", W);
+        }
+        if paragraph.child_ns("pPr", W).is_some_and(|p| p.attrs.is_empty() && p.children.is_empty()) {
+            paragraph.remove_ns("pPr", W);
         }
     }
     if let Some(section) = body.child_ns_mut("sectPr", W) {
@@ -5825,7 +5848,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             let plain = plain_run_projection(&plain)?.ok_or(FALLBACK)?;
             let projection = plain_run_projection(&target)?.ok_or(FALLBACK)?;
             if !same_legacy_projection(&plain, &projection)? {
-                return Err(FALLBACK.into());
+                return Err(format!("文書の段落またはページ設定を維持できません。{FALLBACK}"));
             }
             mixed_runs = Some(normalized_characters(&target)?);
         } else if has_named_font || !ruby_fields.is_empty() {
@@ -5983,10 +6006,10 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                         })
                 })
         {
-            return Err(FALLBACK.into());
+            return Err(format!("表の列幅またはセルの位置を維持できません。{FALLBACK}"));
         }
         if !stage_table_layouts(&mut projected, target)?.is_empty() {
-            return Err(FALLBACK.into());
+            return Err(format!("表の書式を維持できません。{FALLBACK}"));
         }
     }
     let Content::Text(reopened) = &saved.content else {
@@ -6039,13 +6062,14 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         if !ruby_fields.is_empty() && generated_ruby_projection(&mut projected)? != ruby_fields {
             return Err(FALLBACK.into());
         }
-        let expected_runs = normalized_generated_ruby_runs(runs, !ruby_fields.is_empty());
-        let saved_runs = normalized_generated_ruby_runs(
-            normalized_characters(&projected)?,
-            !ruby_fields.is_empty(),
-        );
+        // DOC materializes default color and size on runs whose DOCX
+        // properties were implicit. All other character properties and the
+        // UTF-16 ranges still have to agree after reopening.
+        let defaults = !ruby_fields.is_empty() || table_target.is_some();
+        let expected_runs = normalized_generated_runs(runs, defaults);
+        let saved_runs = normalized_generated_runs(normalized_characters(&projected)?, defaults);
         if saved_runs != expected_runs {
-            return Err(FALLBACK.into());
+            return Err(format!("文字の書式を維持できません。{FALLBACK}"));
         }
     }
     let mut file =
@@ -6203,11 +6227,11 @@ fn generated_doc_roundtrips_section_layout_from_docx() {
     assert_eq!(docx::section_margins(&saved, 1).unwrap().1.left, 48.);
 }
 
-fn normalized_generated_ruby_runs(
+fn normalized_generated_runs(
     mut runs: Vec<(Range<usize>, ProjectedRun)>,
-    has_ruby: bool,
+    apply_defaults: bool,
 ) -> Vec<(Range<usize>, ProjectedRun)> {
-    if !has_ruby {
+    if !apply_defaults {
         return runs;
     }
     for (_, run) in &mut runs {
@@ -6675,6 +6699,66 @@ fn generated_doc_writes_wide_styled_table_rows_to_the_data_stream() {
     assert_eq!(cells[15].borders[0].as_ref().unwrap().style, "double");
     assert_eq!(cells[0].margins, [3.; 4]);
     assert_eq!(cells[15].margins, [6.; 4]);
+}
+
+#[test]
+fn generated_doc_roundtrips_omitted_edges_and_row_relative_styles() {
+    use crate::formats::docx_tables;
+    let output = std::env::temp_dir().join(format!("wxele-edges-{}.doc", new_chart_id()));
+    let mut doc = Document::new(Kind::Document);
+    doc.set_text("表の前\n表の後");
+    docx_tables::insert(&mut doc, 0, 3, 4).unwrap();
+    let mut package = docx::write(&doc).unwrap();
+    let mut root = package.get("word/document.xml").unwrap();
+    let table = root.child_mut("body").unwrap().child_mut("tbl").unwrap();
+    for (index, row) in table.elements_mut().filter(|n| n.local() == "tr").enumerate() {
+        // No row covers all four columns. Their combined edges define the grid.
+        let (left, right) = [(0, 1), (1, 1), (2, 0)][index];
+        let mut column = 0;
+        row.children.retain(|node| {
+            if !matches!(node, Node::Element(e) if e.local() == "tc") {
+                return true;
+            }
+            column += 1;
+            column > left && column <= 4 - right
+        });
+        let mut props = row.new_child("trPr");
+        for (name, count) in [("gridBefore", left), ("gridAfter", right)] {
+            if count > 0 {
+                props.push(row.new_child(name).with("w:val", &count.to_string()));
+            }
+        }
+        row.children.insert(0, Node::Element(props));
+        if index == 1 {
+            let cell = row.child_mut("tc").unwrap();
+            let properties = cell.child_mut("tcPr").unwrap();
+            properties.push(properties.new_child("shd").with("w:fill", "123456"));
+        }
+    }
+    package.put("word/document.xml", &root);
+    let mut source = docx::read(package).unwrap();
+    let Content::Text(parts) = &mut source.content else { panic!() };
+    parts[4].text = "東京😀".into();
+    parts[7].text = "Tiếng Việt".into();
+    let shape = generated_table_shape(&source).unwrap();
+    let text = source.text();
+    crate::formats::save(&mut source, &output).unwrap();
+    let mut reopened = crate::formats::open(&output).unwrap();
+    assert_eq!(reopened.text(), text);
+    assert_eq!(generated_table_shape(&reopened).unwrap(), shape);
+    let Content::Text(parts) = &mut reopened.content else { panic!() };
+    parts[4].text = "大阪".into();
+    reopened.dirty = true;
+    crate::formats::save(&mut reopened, &output).unwrap();
+    let saved = crate::formats::open(&output).unwrap();
+    std::fs::remove_file(output).unwrap();
+    assert_eq!(saved.text(), text.replace("東京😀", "大阪"));
+    assert_eq!(generated_table_shape(&saved).unwrap(), shape);
+    let plan = docx_tables::read(&word_document(&saved).unwrap().unwrap()).unwrap();
+    let rows = &plan.tables[0].rows;
+    assert_eq!(rows[1].cells[0].column, 1);
+    assert_eq!(rows[1].cells[0].fill.and_then(|f| f.background), Some([0x12, 0x34, 0x56]));
+    assert!(rows[1].cells[1].fill.is_none());
 }
 
 #[test]
