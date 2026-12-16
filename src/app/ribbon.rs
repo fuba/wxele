@@ -2083,11 +2083,11 @@ impl App {
     }
     fn picture_luminance_controls(&self) -> Element<'_, Message> {
         group(
-            "明るさ / コントラスト",
+            "明るさ・コントラスト",
             text_input("-100〜100, -100〜100", &self.picture_luminance)
-                .size(10)
+                .size(14)
                 .padding(3)
-                .width(110)
+                .width(200)
                 .on_input(Message::PictureLuminanceDraft)
                 .on_submit(Message::ApplyPictureLuminance),
         )
@@ -13915,9 +13915,9 @@ impl App {
                                     "画像の透明度 / 色",
                                     row![
                                         text_input("0–100 %", &self.picture_transparency)
-                                            .size(10)
+                                            .size(14)
                                             .padding(3)
-                                            .width(60)
+                                            .width(84)
                                             .on_input(Message::PictureTransparencyDraft)
                                             .on_submit(Message::ApplyPictureTransparency),
                                         command_toggle(
@@ -14771,9 +14771,9 @@ impl App {
                                     "透明度 / 色",
                                     row![
                                         text_input("0–100 %", &self.picture_transparency)
-                                            .size(10)
+                                            .size(14)
                                             .padding(3)
-                                            .width(60)
+                                            .width(84)
                                             .on_input(Message::PictureTransparencyDraft)
                                             .on_submit(Message::ApplyPictureTransparency),
                                         command_toggle(

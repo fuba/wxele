@@ -33055,7 +33055,7 @@ mod format_editor_tests {
         let _ = app.update(Message::PictureRotation("45".into()));
         let _ = app.update(Message::PictureRotation("NaN".into()));
         assert_eq!(app.tabs[0].undo.len(), count);
-        let _ = app.update(Message::PictureTransparencyDraft("25.5".into()));
+        let _ = app.update(Message::PictureTransparencyDraft("　２５．５ ％　".into()));
         let _ = app.update(Message::ApplyPictureTransparency);
         formats::save(app.doc_mut(), &path).unwrap();
         let read_alpha = || {
@@ -33100,7 +33100,7 @@ mod format_editor_tests {
         formats::save(app.doc_mut(), &path).unwrap();
         assert_eq!(read_picture().grayscale, None);
         assert_eq!(app.picture_luminance, "0, 0");
-        let _ = app.update(Message::PictureLuminanceDraft("20, -15.5".into()));
+        let _ = app.update(Message::PictureLuminanceDraft("＋２０％、−１５．５％".into()));
         let _ = app.update(Message::ApplyPictureLuminance);
         formats::save(app.doc_mut(), &path).unwrap();
         assert_eq!(read_picture().luminance(), Some([20_000, -15_500]));
@@ -33114,7 +33114,7 @@ mod format_editor_tests {
         formats::save(app.doc_mut(), &path).unwrap();
         assert_eq!(read_picture().luminance(), Some([20_000, -15_500]));
         let count = app.tabs[0].undo.len();
-        let _ = app.update(Message::PictureLuminanceDraft("101, 0".into()));
+        let _ = app.update(Message::PictureLuminanceDraft("１０１％，０".into()));
         let _ = app.update(Message::ApplyPictureLuminance);
         assert_eq!(app.tabs[0].undo.len(), count);
         let resolved = root.canonicalize().unwrap();
@@ -68342,20 +68342,14 @@ impl App {
                 if self.doc().read_only {
                     return Task::none();
                 }
-                let parse = |value: &str| {
-                    value
-                        .trim()
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|percent| (-100. ..=100.).contains(percent))
-                        .map(|percent| (percent * 1_000.).round() as i32)
-                };
-                let Some(values) =
-                    self.picture_luminance
-                        .split_once(',')
-                        .and_then(|(brightness, contrast)| {
-                            Some([parse(brightness)?, parse(contrast)?])
-                        })
+                let Some(values) = self.picture_luminance
+                    .split_once([',', '、', '，'])
+                    .and_then(|(brightness, contrast)| {
+                        Some([
+                            parse_picture_percent(brightness, -100.)?,
+                            parse_picture_percent(contrast, -100.)?,
+                        ])
+                    })
                 else {
                     self.status = "明るさとコントラストを -100〜100 % の範囲で、カンマで区切って入力してください".into();
                     return Task::none();
@@ -68401,13 +68395,8 @@ impl App {
                 if self.doc().read_only {
                     return Task::none();
                 }
-                let units = self
-                    .picture_transparency
-                    .trim()
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|percent| (0. ..=100.).contains(percent))
-                    .map(|percent| (percent * 1_000.).round() as u32);
+                let units = parse_picture_percent(&self.picture_transparency, 0.)
+                    .and_then(|value| u32::try_from(value).ok());
                 let Some(units) = units else {
                     self.status = "画像の透明度は 0〜100 % で指定してください。".into();
                     return Task::none();
@@ -75892,6 +75881,24 @@ fn chart_label_rotation_text(rotation: i32) -> String {
     } else {
         (f64::from(rotation) / 60_000.).to_string()
     }
+}
+
+// DrawingML stores percentage effects in thousandths of a percent.
+fn parse_picture_percent(value: &str, minimum: f64) -> Option<i32> {
+    let normalized = normalize_numeric_input(value);
+    let input = normalized.trim();
+    let value = input.strip_suffix('%').unwrap_or(input).trim().parse::<f64>().ok()?;
+    (minimum..=100.).contains(&value).then(|| (value * 1_000.).round() as i32)
+}
+
+#[test]
+fn picture_percent_validates_before_rounding() {
+    for invalid in ["", "％", "１０％%", "100.0001", "−０．０００１", "NaN", "inf"] {
+        assert_eq!(parse_picture_percent(invalid, 0.), None);
+    }
+    assert_eq!(parse_picture_percent("−１００ ％", -100.), Some(-100_000));
+    assert_eq!(parse_picture_percent("＋０．００１％", 0.), Some(1));
+    assert_eq!(parse_picture_percent("25.5", 0.), Some(25_500));
 }
 
 fn normalize_numeric_input(input: &str) -> String {

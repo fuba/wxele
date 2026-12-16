@@ -144,6 +144,51 @@ assert moved["from"]["column"]>edge["from"]["column"]
 assert (moved["width"],moved["height"])==(edge["width"],edge["height"])
 PY
 if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
-    (set -C; cat "$book" >"$WXELE_WORKFLOW_COPY")
+    cp "$book" "$scratch/unedited-logo.xlsx"
+fi
+# Apply Japanese percentage inputs to the saved estimate in the isolated display.
+xdotool key ctrl+Home
+sleep .6
+move 205 728
+xdotool click 1
+sleep .6
+effect() {
+    move "$1" "$2"
+    printf '%s' "$3" | xclip -selection clipboard -silent 2>"$scratch/clip.log"
+    xdotool click 1 key --delay 180 ctrl+a ctrl+v Return
+    sleep .6
+    xdotool key ctrl+s
+    sleep .9
+    "$binary" --export-print "$book" "$scratch/$4.pdf" | grep '^1 pages,'
+}
+effect 1025 68 '２５．５％' alpha
+effect 1190 49 '２０％、−１５．５％' light
+"$binary" --inspect "$book" >"$scratch/effects.json"
+python3 - "$book" "$scratch" <<'PY'
+import json, pathlib, runpy, sys, zipfile
+root = pathlib.Path(sys.argv[2])
+def cells(name):
+    return json.loads((root / (name + ".json")).read_text())["content"]["Sheets"][0]["cells"]
+assert cells("edited") == cells("effects"), "picture editing changed cell data"
+from xml.etree import ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as book:
+    drawing, = [ET.fromstring(book.read(name)) for name in book.namelist()
+                if name.startswith("xl/drawings/") and name.endswith(".xml")]
+    opacity = drawing.find(".//{*}alphaModFix")
+    assert opacity is not None and opacity.get("amt") == "74500", "incorrect opacity"
+    lum = drawing.find(".//{*}lum")
+    assert lum is not None and (lum.get("bright"), lum.get("contrast")) == ("20000", "-15500")
+commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
+def logo(name):
+    ops = list(commands(pathlib.Path(sys.argv[2]) / (name + ".pdf")))
+    image, = [op for op in ops if isinstance(op, tuple) and op[0] == "picture"]
+    return image
+before, alpha, light = map(logo, ("edited", "alpha", "light"))
+assert before[3] != alpha[3] and alpha[3] == light[3]
+assert alpha[2] != light[2]
+print("Japanese image percentages verified in XLSX and PDF.")
+PY
+if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
+    (set -C; cat "$scratch/unedited-logo.xlsx" >"$WXELE_WORKFLOW_COPY")
 fi
 ISOLATED
