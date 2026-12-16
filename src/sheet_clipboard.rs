@@ -287,6 +287,8 @@ impl FillSeries<'_> {
 #[derive(Clone, Copy)]
 pub(crate) enum PastePart {
     Formula { same_document: bool },
+    FormulaFormat { same_document: bool },
+    ValueFormat,
     Style,
     Layout,
     Value,
@@ -601,7 +603,7 @@ impl PartialSource<'_> {
             Self::Cells(copy, _) => (copy.area.2 - copy.area.0 + 1, copy.area.3 - copy.area.1 + 1),
             Self::Plain(rows, _) => (rows.len() as u32, rows[0].len() as u32),
         };
-        let values = !matches!(self, Self::Cells(_, PastePart::Style | PastePart::Layout | PastePart::Formula { .. }));
+        let values = !matches!(self, Self::Cells(_, PastePart::Style | PastePart::Layout | PastePart::Formula { .. } | PastePart::FormulaFormat { .. }));
         let (top, left, bottom, right) = if values && source_rows == 1 && source_columns == 1
             && top == bottom && left == right
             && let Some((row, col, _, _)) = sheets(document)?.get(sheet)
@@ -643,7 +645,7 @@ impl PartialSource<'_> {
         validate((top, left, last, right), limits)?;
         let area = (rows[0], left, *rows.last().unwrap(), right);
         let mut formulas = match self {
-            Self::Cells(copy, PastePart::Formula { same_document }) => {
+            Self::Cells(copy, PastePart::Formula { same_document } | PastePart::FormulaFormat { same_document }) => {
                 copy.formula_inputs(document, sheet, &rows, left, right, *same_document)?
             }
             _ => Vec::new(),
@@ -655,7 +657,7 @@ impl PartialSource<'_> {
             return Ok(None);
         };
         let dates = match self {
-            Self::Cells(copy, PastePart::Value | PastePart::NonBlankValue | PastePart::TransposedValue) => copy.converted_dates(document.date_system, true)?,
+            Self::Cells(copy, PastePart::Value | PastePart::ValueFormat | PastePart::NonBlankValue | PastePart::TransposedValue) => copy.converted_dates(document.date_system, true)?,
             _ => Default::default(),
         };
         let targets = if values {
@@ -692,7 +694,7 @@ impl PartialSource<'_> {
             None
         };
         if sheet.cells_protected() {
-            if matches!(self, Self::Cells(_, PastePart::Style | PastePart::Layout)) {
+            if matches!(self, Self::Cells(_, PastePart::Style | PastePart::Layout | PastePart::ValueFormat | PastePart::FormulaFormat { .. })) {
                 return Err("保護されたシートには書式を貼り付けられません".into());
             }
             for (offset, &row) in rows.iter().enumerate() {
@@ -752,7 +754,7 @@ impl PartialSource<'_> {
                                     [(index % source_columns) as usize];
                                 plain_value_input(text)
                             }
-                            Self::Cells(_, PastePart::Formula { .. }) => {
+                            Self::Cells(_, PastePart::Formula { .. } | PastePart::FormulaFormat { .. }) => {
                                 formulas.next().expect("one input per target cell")
                             }
                             Self::Cells(copy, _) => {
@@ -765,12 +767,23 @@ impl PartialSource<'_> {
                                 }
                             }
                         };
-                        if sheet
-                            .cell(row, column)
+                        let format = match self {
+                            Self::Cells(copy, PastePart::ValueFormat | PastePart::FormulaFormat { .. }) => {
+                                Some(&copy.cells[index as usize].style.number_format)
+                            }
+                            _ => None,
+                        };
+                        let format_changed = format.is_some_and(|code| {
+                            sheet.cell_style(row, column).unwrap_or(&default_style).number_format != *code
+                        });
+                        if format_changed || sheet.cell(row, column)
                             .map_or(!input.is_empty(), |cell| cell.input != input)
                         {
                             let cell = sheet.ensure_cell(row, column);
                             cell.set_input(input);
+                            if let Some(code) = format {
+                                cell.style.number_format.clone_from(code);
+                            }
                             if cell.style.wrap {
                                 sheet.track_cell_autofit_row(row, column);
                             }
@@ -863,6 +876,8 @@ fn internal_paste_converts_dates_and_frozen_results_but_keeps_formulas_and_times
     let copy = CopyBuffer::copy(&source, 0, (1, 1, 1, 6)).unwrap();
     let mut dest = Document::new(Kind::Spreadsheet);
     copy.paste(&mut dest, 0, (2, 1), false).unwrap();
+    copy.paste_part(&mut dest, 0, (20, 1, 20, 1), PastePart::ValueFormat, None).unwrap();
+    copy.paste_part(&mut dest, 0, (21, 1, 21, 1), PastePart::FormulaFormat { same_document: false }, None).unwrap();
     copy.paste_part(&mut dest, 0, (3, 1, 4, 6), PastePart::Value, None).unwrap();
     copy.paste_part(&mut dest, 0, (12, 1, 12, 1), PastePart::TransposedValue, None).unwrap();
     copy.paste_transposed(&mut dest, 0, (6, 1, 6, 1), (6, 1), false, None).unwrap();
@@ -872,6 +887,13 @@ fn internal_paste_converts_dates_and_frozen_results_but_keeps_formulas_and_times
     assert_eq!(cell(2, 2).input, "=A2+1");
     assert_eq!(cell(6, 1).input, "1462.5");
     assert_eq!(cell(13, 1).input, "1463.5");
+    assert_eq!(cell(20, 2).input, "1463.5");
+    assert_eq!(cell(21, 2).input, "=A21+1");
+    for row in [20, 21] {
+        for col in 1..=6 {
+            assert_eq!(cell(row, col).display, cell(2, col).display);
+        }
+    }
     for col in 1..=6 {
         assert_eq!(cell(2, col).display, copy.cells[col as usize - 1].display);
     }

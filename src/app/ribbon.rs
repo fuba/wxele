@@ -17170,10 +17170,17 @@ impl App {
                         } else {
                             described_command(spec, action)
                         };
-                        hint(
-                            control.style(|_, status| command_style(status, false)),
-                            help.as_str(),
-                        )
+                        let control = control.style(|_, status| command_style(status, false));
+                        if sheet_home && enabled && matches!(item, ClipboardButton::Paste) {
+                            hint(
+                                widget::mouse_area(control).on_right_press(
+                                    Message::OpenCellCommands { paste_only: true },
+                                ),
+                                "貼り付け（右クリックで形式を選択）",
+                            )
+                        } else {
+                            hint(control, help.as_str())
+                        }
                     });
         groups = if single {
             groups.push(row![].spacing(2).extend(clipboard))

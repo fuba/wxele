@@ -119,6 +119,13 @@ PY
     keys ctrl+n
     keys ctrl+v
     keys ctrl+Home Down ctrl+shift+v
+    # Keep destination bold while importing only the source number format.
+    keys ctrl+Home Down Down ctrl+b
+    keys ctrl+alt+v
+    keys Down Return
+    keys ctrl+Home Down Down Down
+    xdotool mousemove --window "$window" 34 67 sleep .2 click 3 sleep .45
+    keys Down Down Down Return
     keys ctrl+s
     book="$scratch/book.xlsx"
     for attempt in {1..60}; do
@@ -129,13 +136,24 @@ PY
 import sys, zipfile, xml.etree.ElementTree as ET
 with zipfile.ZipFile(sys.argv[1]) as z:
     sheet = ET.fromstring(z.read('xl/worksheets/wxele-sheet1.xml'))
+    styles = ET.fromstring(z.read('xl/styles.xml'))
 cells = {c.get('r'): c for c in sheet.iterfind('.//{*}c')}
-for addr, expected in [('A1', 45462.5), ('A2', 45462.5), ('B2', 45463.5)]:
+for addr, expected in [('A1', 45462.5), ('A2', 45462.5), ('B2', 45463.5),
+                       ('A3', 45462.5), ('B3', 45463.5), ('A4', 45462.5), ('B4', 45463.5)]:
     value = cells[addr].findtext('{*}v')
     print(addr, value)
     assert float(value) == expected
 assert cells['B1'].findtext('{*}f') == 'A1+1'
 assert cells['B2'].find('{*}f') is None
+assert cells['B3'].find('{*}f') is None
+assert cells['B4'].findtext('{*}f') == 'A4+1'
+def xf(addr):
+    return styles.find('{*}cellXfs')[int(cells[addr].get('s','0'))]
+fmt = xf('A1').get('numFmtId')
+assert fmt not in ('0', None) and xf('A2').get('numFmtId') != fmt
+for addr in ('A3', 'B3', 'A4', 'B4'):
+    assert xf(addr).get('numFmtId') == fmt, (addr, xf(addr).attrib)
+assert styles.find('{*}fonts')[int(xf('A3').get('fontId','0'))].find('{*}b') is not None
 PY
     exit 0
 fi

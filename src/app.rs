@@ -457,6 +457,45 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn paste_special_menu_preserves_target_appearance_and_moves_number_formats() {
+        use keyboard::key::Named;
+        for (steps, input) in [(1, "30"), (3, "=A2*3")] {
+            let mut app = app();
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+            ss[0].ensure_cell(1, 1).input = "10".into();
+            ss[0].ensure_cell(2, 1).input = "20".into();
+            let src = ss[0].ensure_cell(1, 2);
+            src.input = "=A1*3".into();
+            src.style.number_format = "0.00".into();
+            let dest = ss[0].ensure_cell(2, 2);
+            dest.input = "30".into();
+            dest.style.bold = true;
+            dest.style.fill = Some([1, 2, 3]);
+            app.doc_mut().recalculate();
+            app.sync_cell();
+            app.select_cells((1, 2), (1, 2));
+            let _ = app.update(Message::Copy);
+            app.select_cells((2, 2), (2, 2));
+            let _ = app.update(Message::Key(keyboard::Key::Character("v".into()),
+                keyboard::Modifiers::COMMAND | keyboard::Modifiers::ALT));
+            assert!(matches!(app.grid_context_menu.map(|m| m.target), Some(GridContextTarget::PasteSpecial(_))));
+            let key = |k| Message::Key(keyboard::Key::Named(k), keyboard::Modifiers::empty());
+            for _ in 0..steps { let _ = app.update(key(Named::ArrowDown)); }
+            let _ = app.update(key(Named::Enter));
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            let cell = &ss[0].cells["B2"];
+            assert_eq!(cell.input, input, "{}", app.status);
+            assert_eq!(cell.style.number_format, "0.00");
+            assert!(cell.style.bold);
+            assert_eq!(cell.style.fill, Some([1, 2, 3]));
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            assert_eq!(ss[0].cells["B2"].style.number_format, "General");
+            assert_eq!(ss[0].cells["B2"].input, "30");
+        }
+    }
+
+    #[test]
     fn layout_paste_preserves_formulas_and_undoes_both_dimensions_with_styles() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
@@ -43868,6 +43907,9 @@ pub enum Message {
     Paste,
     PasteCellStyles,
     PasteCellLayout,
+    PasteValueFormat,
+    PasteFormulaFormat,
+    OpenCellCommands { paste_only: bool },
     PasteDimension(crate::sheet_edit::Axis, Option<u32>),
     PasteCellFormulas,
     InsertCopied(crate::sheet_edit::Axis),
@@ -45071,6 +45113,7 @@ pub struct PivotPageTarget {
 type PivotNumberFormatDraft = ((usize, usize, (u32, u32), usize), String);
 #[derive(Clone, Copy)]
 enum GridContextTarget {
+    PasteSpecial((u32, u32)),
     Cell((u32, u32)),
     Dimension(crate::sheet_edit::Axis, u32),
     Filter(u32, usize),
@@ -48008,7 +48051,7 @@ impl App {
                     }).collect(),
                 };
             }
-            GridContextTarget::Cell((row, col)) => {
+            GridContextTarget::Cell((row, col)) | GridContextTarget::PasteSpecial((row, col)) => {
                 let cell = sheet.cell(row, col);
                 let text_cell = cell.is_some_and(|cell| {
                     cell.value_type == 2
@@ -48110,6 +48153,22 @@ impl App {
                     }
                 }
             }
+        }
+        if matches!(target, GridContextTarget::PasteSpecial(_)) {
+            let mut options = Vec::new();
+            for cmd in [C::PasteValues, C::PasteValueFormat, C::PasteFormulas, C::PasteFormulaFormat,
+                C::PasteStyles, C::PasteLayout, C::PasteWidths, C::PasteHeights, C::PasteNonBlankValues,
+                C::PasteTransposed, C::PasteTransposedValues, C::InsertCopiedRows, C::InsertCopiedColumns, C::Paste]
+            {
+                if matches!(cmd, C::PasteValueFormat | C::PasteFormulaFormat) {
+                    if commands.contains(&(C::PasteFormulas, true)) {
+                        options.push((cmd, !sheet.cells_protected()));
+                    }
+                } else if let Some(&item) = commands.iter().find(|(c, _)| *c == cmd) {
+                    options.push(item);
+                }
+            }
+            commands = options;
         }
         GridContextCommands {
             axis: axis.map(|(axis, _)| axis),
@@ -54144,6 +54203,43 @@ impl App {
                 }
             }
             Message::SheetTabDragScrolled => return self.schedule_sheet_tab_drag_tick(),
+            Message::OpenCellCommands { paste_only } => {
+                if !self.cell_clipboard_available() || self.ruby_preedit || self.sheet_tab_menu
+                {
+                    return Task::none();
+                }
+                let cell = self.selected;
+                self.grid_context_menu = None;
+                let task = self.update(Message::OpenGridContextMenu {
+                    cell,
+                    point: Point::ORIGIN,
+                });
+                if let Some(mut menu) = self.grid_context_menu
+                    && let Content::Sheets(sheets) = &self.doc().content
+                {
+                    if paste_only { menu.target = GridContextTarget::PasteSpecial(cell); }
+                    let sheet = &sheets[self.sheet];
+                    let commands = self.grid_context_commands(
+                        sheet,
+                        menu.target,
+                        self.selected_cell_editable(sheet),
+                    );
+                    if commands.commands.is_empty() {
+                        self.grid_context_menu = None;
+                        return task;
+                    }
+                    self.grid_context_menu = Some(GridContextMenu {
+                        point: None,
+                        active: ui_runtime::grid_context_key_item(
+                            &commands.commands,
+                            None,
+                            crate::ui_abi::KEY_HOME,
+                        ),
+                        ..menu
+                    });
+                }
+                return task;
+            }
             Message::OpenGridContextMenu { cell, point } => {
                 self.grid_selection_dragging = false;
                 use crate::ui_abi::{GRID_CONTEXT_COMMIT, GRID_CONTEXT_KEEP};
@@ -54406,6 +54502,10 @@ impl App {
                 {
                     return Task::none();
                 }
+                let target = match target {
+                    GridContextTarget::PasteSpecial(cell) => GridContextTarget::Cell(cell),
+                    target => target,
+                };
                 let message = match (command, target) {
                     (C::FilterColumn, GridContextTarget::Dimension(Axis::Column, col)) => {
                         let months = row_filter::months(sheet, col);
@@ -54436,6 +54536,8 @@ impl App {
                     | (C::PasteHeights, GridContextTarget::Dimension(Axis::Row, index)) => {
                         Message::PasteDimension(if command == C::PasteWidths { Axis::Column } else { Axis::Row }, Some(index))
                     }
+                    (C::PasteValueFormat, GridContextTarget::Cell(_)) => Message::PasteValueFormat,
+                    (C::PasteFormulaFormat, GridContextTarget::Cell(_)) => Message::PasteFormulaFormat,
                     (C::PasteLayout, GridContextTarget::Cell(_)) => Message::PasteCellLayout,
                     (C::PasteStyles, GridContextTarget::Cell(_)) => Message::PasteCellStyles,
                     (C::PasteValues, GridContextTarget::Cell(_)) => Message::PasteCellValues,
@@ -55908,13 +56010,19 @@ impl App {
                 }
                 return iced::clipboard::read().map(Message::Pasted);
             }
-            Message::PasteDimension(..) | Message::PasteCellLayout | Message::PasteCellStyles | Message::PasteCellValues | Message::PasteNonBlankValues | Message::PasteTransposedValues | Message::PasteCellFormulas | Message::PasteTransposed | Message::InsertCopied(_) => {
+            Message::PasteValueFormat | Message::PasteFormulaFormat | Message::PasteDimension(..) | Message::PasteCellLayout | Message::PasteCellStyles | Message::PasteCellValues | Message::PasteNonBlankValues | Message::PasteTransposedValues | Message::PasteCellFormulas | Message::PasteTransposed | Message::InsertCopied(_) => {
                 use crate::sheet_clipboard::PastePart;
                 let transpose = matches!(message, Message::PasteTransposed);
                 let (part, status) = if matches!(message, Message::PasteTransposedValues) {
                     (PastePart::TransposedValue, "行と列を入れ替えて値を貼り付けました")
                 } else if transpose {
                     (PastePart::Value, "行と列を入れ替えて貼り付けました")
+                } else if matches!(message, Message::PasteValueFormat) {
+                    (PastePart::ValueFormat, "値と表示形式を貼り付けました")
+                } else if matches!(message, Message::PasteFormulaFormat) {
+                    let same_document = self.sheet_clipboard.as_ref()
+                        .is_some_and(|(id, _, _)| id == &self.tabs[self.active].id);
+                    (PastePart::FormulaFormat { same_document }, "数式と表示形式を貼り付けました")
                 } else if matches!(message, Message::PasteCellFormulas) {
                     let same_document = self.sheet_clipboard.as_ref()
                         .is_some_and(|(id, _, _)| id == &self.tabs[self.active].id);
@@ -69974,36 +70082,13 @@ impl App {
                 ) || (matches!(key.as_ref(), keyboard::Key::Named(Named::F10))
                     && modifiers == keyboard::Modifiers::SHIFT)
                 {
-                    if !self.cell_clipboard_available() || self.ruby_preedit || self.sheet_tab_menu
-                    {
-                        return Task::none();
-                    }
-                    let cell = self.selected;
-                    self.grid_context_menu = None;
-                    let task = self.update(Message::OpenGridContextMenu {
-                        cell,
-                        point: Point::ORIGIN,
-                    });
-                    if let Some(menu) = self.grid_context_menu
-                        && let Content::Sheets(sheets) = &self.doc().content
-                    {
-                        let sheet = &sheets[self.sheet];
-                        let commands = self.grid_context_commands(
-                            sheet,
-                            menu.target,
-                            self.selected_cell_editable(sheet),
-                        );
-                        self.grid_context_menu = Some(GridContextMenu {
-                            point: None,
-                            active: ui_runtime::grid_context_key_item(
-                                &commands.commands,
-                                None,
-                                KEY_HOME,
-                            ),
-                            ..menu
-                        });
-                    }
-                    return task;
+                    return self.update(Message::OpenCellCommands { paste_only: false });
+                }
+                if matches!(key.as_ref(), keyboard::Key::Character("v" | "V"))
+                    && modifiers == (keyboard::Modifiers::COMMAND | keyboard::Modifiers::ALT)
+                    && self.cell_clipboard_available() && !self.grid_inline_edit
+                {
+                    return self.update(Message::OpenCellCommands { paste_only: true });
                 }
                 if modifiers.is_empty()
                     && let Some(menu) = self.grid_context_menu
