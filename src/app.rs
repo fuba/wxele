@@ -20436,6 +20436,15 @@ mod format_editor_tests {
             s.color = [204, 51, 34];
         }).unwrap();
         formats::word_selection::edit_ruby_reading(app.doc_mut(), start..end, Some("えんぴつ")).unwrap();
+        let settings = word_editor::Settings::read(app.doc()).unwrap();
+        let line = "😀鉛筆<&";
+        let readings = settings.table_readings(1, 0, line);
+        assert_eq!(readings.len(), 1);
+        assert_eq!(&line[readings[0].range.clone()], "鉛筆");
+        assert_eq!(readings[0].reading, "えんぴつ");
+        assert!(settings.table_readings(1, 0, "別の文字").is_empty());
+        assert!(settings.table_readings(1, 1, line).is_empty());
+        assert!(settings.table_readings(2, 0, line).is_empty());
         let (text, html) = app.word_table_clipboard(1).unwrap();
         assert!(text.starts_with("😀鉛筆<&"));
         assert!(!text.contains("えんぴつ"));

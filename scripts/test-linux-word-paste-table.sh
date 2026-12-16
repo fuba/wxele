@@ -256,6 +256,11 @@ PY
                 sleep .3
                 timeout 3 xclip -selection clipboard -o
             }
+            # The reading above the second cell must not enter its input or clipboard.
+            xdotool mousemove --window "$window" 130 262 click 1 sleep .5
+            base=$(read_cell)
+            echo "Ruby base in editor: $base"
+            [[ $base == 😀鉛筆 ]]
             xdotool mousemove --window "$window" 130 640 click 1 sleep .5
             selected=$(read_cell)
             echo "Expanded selection: $selected"
@@ -559,6 +564,7 @@ assert edited != printed("report.pdf")
 if os.environ["EXPANDED_TABLE"] == "yes":
     text = "".join(op for op in edited if isinstance(op, str))
     assert "東京支店115" in text and "明細1021102" in text
+    assert text.count("😀鉛筆えんぴつ") == 1
     print("Expanded table edit matches after DOC and DOCX reload")
     sys.exit(0)
 if os.environ["MODE"] == "pages" and os.environ.get("WIDEN_TABLE") == "yes":

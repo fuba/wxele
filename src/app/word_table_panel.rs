@@ -79,6 +79,45 @@ fn current_part(value: &str, line: usize, column: usize) -> Option<(usize, usize
     })
 }
 
+// Keep the base and its reading together even when the cell is clipped.
+// Ruby ranges are UTF-8 byte offsets in the displayed line, not in the table.
+fn table_label<'a>(
+    value: &'a str,
+    readings: &'a [formats::word_runs::RubyTarget],
+    font: iced::Font,
+    size: f32,
+) -> Element<'a, Message> {
+    use formats::word_runs::RubyAlignment;
+    let base = |part: &'a str| text(part).font(font).size(size)
+        .line_height(1.1).wrapping(text::Wrapping::None);
+    if readings.is_empty() {
+        return base(value).into();
+    }
+    let mut parts = row![].align_y(iced::alignment::Vertical::Bottom);
+    let mut last = 0;
+    for ruby in readings {
+        let Some(prefix) = value.get(last..ruby.range.start) else { continue };
+        let Some(parent) = value.get(ruby.range.clone()) else { continue };
+        if parent.is_empty() || ruby.reading.is_empty() { continue; }
+        if !prefix.is_empty() {
+            parts = parts.push(base(prefix));
+        }
+        let align = match ruby.alignment {
+            RubyAlignment::Left | RubyAlignment::LineLeft | RubyAlignment::Start => iced::Alignment::Start,
+            RubyAlignment::End => iced::Alignment::End,
+            _ => iced::Alignment::Center,
+        };
+        let reading = text(ruby.reading.as_str()).size(size * 0.60)
+            .line_height(1.1).wrapping(text::Wrapping::None);
+        parts = parts.push(column![reading, base(parent)].align_x(align));
+        last = ruby.range.end;
+    }
+    if last < value.len() {
+        parts = parts.push(base(&value[last..]));
+    }
+    parts.into()
+}
+
 fn row_target(table: &Table, row: usize, column: usize) -> Option<usize> {
     table.rows.get(row)?.cells.iter()
         .filter(|cell| !cell.continuation && !cell.paragraphs.is_empty())
@@ -687,6 +726,19 @@ impl App {
                 .padding([2, 7]).style(button::secondary)
                 .on_press_maybe(target.map(Message::ExpandWordTable)));
         }
+        if size.is_some() && !self.doc().read_only
+            && let Some(value) = paragraphs.get(current).and_then(|p| p.text.split('\n').nth(line))
+        {
+            let readings = self.word_editor.table_readings(current, line, value);
+            if !readings.is_empty() {
+                let label = readings.iter().filter_map(|ruby| {
+                    let base = value.get(ruby.range.clone())?;
+                    Some(format!("{base}（{}）", ruby.reading))
+                }).collect::<Vec<_>>().join("　");
+                heading = heading.push(container(text(label).size(spec.label_text_size)
+                    .wrapping(text::Wrapping::None)).width(Length::Fill).clip(true));
+            }
+        }
         let label_width = if size.is_some() { 44. } else { spec.row_label_width };
         let total: f32 = table.grid.iter().sum();
         let widths: Vec<_> = table.grid.iter().map(|w| match size {
@@ -721,22 +773,26 @@ impl App {
                     );
                 }
                 column = cell.column + cell.span;
-                let label = if cell.continuation {
-                    ""
+                let (index, offset, label) = if cell.continuation {
+                    (cell.paragraphs.start, 0, "")
                 } else {
-                    paragraphs
-                        .get(cell.paragraphs.clone())
-                        .into_iter()
-                        .flatten()
-                        .find_map(|p| p.text.lines().find(|line| !line.is_empty()))
-                        .unwrap_or_default()
+                    cell.paragraphs.clone().find_map(|index| {
+                        paragraphs.get(index)?.text.split('\n').enumerate()
+                            .find(|(_, part)| !part.is_empty())
+                            .map(|(offset, part)| (index, offset, part))
+                    }).unwrap_or((cell.paragraphs.start, 0, ""))
+                };
+                let readings = if size.is_some() && !label.is_empty() {
+                    self.word_editor.table_readings(index, offset, label)
+                } else {
+                    &[]
                 };
                 let selected = cell.paragraphs.contains(&current);
                 let width = span_width(cell.column, cell.span);
                 use crate::model::ParagraphAlignment;
                 use iced::alignment::Horizontal;
                 let paragraph = size.and_then(|_| paragraphs.get(
-                    if selected { current } else { cell.paragraphs.start }
+                    if selected { current } else { index }
                 ));
                 let alignment = match paragraph.map(|p| p.format.alignment) {
                     Some(ParagraphAlignment::Right) => Horizontal::Right,
@@ -780,18 +836,16 @@ impl App {
                 }
                 let cell_button = button(
                     container(
-                        text(label)
-                            .font(font)
-                            .size(spec.cell_text_size)
-                            .wrapping(text::Wrapping::None),
+                        table_label(label, readings, font, spec.cell_text_size),
                     )
                     .width(Length::Fill)
                     .align_x(alignment)
+                    .center_y(Length::Fill)
                     .clip(true),
                 )
                 .width(width)
                 .height(spec.cell_height)
-                .padding([3, 6])
+                .padding([2, 6])
                 .style(move |theme, status| {
                     let mut style = button::secondary(theme, status);
                     style.background = Some(

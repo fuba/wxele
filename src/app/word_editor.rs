@@ -244,6 +244,7 @@ impl super::App {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Line {
+    paragraph: usize,
     marker: Option<String>,
     cumulative: [usize; 2],
     text: String,
@@ -319,6 +320,7 @@ impl Settings {
                 };
                 count_characters(value, &mut cumulative);
                 lines.push(Line {
+                    paragraph: index,
                     marker: marker.take(),
                     cumulative,
                     text: value.into(),
@@ -331,6 +333,15 @@ impl Settings {
         }
         Ok(Self(Arc::new(lines), width))
     }
+    pub(super) fn table_readings(
+        &self, paragraph: usize, offset: usize, value: &str,
+    ) -> &[word_runs::RubyTarget] {
+        let start = self.0.partition_point(|line| line.paragraph < paragraph);
+        self.0.get(start.saturating_add(offset))
+            .filter(|line| line.paragraph == paragraph && line.text == value)
+            .map_or(&[], |line| line.ruby.as_slice())
+    }
+
     pub(super) fn ruby_at(&self, cursor: Cursor) -> Option<&str> {
         self.ruby_run_at(cursor).map(|ruby| ruby.reading.as_str())
     }
