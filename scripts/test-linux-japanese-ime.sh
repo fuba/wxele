@@ -42,6 +42,24 @@ compose_tokyo
 keys F2
 compose_tokyo
 xdotool type --delay 100 '123'
+keys Return ctrl+Home Down Right F2 equal
+# Commit the conversion, then accept the function while Anthy is still on.
+fcitx5-remote -s anthy
+sleep 0.4
+keys g o u k e i space Return
+keys Tab
+fcitx5-remote -c
+xdotool type --delay 120 'A4,77)'
+keys Return F2
+# Start with a full-width equals and commit hiragana without conversion.
+printf '＝' | xclip -selection clipboard -silent 2>"$scratch/clip.log"
+keys ctrl+v
+fcitx5-remote -s anthy
+sleep 0.4
+keys h e i k i n n Return
+keys Tab
+fcitx5-remote -c
+xdotool type --delay 120 'A4,77)'
 keys Return ctrl+s
 for attempt in {1..60}; do
     [[ -s $scratch/book.xlsx ]] && break
@@ -55,6 +73,8 @@ values = {key: cell["input"] for key, cell in cells.items()}
 print(values)
 assert values["A1"] == "開始日"
 assert [values.get(f"A{i}") for i in range(2, 5)] == ["東京", "東京", "123"]
+assert values["B2"] == "=SUM(A4,77)" and cells["B2"]["value"] == "200"
+assert values["B3"] == "=AVERAGE(A4,77)" and cells["B3"]["value"] == "100"
 PY
 
 # Start with a saved workbook and correct an existing name before applying

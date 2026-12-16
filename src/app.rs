@@ -75875,13 +75875,13 @@ impl App {
                     && (inline || self.formula_edit_origin.is_some() || !input_unchanged);
                 // Keep completion at the right edge while editing a formula. Adjacent
                 // aggregate actions commit the draft before starting a new calculation.
-                let editing_formula = pending_input && formula_value.starts_with('=');
                 let functions = if pending_input {
                     formula_guide::suggestions(formula_value, self.formula_cursor)
                 } else {
                     Vec::new()
                 };
                 let completion = functions.first().copied();
+                let editing_formula = completion.is_some() || (pending_input && formula_value.starts_with('='));
                 let text_cell = active_cell_in_filter
                     .then(|| self.formula_ruby_cell(sheet))
                     .flatten();

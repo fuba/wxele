@@ -162,11 +162,11 @@ use iced::widget::text_input::cursor::State;
 // on input or save: the same strings can be workbook-defined names.
 fn japanese_functions(term: &str) -> &'static [&'static str] {
     match term {
-        "合計" | "合算" => &["SUM", "SUMIF", "SUMIFS", "SUBTOTAL"],
+        "ごうけい" | "合計" | "合算" => &["SUM", "SUMIF", "SUMIFS", "SUBTOTAL"],
         "条件合計" => &["SUMIF", "SUMIFS"],
         "小計" => &["SUBTOTAL", "AGGREGATE"],
-        "平均" => &["AVERAGE", "AVERAGEIF", "AVERAGEIFS"],
-        "件数" | "個数" => &["COUNTA", "COUNT", "COUNTIF", "COUNTIFS", "COUNTBLANK"],
+        "へいきん" | "平均" => &["AVERAGE", "AVERAGEIF", "AVERAGEIFS"],
+        "けんすう" | "件数" | "個数" => &["COUNTA", "COUNT", "COUNTIF", "COUNTIFS", "COUNTBLANK"],
         "最大" | "最大値" => &["MAX", "MAXIFS"],
         "最小" | "最小値" => &["MIN", "MINIFS"],
         "中央値" => &["MEDIAN"],
@@ -176,26 +176,26 @@ fn japanese_functions(term: &str) -> &'static [&'static str] {
         "四捨五入" => &["ROUND", "MROUND"],
         "切り上げ" | "切上げ" => &["ROUNDUP", "CEILING.MATH"],
         "切り捨て" | "切捨て" => &["ROUNDDOWN", "FLOOR.MATH", "INT"],
-        "返済額" | "支払額" => &["PMT", "PPMT", "IPMT"],
+        "へんさいがく" | "返済額" | "支払額" => &["PMT", "PPMT", "IPMT"],
         "利率" | "金利" => &["RATE"],
         "減価償却" => &["SLN", "DDB", "SYD"],
-        "検索" => &["XLOOKUP", "VLOOKUP", "HLOOKUP", "MATCH"],
+        "けんさく" | "検索" => &["XLOOKUP", "VLOOKUP", "HLOOKUP", "MATCH"],
         "抽出" => &["FILTER", "UNIQUE"],
         "並べ替え" => &["SORT", "SORTBY"],
         "ふりがな" | "フリガナ" | "読み" | "ルビ" => &["PHONETIC"],
         "半角" => &["ASC"],
         "全角" => &["DBCS"],
-        "文字数" => &["LEN"],
-        "今日" | "本日" => &["TODAY"],
+        "もじすう" | "文字数" => &["LEN"],
+        "きょう" | "今日" | "本日" => &["TODAY"],
         "現在日時" => &["NOW"],
-        "月末" => &["EOMONTH"],
+        "げつまつ" | "月末" => &["EOMONTH"],
         "営業日" => &["WORKDAY", "NETWORKDAYS", "WORKDAY.INTL", "NETWORKDAYS.INTL"],
         _ => &[],
     }
 }
 
 fn split(input: &str, cursor: Option<State>) -> Option<(&str, &str, &str)> {
-    if !input.starts_with('=') {
+    if !input.starts_with(['=', '＝']) {
         return None;
     }
     let left = match cursor {
@@ -203,10 +203,16 @@ fn split(input: &str, cursor: Option<State>) -> Option<(&str, &str, &str)> {
         Some(State::Index(i)) => prefix(input, i),
         None => input,
     };
-    let start = left.trim_end_matches(|c: char| c.is_alphabetic() || c == '.');
+    let start = left.trim_end_matches(|c: char| c.is_alphabetic() || matches!(c, '.' | '．'));
+    // Only offer a full-width equals shortcut at the very start. A committed
+    // text cell, quoted literal or earlier expression must stay untouched.
+    if input.starts_with('＝') && start != "＝" {
+        return None;
+    }
     let token = &left[start.len()..];
+    let start = if start == "＝" { "=" } else { start };
     let right = &input[left.len()..];
-    let rest = right.trim_start_matches(|c: char| c.is_alphabetic() || c == '.');
+    let rest = right.trim_start_matches(|c: char| c.is_alphabetic() || matches!(c, '.' | '．'));
     if rest.starts_with('(') {
         return Some((start, token, rest));
     }
@@ -231,9 +237,20 @@ pub(super) fn suggestions(input: &str, cursor: Option<State>) -> Vec<&'static st
     {
         return vec![];
     }
-    if !token.is_ascii() {
+    let folded;
+    let token = if token.is_ascii() {
+        token
+    } else if token.chars().all(|c| c.is_ascii() || matches!(c, 'Ａ'..='Ｚ' | 'ａ'..='ｚ' | '．')) {
+        folded = token.chars().map(|c| {
+            if c.is_ascii() { c } else { char::from_u32(c as u32 - 0xfee0).unwrap() }
+        }).collect::<String>();
+        if folded.len() < 2 {
+            return vec![];
+        }
+        &folded
+    } else {
         return japanese_functions(token).to_vec();
-    }
+    };
     let mut names: Vec<_> = FUNCTION_GUIDES
         .iter()
         .map(|pair| pair.0)
@@ -368,4 +385,19 @@ fn japanese_terms_complete_only_at_formula_boundaries() {
     assert_eq!(hint("=PMT(A1,A2,").unwrap().0, "PMT  現在価値");
     assert_eq!(hint("=NPV(A1,B1,C1,").unwrap().0, "NPV  値3");
     assert_eq!(hint("=STDEV.S(B1,C1,").unwrap().0, "STDEV.S  数値3");
+}
+
+#[test]
+fn ime_shortcuts_fold_only_the_function_being_completed() {
+    for input in ["＝合計", "＝ごうけい", "=Ｓｕ", "＝ＳＵＭ"] {
+        assert_eq!(suggestions(input, None)[0], "SUM");
+        assert_eq!(complete(input, None, "SUM").unwrap(), ("=SUM(".into(), 5));
+    }
+    assert_eq!(suggestions("=ceiling．ｍ", None), ["CEILING.MATH"]);
+    let draft = r#"=IF(A1="＝ＡＢ",へいきん"#;
+    assert_eq!(suggestions(draft, None)[0], "AVERAGE");
+    assert_eq!(complete(draft, None, "AVERAGE").unwrap().0, r#"=IF(A1="＝ＡＢ",AVERAGE("#);
+    for text in ["＝Ｓ", "＝メモ+合計", "＝商品名", "＝東京!合計", "ＳＵＭ"] {
+        assert!(suggestions(text, None).is_empty(), "{text}");
+    }
 }
