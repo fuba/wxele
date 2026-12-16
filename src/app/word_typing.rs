@@ -112,6 +112,9 @@ impl App {
                 self.word_typing_style = None;
             }
             self.editor.perform(action);
+            if selection_action && self.editor.cursor() != before {
+                self.tabs[self.active].last_grouped_edit = None;
+            }
             self.sync_paragraph_format();
             if selection_action {
                 self.sync_word_ruby_after_move(before);
@@ -234,7 +237,7 @@ impl App {
                 format.pagination.keep_lines = false;
             }
         }
-        self.checkpoint(group);
+        self.checkpoint_with_body_cursor(group, Some(cursor));
         self.tabs[self.active].doc = next;
         if paragraph_break {
             self.word_typing_style = Some(style);
@@ -264,6 +267,59 @@ mod tests {
     fn action(app: &mut App, action: text_editor::Action) {
         let _ = app.update(Message::Editor(action));
     }
+    #[test]
+    fn undo_keeps_the_first_typing_position_and_separates_caret_moves() {
+        use text_editor::{Action, Edit, Motion};
+        let mut app = app("表紙\n東京😀\n末尾");
+        action(&mut app, Action::Move(Motion::DocumentEnd));
+        let start = app.editor.cursor();
+        for ch in ['甲', '乙'] {
+            action(&mut app, Action::Edit(Edit::Insert(ch)));
+        }
+        assert_eq!(app.tabs[0].undo.len(), 1);
+        let end = app.editor.cursor();
+        action(&mut app, Action::Move(Motion::Left));
+        let middle = app.editor.cursor();
+        action(&mut app, Action::Edit(Edit::Insert('中')));
+        let inserted = app.editor.cursor();
+        assert_eq!(app.doc().text(), "表紙\n東京😀\n末尾甲中乙");
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.editor.cursor(), middle);
+        assert_eq!(app.doc().text(), "表紙\n東京😀\n末尾甲乙");
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.editor.cursor(), inserted);
+        let _ = app.update(Message::Undo);
+        action(&mut app, Action::Move(Motion::DocumentEnd));
+        assert_eq!(app.editor.cursor(), end);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.editor.cursor(), start);
+        assert_eq!(app.doc().text(), "表紙\n東京😀\n末尾");
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.editor.cursor(), end);
+    }
+
+    #[test]
+    fn undo_restores_reverse_multiline_selection_after_paste() {
+        use text_editor::{Action, Edit, Motion};
+        let mut app = app("案内\n東京😀\nHà Nội");
+        action(&mut app, Action::Move(Motion::DocumentEnd));
+        action(&mut app, Action::Select(Motion::Home));
+        action(&mut app, Action::Select(Motion::Left));
+        action(&mut app, Action::Select(Motion::Left));
+        let selected = app.editor.cursor();
+        let range = app.word_text_selection().unwrap();
+        assert_eq!(&app.doc().text()[range.clone()], "😀\nHà Nội");
+        action(&mut app, Action::Edit(Edit::Paste(Arc::new("支店".into()))));
+        let after = app.editor.cursor();
+        assert_eq!(app.doc().text(), "案内\n東京支店");
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.editor.cursor(), selected);
+        assert_eq!(app.word_text_selection(), Some(range));
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.editor.cursor(), after);
+        assert!(app.word_text_selection().is_none());
+    }
+
     fn glyphs(app: &App) -> Vec<crate::layout::Glyph> {
         crate::layout::pages(app.doc(), &mut crate::layout::TextEngine::default())
             .unwrap()

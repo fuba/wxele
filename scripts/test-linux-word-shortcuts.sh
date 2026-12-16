@@ -26,6 +26,23 @@ key() {
     xdotool key --delay 90 "$1"
     sleep 0.3
 }
+# Replace a reverse selection away from the document start. Undo must
+# restore the selection, and redo must leave the caret after the new text.
+key ctrl+Home
+key Down
+key End
+key shift+Home
+printf '営業部の皆様😀' | xclip -selection clipboard -silent 2>"$scratch/clipboard.log"
+sleep .2
+key ctrl+v
+key ctrl+z
+key ctrl+c
+timeout 3 xclip -selection clipboard -o | grep -Fx 'お取引先各位'
+key ctrl+y
+key shift+Home
+key ctrl+c
+timeout 3 xclip -selection clipboard -o | grep -Fx '営業部の皆様😀'
+key ctrl+z
 key ctrl+Home
 key shift+End
 key ctrl+b

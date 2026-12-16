@@ -33917,13 +33917,15 @@ mod format_editor_tests {
         assert_eq!(selected, "日本 ".len().."日本 日本".len());
         let old = app.doc().word_document_xml.clone();
         let _ = app.update(Message::Bold);
-        assert_eq!(app.word_text_selection(), Some(selected));
+        assert_eq!(app.word_text_selection(), Some(selected.clone()));
         let changed = app.doc().word_document_xml.clone();
         assert_ne!(changed, old);
         let _ = app.update(Message::Undo);
         assert_eq!(app.doc().word_document_xml, old);
+        assert_eq!(app.word_text_selection(), Some(selected.clone()));
         let _ = app.update(Message::Redo);
         assert_eq!(app.doc().word_document_xml, changed);
+        assert_eq!(app.word_text_selection(), Some(selected));
     }
     #[test]
     fn word_ribbon_saves_a_double_wave_on_only_the_selected_text() {
@@ -34482,9 +34484,16 @@ mod format_editor_tests {
         assert!(xml.contains("<w:t>保持🦀</w:t>"));
         assert!(xml.contains("<w:i"));
         let _ = app.update(Message::Undo);
-        // Both keystrokes belong to the same grouped editing action.
+        // Moving to the other end of the document starts a new undo group.
+        assert_eq!(app.doc().text(), "XA保持🦀Z");
+        let middle = app.doc().word_document_xml.clone();
+        assert!(middle.as_ref().unwrap().contains("<w:i"));
+        let _ = app.update(Message::Undo);
         assert_eq!(app.doc().text(), "A保持🦀Z");
         assert_eq!(app.doc().word_document_xml, original);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.doc().word_document_xml, middle);
+        assert_eq!(app.doc().text(), "XA保持🦀Z");
         let _ = app.update(Message::Redo);
         assert_eq!(app.doc().word_document_xml, changed);
         assert_eq!(app.doc().text(), "XA保持🦀ZY");
@@ -45950,7 +45959,7 @@ struct Snapshot {
     word_parts: std::collections::BTreeMap<String, Vec<u8>>,
     clipboard_state: Option<(String, crate::sheet_clipboard::CopyBuffer)>,
     active_sheet: Option<usize>,
-    word_table_cursor: Option<text_editor::Cursor>,
+    word_body_cursor: Option<text_editor::Cursor>,
     restore_sheet_selection: bool,
     restore_sheet_tab_view: bool,
     sheet_view_offset: Option<(u32, u32)>,
@@ -46053,7 +46062,7 @@ impl Tab {
             word_parts: self.doc.word_parts.clone(),
             clipboard_state: None,
             active_sheet: None,
-            word_table_cursor: None,
+            word_body_cursor: None,
             restore_sheet_selection: false,
             restore_sheet_tab_view: false,
             sheet_view_offset: None,
@@ -49603,8 +49612,18 @@ impl App {
         }
     }
     fn checkpoint(&mut self, group: bool) {
+        let cursor = matches!(self.doc().content, Content::Text(_)).then(|| self.editor.cursor());
+        self.checkpoint_with_body_cursor(group, cursor);
+    }
+
+    fn checkpoint_with_body_cursor(&mut self, group: bool, cursor: Option<text_editor::Cursor>) {
         self.word_picture_panel = None;
-        self.tabs[self.active].checkpoint(group)
+        let tab = &mut self.tabs[self.active];
+        tab.checkpoint(group);
+        if let Some(cursor) = cursor && let Some(snapshot) = tab.undo.last_mut() {
+            // A run of continuous typing shares the position before its first edit.
+            snapshot.word_body_cursor.get_or_insert(cursor);
+        }
     }
     fn checkpoint_sheet_selection(&mut self) {
         self.checkpoint(false);
@@ -56976,8 +56995,8 @@ impl App {
                             .collect::<Vec<_>>(),
                         _ => vec![],
                     };
-                    if s.word_table_cursor.is_some() {
-                        current.word_table_cursor = Some(self.editor.cursor());
+                    if s.word_body_cursor.is_some() {
+                        current.word_body_cursor = Some(self.editor.cursor());
                     }
                     if s.restore_sheet_selection {
                         current.restore_sheet_selection = true;
@@ -57161,7 +57180,7 @@ impl App {
                     } else {
                         self.clear_preview_pages();
                     }
-                    if let Some(cursor) = s.word_table_cursor {
+                    if let Some(cursor) = s.word_body_cursor {
                         self.editor.move_to(cursor);
                         self.sync_paragraph_format();
                         self.sync_word_ruby();
@@ -62147,9 +62166,6 @@ impl App {
                 match selected {
                     Ok(Some(rows)) if rows.iter().any(|(_, previous)| *previous != value) => {
                         self.checkpoint(false);
-                        if let Some(snapshot) = self.tabs[self.active].undo.last_mut() {
-                            snapshot.word_table_cursor = Some(self.editor.cursor());
-                        }
                         if let Content::Text(paragraphs) = &mut self.doc_mut().content {
                             for (anchor, previous) in rows {
                                 if previous != value {
