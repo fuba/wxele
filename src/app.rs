@@ -20238,6 +20238,38 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn word_table_copy_preserves_ruby_across_runs_after_emoji() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let _ = app.update(Message::InsertWordTable);
+        let _ = app.update(Message::WordTableCellFocus(1));
+        let _ = app.update(Message::WordTableCellInput(1, "😀鉛筆<&".into()));
+        let start = app.doc().text().find("鉛筆").unwrap();
+        let end = start + "鉛筆".len();
+        formats::word_selection::edit(app.doc_mut(), start + "鉛".len()..end, |s| {
+            s.italic = true;
+            s.color = [204, 51, 34];
+        }).unwrap();
+        formats::word_selection::edit_ruby_reading(app.doc_mut(), start..end, Some("えんぴつ")).unwrap();
+        let (text, html) = app.word_table_clipboard(1).unwrap();
+        assert!(text.starts_with("😀鉛筆<&"));
+        assert!(!text.contains("えんぴつ"));
+        let mut book = Document::new(Kind::Spreadsheet);
+        crate::sheet_clipboard::paste_text_with_html(&mut book, 0, (1, 1), &text, Some(&html), None).unwrap();
+        book.recalculate();
+        let Content::Sheets(sheets) = &book.content else { unreachable!() };
+        let cell = sheets[0].cell(1, 1).unwrap();
+        assert_eq!(cell.display, "😀鉛筆<&");
+        assert_eq!(cell.phonetic_runs.len(), 1);
+        let ruby = &cell.phonetic_runs[0];
+        assert_eq!((ruby.start, ruby.end, ruby.text.as_str()), (2, 4, "えんぴつ"));
+        assert!(cell.rich_text_runs.iter().any(|run| {
+            run.range.contains(&"😀鉛".len()) && run.italic == Some(true)
+                && run.color == Some([204, 51, 34])
+        }));
+    }
+
+    #[test]
     fn word_table_range_paste_preserves_neighbors_and_undoes_in_one_step() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));

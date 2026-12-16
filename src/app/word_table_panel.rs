@@ -274,6 +274,7 @@ impl App {
             return Err("空の表や10万セルを超える表はコピーできません".into());
         }
         let mut text = String::new();
+        let rich = formats::word_runs::read(self.doc(), parts)?;
         let mut html = String::from(r#"<table data-wxele-copy="word">"#);
         for (index, row) in table.rows.iter().enumerate() {
             if index > 0 {
@@ -282,13 +283,13 @@ impl App {
             html.push_str("<tr>");
             // Keep covered positions empty so a rectangular paste aligns later columns.
             let mut values = vec![String::new(); width];
-            let mut spans = vec![Some((1, 1)); width];
+            let mut spans = vec![Some((1, 1, 0..0)); width];
             for cell in &row.cells {
                 let covered = spans.get_mut(cell.column..cell.column + cell.span)
                     .ok_or("表の列が見つかりません")?;
                 covered.fill(None);
                 if !cell.continuation {
-                    covered[0] = Some((cell.row_span, cell.span));
+                    covered[0] = Some((cell.row_span, cell.span, cell.paragraphs.clone()));
                 }
             }
             for cell in row.cells.iter().filter(|cell| !cell.continuation) {
@@ -301,13 +302,13 @@ impl App {
                     text.push('\t');
                 }
                 text.push_str(&crate::sheet_clipboard::field_text(value));
-                let Some((rows, cols)) = spans[column] else { continue };
+                let Some((rows, cols, range)) = spans[column].take() else { continue };
                 html.push_str(&format!(
-                    r#"<td rowspan="{rows}" colspan="{cols}" data-wxele-text-format="General">"#
+                    r#"<td rowspan="{rows}" colspan="{cols}" data-wxele-text-format="General""#
                 ));
-                html.push_str(&value.replace('&', "&amp;").replace('<', "&lt;")
-                    .replace('>', "&gt;").replace('\n', "<br>"));
-                html.push_str("</td>");
+                crate::sheet_clipboard::append_word_cell(
+                    &mut html, value, &parts[range.clone()], &rich[range],
+                )?;
             }
             html.push_str("</tr>");
         }

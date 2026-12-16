@@ -2201,12 +2201,6 @@ impl CopyBuffer {
         &self.text
     }
     pub fn html(&self, token: &str) -> String {
-        fn escape(s: &str) -> String {
-            s.replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;")
-        }
         fn write_cell_text(html: &mut String, cell: &Cell) {
             use unicode_segmentation::UnicodeSegmentation;
 
@@ -3794,6 +3788,85 @@ fn clipboard_cell(
         }
     }
     Some(imported)
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn append_word_font(html: &mut String, style: &Style) {
+    let mut css = clipboard_font_css(style);
+    append_clipboard_font_family(&mut css, &style.font);
+    let _ = write!(html, " style=\"{}\" data-wxele-font=\"{}\"", escape(&css), escape(&style.font));
+    append_clipboard_font_language(html, style);
+}
+
+// Word indexes paragraph runs in UTF-8 bytes. Build the HTML around the original
+// slices and let clipboard_cell count UTF-16 units only once, at import.
+pub(crate) fn append_word_cell(
+    html: &mut String,
+    value: &str,
+    paragraphs: &[Paragraph],
+    spans: &[Vec<formats::word_runs::Span>],
+) -> Result<()> {
+    use formats::word_runs::RubyAlignment;
+    let mut runs = Vec::new();
+    let mut offset = 0;
+    let mut cursor = 0;
+    let mut body = String::new();
+    let plain = |s: &str| escape(s).replace('\n', "<br>");
+    for (paragraph, line) in paragraphs.iter().zip(spans) {
+        for span in line {
+            let range = offset + span.range.start..offset + span.range.end;
+            let style = &span.style;
+            if !range.is_empty() {
+                runs.push(CellTextRun {
+                    range: range.clone(),
+                    font: Some(style.font.clone()),
+                    text_language: style.text_language.clone(),
+                    font_charset: style.font_charset,
+                    size: Some(style.size),
+                    color: Some(style.color),
+                    bold: Some(style.bold),
+                    italic: Some(style.italic),
+                    strike: Some(style.strike || span.double_strike),
+                    underline: Some(style.underline.clone()),
+                    script: None,
+                });
+            }
+            let Some(ruby) = &span.ruby else { continue };
+            let end = range.start + ruby.base_bytes;
+            let prefix = value.get(cursor..range.start).ok_or("ルビの位置が不正です")?;
+            let base = value.get(range.start..end).ok_or("ルビの範囲が不正です")?;
+            let alignment = match ruby.alignment {
+                RubyAlignment::Left | RubyAlignment::LineLeft | RubyAlignment::Start => "left",
+                RubyAlignment::DistributeLetter | RubyAlignment::DistributeSpace => "distributed",
+                _ => "center",
+            };
+            let _ = write!(body, "{}<ruby>{}<rt data-wxele-ruby-align=\"{alignment}\"", plain(prefix), plain(base));
+            let mut font = ruby.style.clone().unwrap_or_else(|| style.clone());
+            font.size = ruby.size.unwrap_or_else(|| default_ruby_size(style.size));
+            append_word_font(&mut body, &font);
+            let _ = write!(body, ">{}</rt></ruby>", plain(&ruby.reading));
+            cursor = end;
+        }
+        offset += paragraph.text.len() + 1;
+    }
+    if let Some(style) = spans.iter().flatten().next().map(|s| &s.style) {
+        append_word_font(html, style);
+    }
+    if valid_clipboard_text_runs(value, &runs) && runs.len() > 1 {
+        let encoded = serde_json::to_string(&runs).map_err(|e| e.to_string())?;
+        let _ = write!(html, " data-wxele-rich-text=\"{}\"", escape(&encoded));
+    }
+    html.push('>');
+    html.push_str(&body);
+    html.push_str(&plain(&value[cursor..]));
+    html.push_str("</td>");
+    Ok(())
 }
 
 // Reject a lossy transfer before replacing the user's clipboard.

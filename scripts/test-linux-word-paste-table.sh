@@ -294,13 +294,26 @@ CHECK_COPY
             # Paste across processes so this also tests the native HTML clipboard.
             (
                 target="$scratch/return.xlsx"
-                cp "$scratch/table.xlsx" "$target"
+                # Distinguish the pasted reading from the original in the PDF.
+                python3 - "$scratch/table.xlsx" "$target" <<'RETURN_BOOK'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as src, zipfile.ZipFile(sys.argv[2], "w") as dst:
+    for entry in src.infolist():
+        data = src.read(entry)
+        if entry.filename == "xl/worksheets/wxele-sheet1.xml":
+            data = data.replace("えんぴつ".encode(), "もとのよみ".encode())
+            data = data.replace(b"</cols>", b'<col min="5" max="5" width="20" customWidth="1"/></cols>')
+        dst.writestr(entry, data)
+RETURN_BOOK
                 launch "$target" 挿入
                 trap 'kill "$app" 2>/dev/null || true; wait "$app" || true' EXIT
                 xdotool key --delay 130 ctrl+Home Right Right Right ctrl+v
                 sleep 1
                 save_changed_workbook "$target"
-                python3 - "$target" <<'CHECK_XLSX'
+                "$binary" --export-print "$target" "$scratch/return.pdf"
+                python3 - "$target" "$scratch/return.pdf" <<'CHECK_XLSX'
+from pathlib import Path
+import runpy
 import sys, zipfile
 from xml.etree import ElementTree as ET
 with zipfile.ZipFile(sys.argv[1]) as z:
@@ -317,6 +330,20 @@ row = next(key[1:] for key, text in cells.items() if key.startswith("E") and tex
 assert cells["G" + row] == "015"
 assert cells["G" + str(int(row) + 1)] == "024"
 assert "明細102" in [v for k, v in cells.items() if k.startswith("E")]
+item = sheet.find(".//{*}c[@r='E2']")
+rich = strings[int(item.findtext("{*}v"))] if item.get("t") == "s" else item.find("{*}is")
+phonetic = rich.find("{*}rPh")
+assert phonetic is not None, ET.tostring(rich, encoding="unicode")
+assert (phonetic.get("sb"), phonetic.get("eb"), phonetic.findtext("{*}t")) == ("2", "4", "えんぴつ")
+pen = next((run for run in rich.findall("{*}r") if run.findtext("{*}t") == "筆"), None)
+assert pen is not None, ET.tostring(rich, encoding="unicode")
+assert pen.find("{*}rPr/{*}i") is not None, ET.tostring(pen, encoding="unicode")
+assert pen.find("{*}rPr/{*}color").get("rgb", "").upper().endswith("CC3322")
+pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"](Path(sys.argv[2]))
+printed = ["".join(op for op in page if isinstance(op, str)) for page in pages]
+assert any("えんぴつ" in page and "鉛筆" in page for page in printed), [p[:140] for p in printed]
+print("Verified printed reading from the pasted table")
+print("Verified ruby after emoji and italic red text in E2")
 print("Verified Word table pasted into saved XLSX")
 CHECK_XLSX
             )
