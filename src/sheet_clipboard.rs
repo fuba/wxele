@@ -397,24 +397,11 @@ impl CopyBuffer {
         axis: crate::sheet_edit::Axis,
         targets: impl IntoIterator<Item = u32>,
     ) -> Result<Vec<(u32, f32)>> {
-        use crate::sheet_edit::{Axis::{Column, Row}, sheet_dimension_size_range};
-        let (sizes, label) = match axis {
-            Row => (&self.row_heights, "行高"),
-            Column => (&self.column_widths, "列幅"),
+        let sizes = match axis {
+            crate::sheet_edit::Axis::Row => &self.row_heights,
+            crate::sheet_edit::Axis::Column => &self.column_widths,
         };
-        let mut updates = Vec::new();
-        for (target, &size) in targets.into_iter().zip(sizes.iter().cycle()) {
-            let (current, automatic) = match axis {
-                Row => (sheet.row_height(target), sheet.row_height_is_automatic(target)),
-                Column => (sheet.stored_column_width(target), sheet.automatic_column_widths.contains_key(&target)),
-            };
-            if size == 0. || current == 0. { continue; }
-            if !sheet_dimension_size_range(axis).contains(&size) {
-                return Err(format!("コピー元に設定可能な範囲外の{label}があります"));
-            }
-            if current != size || automatic { updates.push((target, size)); }
-        }
-        Ok(updates)
+        dimension_updates(sheet, axis, targets, sizes)
     }
 
     pub(crate) fn paste_part(
@@ -427,6 +414,44 @@ impl CopyBuffer {
     ) -> Result<Option<PrintArea>> {
         PartialSource::Cells(self, part).apply(document, sheet, selection, visible_rows)
     }
+}
+
+pub(crate) fn clipboard_dimensions(
+    text: &str,
+    html: &str,
+    axis: crate::sheet_edit::Axis,
+) -> Option<Vec<f32>> {
+    let rows = rectangular_text(text).ok()?;
+    let table = clipboard_table(html, &rows)?;
+    let sizes = match axis {
+        crate::sheet_edit::Axis::Column => table.widths?,
+        crate::sheet_edit::Axis::Row => table.row_layouts.iter()
+            .map(|row| f32::from(row.height) / 20.).collect(),
+    };
+    sizes.iter().any(|&size| size > 0.).then_some(sizes)
+}
+
+pub(crate) fn dimension_updates(
+    sheet: &Sheet,
+    axis: crate::sheet_edit::Axis,
+    targets: impl IntoIterator<Item = u32>,
+    sizes: &[f32],
+) -> Result<Vec<(u32, f32)>> {
+    use crate::sheet_edit::{Axis::{Column, Row}, sheet_dimension_size_range};
+    let label = match axis { Row => "行高", Column => "列幅" };
+    let mut updates = Vec::new();
+    for (target, &size) in targets.into_iter().zip(sizes.iter().cycle()) {
+        let (current, automatic) = match axis {
+            Row => (sheet.row_height(target), sheet.row_height_is_automatic(target)),
+            Column => (sheet.stored_column_width(target), sheet.automatic_column_widths.contains_key(&target)),
+        };
+        if size == 0. || current == 0. { continue; }
+        if !sheet_dimension_size_range(axis).contains(&size) {
+            return Err(format!("コピー元に設定可能な範囲外の{label}があります"));
+        }
+        if current != size || automatic { updates.push((target, size)); }
+    }
+    Ok(updates)
 }
 
 pub(crate) fn paste_plain_transposed(

@@ -399,6 +399,30 @@ CHECK_XLSX
                     (set -C
                      cat "$target" >"$WXELE_EDITED_TABLE_DIR/returned-${book##*.}.xlsx")
                 fi
+                if [[ $2 == grow ]]; then
+                    # Normal paste left the original column widths alone. Apply
+                    # widths at E1, then heights at row 4, through Paste Special.
+                    xdotool key --delay 160 ctrl+Home Right Right Right ctrl+alt+v
+                    xdotool key --delay 160 Down Return sleep .5
+                    xdotool key --delay 160 ctrl+Home Down Down Down ctrl+alt+v
+                    xdotool key --delay 160 Down Down Return sleep .5
+                    save_changed_workbook "$target"
+                    python3 - "$target" <<'CHECK_SIZES'
+import sys, zipfile
+from xml.etree import ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as z:
+    sheet = ET.fromstring(z.read("xl/worksheets/wxele-sheet1.xml"))
+widths = {i: float(c.get("width")) for c in sheet.findall("./{*}cols/{*}col")
+          for i in range(int(c.get("min")), int(c.get("max")) + 1)}
+assert all(i in widths for i in (5, 6, 7)), widths
+assert abs(widths[6] - widths[7]) < 0.5 and 1.9 < widths[5] / widths[6] < 2.1, widths
+for row in ("3", "6"):
+    element = sheet.find(f".//{{*}}row[@r='{row}']")
+    assert float(element.get("ht", "0")) == 72, (row, element.attrib)
+assert sheet.findtext(".//{*}c[@r='C2']/{*}f") == "B2*120"
+print("Verified separate column and row paste from Word", widths)
+CHECK_SIZES
+                fi
             )
             xdotool windowfocus --sync "$window"
         fi

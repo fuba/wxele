@@ -632,15 +632,17 @@ mod format_editor_tests {
         let _ = app.update(Message::Copy);
         let _ = app.update(Message::Select(2, 1));
         let menu = items(&app, true);
-        assert_eq!(menu.len(), base.len() + 8);
+        assert_eq!(menu.len(), base.len() + 6);
         assert_eq!(menu[14], (C::PasteLayout, true));
         assert_eq!(menu[13], (C::PasteHeights, true));
         assert_eq!(menu[12], (C::PasteWidths, true));
-        assert_eq!(&base[3..7], &[
+        assert_eq!(&base[3..9], &[
             (C::Paste, true),
             (C::PasteValues, true),
             (C::PasteNonBlankValues, true),
             (C::PasteTransposedValues, true),
+            (C::PasteWidths, true),
+            (C::PasteHeights, true),
         ]);
         assert_eq!(menu[11], (C::PasteTransposedValues, true));
         assert_eq!(menu[10], (C::PasteNonBlankValues, true));
@@ -667,6 +669,7 @@ mod format_editor_tests {
         let mut cut_menu = base;
         cut_menu.retain(|item| !matches!(
             item.0, C::PasteValues | C::PasteNonBlankValues | C::PasteTransposedValues
+                | C::PasteWidths | C::PasteHeights
         ));
         assert_eq!(items(&app, true), cut_menu);
     }
@@ -2058,9 +2061,12 @@ mod format_editor_tests {
                     &ss[0], GridContextTarget::Dimension(axis, index), true,
                 ).commands;
                 let base = if axis == Axis::Row { 9 } else { 10 };
-                assert_eq!(commands.len(), base + usize::from(!app.doc().read_only));
-                assert_eq!(commands.contains(&(C::FreezeThrough, true)), !app.doc().read_only);
-                assert_eq!(commands.last().unwrap().0, C::ToggleGroup);
+                let editable = !app.doc().read_only;
+                let paste = if axis == Axis::Row { C::PasteHeights } else { C::PasteWidths };
+                assert_eq!(commands.len(), base + 2 * usize::from(editable));
+                assert_eq!(commands.contains(&(C::FreezeThrough, true)), editable);
+                assert_eq!(commands.contains(&(paste, true)), editable);
+                assert_eq!(commands[base + usize::from(editable) - 1].0, C::ToggleGroup);
                 commands.contains(&(C::InsertFormulas, true))
             };
             assert!(!open(&mut app, 1));
@@ -20267,6 +20273,26 @@ mod format_editor_tests {
         assert_eq!(head.height, 24.);
         assert!(!detail.header && !detail.exact && detail.cant_split);
         assert_eq!(detail.height, 72.);
+        use crate::sheet_clipboard::clipboard_dimensions;
+        use crate::sheet_edit::Axis::{Column, Row};
+        let widths = clipboard_dimensions(&text, &html, Column).unwrap();
+        let heights = clipboard_dimensions(&text, &html, Row).unwrap();
+        assert_eq!(widths, [150., 50.]);
+        assert_eq!(heights, [24., 72.]);
+        assert!(clipboard_dimensions("別の表", &html, Row).is_none());
+        let _ = app.update(Message::New(Kind::Spreadsheet));
+        app.select_cells((2, 2), (2, 2));
+        app.paste_dimensions(Column, None, &widths);
+        app.paste_dimensions(Row, None, &heights);
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert_eq!(sheets[0].stored_column_width(2), 150.);
+        assert_eq!(sheets[0].stored_column_width(3), 50.);
+        assert_eq!(sheets[0].row_height(2), 24.);
+        assert_eq!(sheets[0].row_height(3), 72.);
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert!(!sheets[0].heights.contains_key(&3));
+        assert_eq!(sheets[0].stored_column_width(2), 150.);
     }
 
     #[test]
@@ -48382,19 +48408,21 @@ impl App {
                 (C::PasteValues, true),
                 (C::PasteNonBlankValues, true),
                 (C::PasteTransposedValues, true),
+                (C::PasteWidths, sheet.can_format_dimension(crate::sheet_edit::Axis::Column)),
+                (C::PasteHeights, sheet.can_format_dimension(crate::sheet_edit::Axis::Row)),
             ]);
         }
         if editable && let GridContextTarget::Dimension(axis, index) = target {
             let frozen = sheet.frozen_panes.unwrap_or_default();
             let limits = self.doc().sheet_cell_limits();
             if self.cell_clipboard_available()
-                && self.sheet_clipboard.as_ref().is_some_and(|(_, _, buffer)| !buffer.cut)
+                && self.sheet_clipboard.as_ref().is_none_or(|(_, _, buffer)| !buffer.cut)
             {
                 let paste = match axis {
                     crate::sheet_edit::Axis::Column => C::PasteWidths,
                     crate::sheet_edit::Axis::Row => C::PasteHeights,
                 };
-                commands.push((paste, true));
+                commands.push((paste, sheet.can_format_dimension(axis)));
             }
             let (split, limit) = match axis {
                 crate::sheet_edit::Axis::Row => (frozen.0, limits.0),
@@ -56305,7 +56333,8 @@ impl App {
                     }
                     let current = self.native_clipboard.as_mut().and_then(|clipboard| {
                         let text = clipboard.get().text().ok()?;
-                        let html = self.sheet_clipboard.as_ref().and_then(|_| clipboard.get().html().ok());
+                        let html = (self.sheet_clipboard.is_some() || matches!(message, Message::PasteDimension(..)))
+                            .then(|| clipboard.get().html().ok()).flatten();
                         Some((text, html))
                     });
                     let matches = self.sheet_clipboard.as_ref().is_some_and(|(_, token, buffer)| {
@@ -56313,6 +56342,18 @@ impl App {
                     });
                     if !matches {
                         self.sheet_clipboard = None;
+                        if let Message::PasteDimension(axis, index) = message {
+                            let sizes = current.and_then(|(text, html)| {
+                                crate::sheet_clipboard::clipboard_dimensions(&text, &html?, axis)
+                            });
+                            if let Some(sizes) = sizes {
+                                self.commit();
+                                self.paste_dimensions(axis, index, &sizes);
+                            } else {
+                                self.status = "寸法が設定された表を Wxele でコピーしてください".into();
+                            }
+                            return Task::none();
+                        }
                         if matches!(part, PastePart::Value | PastePart::NonBlankValue | PastePart::TransposedValue) && !matches!(message, Message::InsertCopied(_)) {
                             external = current.map(|(text, _)| text);
                         }
@@ -56325,7 +56366,13 @@ impl App {
                 let quick_entry = self.grid_quick_entry;
                 self.commit();
                 if let Message::PasteDimension(axis, index) = message {
-                    self.paste_dimensions(axis, index);
+                    if let Some((_, _, buffer)) = &self.sheet_clipboard && !buffer.cut {
+                        let sizes = match axis {
+                            crate::sheet_edit::Axis::Row => buffer.row_heights.clone(),
+                            crate::sheet_edit::Axis::Column => buffer.column_widths.clone(),
+                        };
+                        self.paste_dimensions(axis, index, &sizes);
+                    }
                     return Task::none();
                 }
                 if let Message::InsertCopied(axis) = message {
@@ -71835,15 +71882,14 @@ impl App {
         }
     }
 
-    fn paste_dimensions(&mut self, axis: crate::sheet_edit::Axis, heading: Option<u32>) {
+    fn paste_dimensions(&mut self, axis: crate::sheet_edit::Axis, heading: Option<u32>, sizes: &[f32]) {
         use crate::sheet_edit::Axis::{Column, Row};
-        let Some((_, _, buffer)) = &self.sheet_clipboard else { return };
         let (rows, cols) = self.doc().sheet_cell_limits();
-        let (sizes, limit, unit, label) = match axis {
-            Row => (&buffer.row_heights, rows, "行", "行高"),
-            Column => (&buffer.column_widths, cols, "列", "列幅"),
+        let (limit, unit, label) = match axis {
+            Row => (rows, "行", "行高"),
+            Column => (cols, "列", "列幅"),
         };
-        if buffer.cut || sizes.is_empty() { return; }
+        if sizes.is_empty() { return; }
         let (first, last) = if let Some(index) = heading {
             self.grid_dimension_range(axis, index)
         } else {
@@ -71875,7 +71921,7 @@ impl App {
             self.status = format!("コピー元の{unit}数の倍数になる貼り付け先を確保してください");
             return;
         }
-        let updates = match buffer.dimension_updates(sheet, axis, targets) {
+        let updates = match crate::sheet_clipboard::dimension_updates(sheet, axis, targets, sizes) {
             Ok(updates) => updates,
             Err(error) => { self.status = error; return; }
         };
