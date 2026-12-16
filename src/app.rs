@@ -804,6 +804,68 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn merged_search_and_replace_visit_only_anchors_in_all_scopes() {
+        for (replacement, visible_only) in [
+            (Message::ReplaceArea, false),
+            (Message::ReplaceSheet, true),
+            (Message::Replace, false),
+        ] {
+            let mut app = app();
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+            let sheet = &mut ss[0];
+            sheet.merges.push("B3:C4".into());
+            sheet.ensure_cell(3, 2).input = "東京".into();
+            sheet.ensure_cell(3, 3).input = "東京裏".into();
+            sheet.ensure_cell(4, 2).input = "東京裏".into();
+            app.doc_mut().recalculate();
+            app.find = "東京".into();
+            app.replacement = "京都".into();
+            let _ = app.update(Message::SearchVisibleCells(visible_only));
+            let _ = app.update(Message::FindNext);
+            assert_eq!(app.selected, (3, 2));
+            assert!(app.status.starts_with("1 セル一致"), "{}", app.status);
+            let _ = app.find_match(true);
+            assert_eq!(app.selected, (3, 2));
+            app.select_cells((3, 2), (4, 3));
+            let _ = app.update(replacement);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            let sheet = &ss[0];
+            assert_eq!(sheet.cells["B3"].input, "京都");
+            for key in ["C3", "B4"] {
+                assert_eq!(sheet.cells[key].input, "東京裏");
+            }
+            assert!(row_filter::rows(sheet, "裏").is_empty());
+            assert!(row_filter::rows(sheet, "@C=東京裏").is_empty());
+            assert!(!row_filter::values(sheet, 3).contains(&"東京裏".to_string()));
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            assert_eq!(ss[0].cells["B3"].input, "東京");
+        }
+    }
+
+    #[test]
+    fn protected_formula_search_is_limited_to_its_displayed_result() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].extended_sheet_lock = true;
+        let formula = ss[0].ensure_cell(2, 1);
+        formula.style.formula_hidden = true;
+        formula.style.unlocked = true;
+        app.find = "2+3".into();
+        app.replacement = "7".into();
+        let _ = app.update(Message::FindNext);
+        assert_eq!(app.status, "見つかりませんでした");
+        let _ = app.update(Message::Replace);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A2"].input, "=2+3");
+        app.find = "5".into();
+        app.search_whole_cell = true;
+        let _ = app.update(Message::FindNext);
+        assert_eq!(app.selected, (2, 1));
+        assert!(app.hidden_formula_in_editor());
+    }
+
+    #[test]
     fn visible_search_and_replace_respect_filters_hidden_dimensions_and_tabs() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
@@ -57133,17 +57195,22 @@ impl App {
                             if self.search_visible_cells && !sheet.visibility.visible() {
                                 continue;
                             }
+                            let covered = crate::cells::sheet_merge_cover(sheet);
                             let restrict = area_only || self.search_visible_cells;
                             let visible = restrict.then(|| self.filtered_sheet_rows(sheet)).flatten();
                             for (address, cell) in &sheet.cells {
-                                if restrict && !parse_address(address).is_some_and(|(r, c)| {
-                                    (!area_only || ((top..=bottom).contains(&r) && (left..=right).contains(&c)))
-                                        && visible.as_ref().is_none_or(|rows| rows.contains(&r))
-                                        && sheet.row_height(r) > 0. && sheet.column_width(c) > 0.
-                                }) {
+                                if cell.input.starts_with('=')
+                                    && (self.search_skip_formulas
+                                        || (sheet.cells_protected() && cell.style.formula_hidden))
+                                {
                                     continue;
                                 }
-                                if self.search_skip_formulas && cell.input.starts_with('=') {
+                                let Some((r, c)) = parse_address(address) else { continue };
+                                if covered(r, c)
+                                    || (area_only && !((top..=bottom).contains(&r) && (left..=right).contains(&c)))
+                                    || (restrict && (sheet.row_hidden(r) || sheet.column_hidden(c)
+                                        || visible.as_ref().is_some_and(|rows| !rows.contains(&r))))
+                                {
                                     continue;
                                 }
                                 let quoted = (whole || wildcards) && cell.input.starts_with('\'');
@@ -57153,8 +57220,7 @@ impl App {
                                 else {
                                     continue;
                                 };
-                                if let Some((r, c)) = parse_address(address)
-                                    && let Err(error) = sheet.check_cell_write(r, c)
+                                if let Err(error) = sheet.check_cell_write(r, c)
                                 {
                                     self.status = error;
                                     return Task::none();
@@ -57168,9 +57234,8 @@ impl App {
                                 }
                                 if let Some(compiler) = &mut compiler
                                     && input.starts_with('=')
-                                    && let Some((row, col)) = parse_address(address)
                                     && let Err(error) =
-                                        compiler.check_cell(&input, &sheet.name, row, col)
+                                        compiler.check_cell(&input, &sheet.name, r, c)
                                 {
                                     self.status = error;
                                     return Task::none();
@@ -72968,11 +73033,16 @@ impl App {
                 if !self.search_book && index != self.sheet { continue; }
                 if self.search_visible_cells && !sheet.visibility.visible() { continue; }
                 let visible = self.search_visible_cells.then(|| self.filtered_sheet_rows(sheet)).flatten();
+                let covered = crate::cells::sheet_merge_cover(sheet);
                 for (reference, cell) in &sheet.cells {
                     if self.search_skip_formulas && cell.input.starts_with('=') {
                         continue;
                     }
-                    let source = if self.search_whole_cell || self.search_wildcards {
+                    let source = if sheet.cells_protected() && cell.style.formula_hidden
+                        && cell.input.starts_with('=')
+                    {
+                        cell.display.as_str()
+                    } else if self.search_whole_cell || self.search_wildcards {
                         cell.input.strip_prefix('\'').unwrap_or(&cell.input)
                     } else {
                         &cell.input
@@ -72981,9 +73051,10 @@ impl App {
                         continue;
                     }
                     let Some(pos) = parse_address(reference) else { continue };
-                    if self.search_visible_cells && (sheet.row_height(pos.0) <= 0.
-                        || sheet.column_width(pos.1) <= 0.
-                        || visible.as_ref().is_some_and(|rows| !rows.contains(&pos.0)))
+                    if covered(pos.0, pos.1)
+                        || (self.search_visible_cells && (sheet.row_hidden(pos.0)
+                            || sheet.column_hidden(pos.1)
+                            || visible.as_ref().is_some_and(|rows| !rows.contains(&pos.0))))
                     {
                         continue;
                     }

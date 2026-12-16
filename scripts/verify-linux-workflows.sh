@@ -121,6 +121,8 @@ run_case filtered-summary hours
 run_case search-options case
 run_case search-options wildcard
 run_case search-options visible
+run_case search-options merged
+run_case search-options protected
 run_case search-options width
 run_case single-row-home
 run_case home-width

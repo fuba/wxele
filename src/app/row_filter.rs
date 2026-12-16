@@ -156,24 +156,33 @@ pub(super) fn rows(sheet: &Sheet, query: &str) -> BTreeSet<u32> {
     rows
 }
 
+fn populated_rows(sheet: &Sheet, covered: &impl Fn(u32, u32) -> bool) -> BTreeSet<u32> {
+    sheet.cells.iter()
+        .filter(|(_, c)| !c.display.is_empty() || !c.input.is_empty())
+        .filter_map(|(address, _)| {
+            let (r, c) = parse_address(address)?;
+            (!covered(r, c)).then_some(r)
+        })
+        .collect()
+}
+
 fn matching_rows(sheet: &Sheet, query: &str) -> BTreeSet<u32> {
+    let covered = crate::cells::sheet_merge_cover(sheet);
     if let Some(spec) = query.strip_prefix('@')
         && let Some(conditions) = spec
             .split(';')
             .map(Condition::parse)
             .collect::<Option<Vec<_>>>()
     {
-        let mut rows: BTreeSet<_> = sheet
-            .cells
-            .iter()
-            .filter(|(_, c)| !c.display.is_empty() || !c.input.is_empty())
-            .filter_map(|(address, _)| parse_address(address).map(|p| p.0))
-            .collect();
+        let mut rows = populated_rows(sheet, &covered);
         rows.retain(|&row| {
             sheet.row_height(row) > 0.
                 && conditions
                     .iter()
-                    .all(|c| c.matches(sheet.display_cell(row, c.column), sheet.date_system))
+                    .all(|c| {
+                        let cell = if covered(row, c.column) { None } else { sheet.display_cell(row, c.column) };
+                        c.matches(cell, sheet.date_system)
+                    })
         });
         return rows;
     }
@@ -188,8 +197,8 @@ fn matching_rows(sheet: &Sheet, query: &str) -> BTreeSet<u32> {
             if !search.contains(&cell.display) {
                 return None;
             }
-            let (row, _) = parse_address(address)?;
-            (sheet.row_height(row) > 0.).then_some(row)
+            let (row, col) = parse_address(address)?;
+            (!covered(row, col) && sheet.row_height(row) > 0.).then_some(row)
         })
         .collect()
 }
@@ -205,15 +214,11 @@ pub(super) fn active_columns(query: &str) -> BTreeSet<u32> {
 }
 
 pub(super) fn values(sheet: &Sheet, column: u32) -> Vec<String> {
-    let rows: BTreeSet<_> = sheet
-        .cells
-        .iter()
-        .filter(|(_, c)| !c.display.is_empty() || !c.input.is_empty())
-        .filter_map(|(address, _)| parse_address(address).map(|p| p.0))
-        .collect();
-    rows.into_iter()
+    let covered = crate::cells::sheet_merge_cover(sheet);
+    populated_rows(sheet, &covered).into_iter()
         .filter(|&r| !(r == 1 && sheet.view_filter_header) && sheet.row_height(r) > 0.)
         .map(|r| {
+            if covered(r, column) { return String::new(); }
             sheet
                 .display_cell(r, column)
                 .map_or("", |c| c.display.as_str())

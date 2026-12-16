@@ -7412,6 +7412,10 @@ fn cell_gradient(
     }]
 }
 
+pub(crate) fn sheet_merge_cover(sheet: &Sheet) -> impl Fn(u32, u32) -> bool + use<> {
+    merge_cover(sheet, (1, 1, u32::MAX, u32::MAX))
+}
+
 /// Index intersecting merges for sparse, unordered cell visits. Keep only
 /// rectangles, even for selections spanning a whole column or sheet.
 pub(crate) fn merge_cover(

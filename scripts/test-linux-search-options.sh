@@ -9,8 +9,18 @@ binary=$1
 export SEARCH_MODE=${2:-exact}
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
-python3 - "$scratch/names.xlsx" <<'PY'
+python3 -B - "$scratch/names.xlsx" <<'PY'
 import os, sys, zipfile
+if os.environ["SEARCH_MODE"] == "protected":
+    from scripts import protected_sheet
+    protected_sheet.create(sys.argv[1] + ".original")
+    with zipfile.ZipFile(sys.argv[1] + ".original") as src, zipfile.ZipFile(sys.argv[1], "w") as dst:
+        for name in src.namelist():
+            data = src.read(name)
+            if name == "xl/worksheets/wxele-sheet1.xml":
+                data = data.replace(b'<c r="D1" s="3"/>', b'<c r="D1" s="3"><v>10</v></c>')
+            dst.writestr(name, data)
+    sys.exit(0)
 sheet = """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <sheetData>
 <row r="1"><c r="A1" t="inlineStr"><is><t>Tokyo</t></is></c></row>
@@ -29,6 +39,15 @@ if os.environ["SEARCH_MODE"] in ("visible", "wildcard"):
     <row r="8" hidden="1"><c r="A8" t="inlineStr"><is><t>Tokyo</t></is></c></row>
     <row r="9"><c r="B9" t="inlineStr"><is><t>Tokyo</t></is></c></row>
     </sheetData>""")
+if os.environ["SEARCH_MODE"] in ("merged", "visible"):
+    # The first workbook replacement must leave C1 intact. The reverse
+    # search should wrap to A6, never to E10 under the second merged field.
+    sheet = sheet.replace('</row>', '<c r="C1" t="inlineStr"><is><t>Tokyo</t></is></c></row>', 1)
+    sheet = sheet.replace('</sheetData>', '</sheetData><mergeCells count="1"><mergeCell ref="A1:C1"/></mergeCells>')
+    other = other.replace('</sheetData>', """
+    <row r="10"><c r="D10" t="inlineStr"><is><t>Notes</t></is></c>
+    <c r="E10" t="inlineStr"><is><t>Osaka</t></is></c></row>
+    </sheetData><mergeCells count="1"><mergeCell ref="D10:E10"/></mergeCells>""")
 if os.environ["SEARCH_MODE"] == "wildcard":
     sheet = sheet.replace("<t>Tokyo", "<t>T👩‍💻kyo")
     other = other.replace("<t>Osaka</t>", "<t>O🇯🇵aka</t>")
@@ -71,6 +90,23 @@ field() {
     xdotool type --delay 80 "$2"
     sleep 0.3
 }
+if [[ $SEARCH_MODE == protected ]]; then
+    # "10" appears in a locked, hidden expression and an unlocked input.
+    field 95 10 55
+    field 340 20 55
+    click 570 67
+    save_changed_workbook "$scratch/names.xlsx"
+    "$binary" --inspect "$scratch/names.xlsx" >"$scratch/names.json"
+    python3 - "$scratch/names.json" <<'PY'
+import json, sys
+cells = json.load(open(sys.argv[1]))["content"]["Sheets"][0]["cells"]
+assert cells["B1"]["style"]["formula_hidden"]
+assert cells["B1"]["input"] == "=A1*10" and cells["B1"]["value"] == "30"
+assert cells["D1"]["input"] == "20"
+print("Protected expression retained, unlocked input replaced.")
+PY
+    exit 0
+fi
 if [[ $SEARCH_MODE == cross ]]; then
     click 713 67
     click 795 56
@@ -133,6 +169,10 @@ assert actual==["Kyoto","Osaka2",'="Tokyo"','="Tokyo2"']
 other=[sheets[1]["cells"][f"A{i}"]["input"] for i in range(1,5)]
 print(other)
 expected = {"width": "Ｏｓａｋａ", "wildcard": "O🇯🇵aka"}.get(os.environ["SEARCH_MODE"], "Osaka")
+if os.environ["SEARCH_MODE"] in ("merged", "visible"):
+    assert sheets[0]["merges"] == ["A1:C1"] and sheets[1]["merges"] == ["D10:E10"]
+    assert cells["C1"]["input"] == "Tokyo", cells["C1"]["input"]
+    assert sheets[1]["cells"]["E10"]["input"] == "Osaka"
 assert sheets[1]["cells"]["A5"]["input"] == expected
 assert sheets[1]["cells"]["A6"]["input"]=="Nara"
 if os.environ["SEARCH_MODE"] in ("visible", "wildcard"):
