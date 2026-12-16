@@ -25,6 +25,7 @@ param(
     [switch]$AppendedTables,
     [switch]$ReturnedTables,
     [switch]$TableLayouts,
+    [switch]$SelectionScales,
     [Parameter(Mandatory, ParameterSetName='Ime')][string]$ImeDirectory
 )
 
@@ -132,6 +133,20 @@ if ($TimeWorkbookDirectory) {
     $timeSamples = @('clock-entry.xlsx', 'clock-converted.xlsx', 'clock-summary.xlsx')
     $examples += $timeSamples
 }
+$selectionCases = [ordered]@{}
+if ($SelectionScales) {
+    if (!$EditedWorkbooks) { throw 'Specify -EditedWorkbooks with -SelectionScales.' }
+    foreach ($sample in 'sized-docx.xlsx', 'sized-doc.xlsx', 'selection.xls') {
+        foreach ($mode in 'sheet', 'actual', 'width', 'page') {
+            $selectionCases["selection-$mode-$sample"] = @{
+                File = $sample
+                Range = if ($sample -eq 'selection.xls') { 'A1:J131' } else { 'E1:G102' }
+                Scale = $mode
+            }
+        }
+    }
+    $outputs += @($selectionCases.Keys | ForEach-Object { "$_.pdf" })
+}
 if ($PageParity) { $outputs += @('monthly-odd.pdf', 'monthly-even.pdf') }
 $outputs += @($examples | ForEach-Object { "$_.pdf" })
 if (!$Headless) { $outputs += 'spreadsheet.png' }
@@ -194,6 +209,23 @@ function Export-PrintPreviews([string]$SourceFile, [string]$Sample, [string]$Sum
 }
 
 $localeArguments = @(if ($Locale) { '--locale'; $Locale })
+foreach ($name in $selectionCases.Keys) {
+    $case = $selectionCases[$name]
+    $source = (Get-Item -LiteralPath (Join-Path $EditedWorkbooks $case.File)).FullName
+    $before = (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash
+    $scope = @('--selection', $case.Range, '--selection-scale', $case.Scale)
+    $pdf = Join-Path $output "$name.pdf"
+    $summary = Invoke-PackagedWxele (@('--export-print', $source, $pdf) + $scope + $localeArguments)
+    if ($summary.Trim() -notmatch '^[1-9][0-9]* pages, 0 raster pages$') {
+        throw "Unexpected selection output for $name. Got $summary"
+    }
+    Assert-FileHeader $pdf '255044462D'
+    Export-PrintPreviews $source $name $summary $scope
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash -cne $before) {
+        throw "Selection export modified $source"
+    }
+    Write-Output "$name $($summary.Trim())"
+}
 foreach ($name in $examples) {
     $source = Join-Path $root 'examples' $name
     if ($name -in $phoneticBooks) {

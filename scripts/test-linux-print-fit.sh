@@ -119,6 +119,7 @@ for mode in ("sheet", "width", "page"):
 assert counts[0] > counts[1] > counts[2] == 1, counts
 print("Selection output verified", counts)
 CHECK_SELECTION
+    if [[ -n $fixtures ]]; then cp -- "$book" "$fixtures/selection.$BOOK_EXT"; fi
     exit 0
 fi
 check_print() {

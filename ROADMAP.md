@@ -78,6 +78,8 @@
 
 ### 2026-12-16 の配布版検証
 
+- 4eb4fb0a の Windows x64・Linux x64 配布版では、印刷命令55件（奇数・偶数ページ抽出を含む）とプレビュー155枚が一致した。選択範囲の倍率検査は3冊×4設定で、全52ページの文字と行順を確認した。sized-docx.xlsx と sized-doc.xlsx の E1:G102 はシート設定・原寸で6ページ、横1枚で3ページ、全体縮小で1ページ。selection.xls の A1:J131 は順に8、8、3、1ページ。Linux の仮想画面で `bash scripts/test-linux-print-fit.sh 実行ファイル selection 新規保存先 xls` を実行し、生成した selection.xls を下記の編集済み帳票一式に加える。両 OS の配布版検査に `-SelectionScales`、比較に `--selection-scales` を追加する。Windows の検証対象はコマンドからの出力で、実機印刷は未検証。
+
 - 0af8ae58 の Windows x64・Linux x64 配布版で印刷命令43件（奇数・偶数ページ抽出を含む）とプレビュー103枚が一致した。下記の grow 手順で生成した returned-docx.docx、returned-doc.docx、sized-docx.xlsx、sized-doc.xlsx も編集済み帳票に加え、配布版検査には `-TableLayouts`、比較には `--table-layouts` を追加する。DOCX は各4ページの繰り返し見出しと行高、XLSX は各9ページのうち貼り付けた品目・数量と金額の改ページ位置、行順、先頭ゼロを検査する。コピー操作は Linux の仮想画面で実施し、Windows は保存後の再読込と出力で確認した。
 
 - cb631552 の Windows x64・Linux x64 配布版で印刷命令39件（奇数・偶数ページの抽出2件を含む）とプレビュー77枚が一致した。Linux の仮想画面で DOCX と Wxele 生成の DOC の表を別プロセスの XLSX に貼り付けた。各3ページで結合見出しと青い二重罫線が繰り返され、絵文字の直後のルビ、品番 015・024、最後の明細102も印刷された。Windows では同じ XLSX を再読込して出力を比較。Windows のクリップボード操作と macOS はこの検証に含まない。

@@ -199,6 +199,28 @@ def compare_workbook(name, first, second):
     print(f"{name}: matching source hash and worksheet data")
 
 
+def selection_pages(source, scale):
+    """Expected cell order on every page, independent of the renderer."""
+    actual = scale in ("sheet", "actual")
+    if source == "selection.xls":
+        rows = [[f"項目{column}" for column in range(1, 11)]]
+        rows += [[f"R{row:03}C{column:02}" for column in range(1, 11)]
+                 for row in range(1, 131)]
+        widths = (0, 8, 10) if actual else (0, 10)
+        breaks = (0, 38, 76, 114, 131) if actual else (0, 47, 94, 131)
+    else:
+        rows = [["品目", "", "総額"], ["😀鉛筆えんぴつ", "3", "360"]]
+        rows += [[f"明細{row:03}", "1", str(row)] for row in range(3, 103)]
+        rows[4:6] = [["東京支店", "3", "015"], ["大阪支店", "4", "024"]]
+        widths = (0, 2, 3) if actual else (0, 3)
+        breaks = (0, 36, 81, 102) if actual else (0, 37, 83, 102)
+    if scale == "page":
+        breaks = (0, len(rows))
+    return ["".join(cell for row in rows[top:bottom] for cell in row[left:right])
+            for left, right in zip(widths, widths[1:])
+            for top, bottom in zip(breaks, breaks[1:])]
+
+
 def check_pasted_table(name, first, second, ops):
     a, b = (json.loads((root / (name + ".json")).read_text(encoding="utf-8"))
             for root in (first, second))
@@ -466,6 +488,7 @@ def main():
     parser.add_argument("--ranked-sales", action="store_true")
     parser.add_argument("--invoices", action="store_true")
     parser.add_argument("--edited-workbooks", action="store_true")
+    parser.add_argument("--selection-scales", action="store_true")
     parser.add_argument("--table-layouts", action="store_true")
     parser.add_argument("--returned-tables", action="store_true")
     parser.add_argument("--appended-tables", action="store_true")
@@ -489,6 +512,12 @@ def main():
     returned = ("returned-docx.xlsx", "returned-doc.xlsx")
     layout_docs = ("returned-docx.docx", "returned-doc.docx")
     sized = ("sized-docx.xlsx", "sized-doc.xlsx")
+    selections = {}
+    if args.selection_scales:
+        for source in sized + ("selection.xls",):
+            for scale in ("sheet", "actual", "width", "page"):
+                selections[f"selection-{scale}-{source}"] = selection_pages(source, scale)
+        extra += tuple(selections)
     if args.table_layouts:
         extra += layout_docs + sized
     if args.returned_tables:
@@ -538,6 +567,11 @@ def main():
             continue
         if args.ime_edits and name in formats and not has_ime_edit(name, a):
             failures.append(f"{name}: missing printed IME edit")
+        if name in selections:
+            pages = print_pages(args.first / (name + ".pdf"))
+            printed = ["".join(item for item in page if isinstance(item, str)) for page in pages]
+            if printed != selections[name]:
+                failures.append(f"{name}: selected values or page boundaries differ")
         if name in layout_docs:
             check_pasted_table(name, args.first, args.second, a)
         if name in sized:
