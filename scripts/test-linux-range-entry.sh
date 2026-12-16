@@ -39,6 +39,26 @@ check() {
     printf '%s\n' "$actual"
     test "$actual" = "$1"
 }
+if [[ ${2:-} == extend ]]; then
+    # Start at C3. Extend back to A1 by mouse, then shrink to A2 by keyboard.
+    xdotool key --delay 140 ctrl+Home Right Right Down Down F8
+    sleep .4
+    xdotool mousemove --window "$window" 80 235 sleep .2 click 1
+    sleep .4
+    xdotool key --delay 140 Down Escape
+    sleep .4
+    check $'鉛筆\t2\t300\n手帳\t3\t750'
+    # Repeated F8 exits without losing the current selection. The next
+    # unmodified click should select a single cell.
+    xdotool key --delay 140 ctrl+Home F8 Right Down F8
+    sleep .4
+    check $'商品\t数量\n鉛筆\t2'
+    xdotool mousemove --window "$window" 80 235 sleep .2 click 1
+    sleep .4
+    check '商品'
+    exit 0
+fi
+
 select_block
 xdotool type --delay 90 'Ready'
 sleep 0.3

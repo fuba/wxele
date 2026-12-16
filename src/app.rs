@@ -12728,6 +12728,37 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn f8_extends_from_one_anchor_across_keys_clicks_and_hidden_cells() {
+        use keyboard::{Key, Modifiers, key::Named};
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].hidden_columns.insert(3);
+        let press = |key| Message::Key(Key::Named(key), Modifiers::empty());
+        let _ = app.update(Message::GridSelect(2, 2));
+        let _ = app.update(press(Named::F8));
+        assert!(app.grid_extend_mode);
+        let _ = app.update(press(Named::ArrowRight));
+        assert_eq!(app.selected_range(), (2, 2, 2, 4));
+        let _ = app.update(Message::GridSelect(7, 5));
+        let _ = app.update(Message::GridFinishSelection(Some((7, 5))));
+        let _ = app.update(press(Named::ArrowUp));
+        assert_eq!(app.selected_range(), (2, 2, 6, 5));
+        let _ = app.update(press(Named::Escape));
+        assert!(!app.grid_extend_mode);
+        assert_eq!(app.selected_range(), (2, 2, 6, 5));
+        let _ = app.update(Message::GridSelect(3, 4));
+        assert_eq!(app.selected_range(), (3, 4, 3, 4));
+        let _ = app.update(press(Named::F8));
+        let _ = app.update(press(Named::F8));
+        assert!(!app.grid_extend_mode);
+        let _ = app.update(press(Named::F8));
+        let _ = app.update(Message::GridEditCell(3, 4));
+        assert!(!app.grid_extend_mode);
+        let _ = app.update(press(Named::F8));
+        assert!(!app.grid_extend_mode);
+    }
+
+    #[test]
     fn arrow_keys_skip_hidden_cells_and_extend_from_the_selection_anchor() {
         use keyboard::key::Named;
         let mut app = app();
@@ -47051,6 +47082,7 @@ pub struct App {
     grid_quick_entry: bool,
     entry_area: Option<PrintArea>,
     grid_inline_edit: bool,
+    grid_extend_mode: bool,
     formula_cursor: Option<text_input::cursor::State>,
     grid_text_selection: Option<(usize, usize)>,
     grid_selection_dragging: bool,
@@ -48244,6 +48276,7 @@ impl App {
             grid_quick_entry: false,
             entry_area: None,
             grid_inline_edit: false,
+            grid_extend_mode: false,
             formula_cursor: None,
             grid_text_selection: None,
             grid_selection_dragging: false,
@@ -48807,6 +48840,7 @@ impl App {
     }
 
     fn sync(&mut self) {
+        self.grid_extend_mode = false;
         self.word_picture_panel = None;
         self.source_sheet = None;
         self.formula_reference = None;
@@ -49100,6 +49134,7 @@ impl App {
         }
     }
     fn restore_sheet_cursor(&mut self) {
+        self.grid_extend_mode = false;
         self.restore_view_filter();
         let (rows, columns) = self.doc().sheet_cell_limits();
         let sheet = match &self.doc().content {
@@ -54692,7 +54727,7 @@ impl App {
             }
             // Holding Delete after removing a drawing must not clear the cell
             // when the drawing selection disappears.
-            if repeat && matches!(key, keyboard::Key::Named(Named::Delete | Named::F4)) {
+            if repeat && matches!(key, keyboard::Key::Named(Named::Delete | Named::F4 | Named::F8)) {
                 return None;
             }
             // The formula bar consumes Escape when it releases text focus.
@@ -54765,6 +54800,24 @@ impl App {
         }
     }
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // Treat a grid click like Shift+click only while extending the range.
+        // Never synthesize Shift for text, clipboard or ribbon shortcuts.
+        let message = if self.grid_extend_mode {
+            match message {
+                Message::GridSelect(r, c) if self.cell_clipboard_available() => {
+                    Message::GridShiftSelect(r, c)
+                }
+                Message::GridType(_) | Message::CellInput(_) | Message::GridEditCell(..)
+                | Message::GridEditVisibleCell(..) | Message::Preview | Message::GridSelectSheet(_)
+                | Message::GridDoubleClick(..) | Message::Select(..) => {
+                    self.grid_extend_mode = false;
+                    message
+                }
+                _ => message,
+            }
+        } else {
+            message
+        };
         if matches!(message, Message::SlidePreviewTick) {
             if let Some(field) = self.focus_slide_field.take()
                 && self.doc().kind() == Kind::Presentation && !self.show_slide_canvas
@@ -56331,6 +56384,7 @@ impl App {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
+                let extend = extend || self.grid_extend_mode;
                 let start = if extend { self.end } else { self.selected };
                 self.commit();
                 let (page_rows, page_height) = self.grid_page.get();
@@ -56400,7 +56454,7 @@ impl App {
                 );
             }
             Message::GridBeginDimensionDrag(axis, index, extend) => {
-                let task = self.update(if extend {
+                let task = self.update(if extend || self.grid_extend_mode {
                     Message::GridExtendDimension(axis, index)
                 } else {
                     Message::GridSelectDimension(axis, index)
@@ -71782,6 +71836,26 @@ impl App {
                 {
                     return self.update(Message::CancelClose);
                 }
+                if modifiers.is_empty() && !self.ruby_preedit {
+                    use keyboard::{Key, key::Named};
+                    if self.grid_extend_mode && matches!(key, Key::Named(Named::Escape)) {
+                        self.grid_extend_mode = false;
+                        return Task::none();
+                    }
+                    if matches!(key, Key::Named(Named::F8))
+                        && self.cell_clipboard_available()
+                        && self.pending_close.is_none()
+                        && !self.grid_inline_edit
+                        && self.formula_reference.is_none()
+                        && self.formula_edit_origin.is_none()
+                    {
+                        self.grid_extend_mode = !self.grid_extend_mode;
+                        self.grid_quick_entry = false;
+                        return iced::advanced::widget::operate(
+                            iced::advanced::widget::operation::focusable::unfocus(),
+                        );
+                    }
+                }
                 if self.doc().kind() == Kind::Presentation
                     && matches!(key, keyboard::Key::Named(keyboard::key::Named::F5))
                     && (modifiers.is_empty() || modifiers == keyboard::Modifiers::SHIFT)
@@ -72028,7 +72102,7 @@ impl App {
                     Shortcut::PreviewFirstPage | Shortcut::PreviewLastPage
                         if self.cell_clipboard_available() && !self.ruby_preedit =>
                     {
-                        return self.go_to_sheet_edge(code == KEY_END, modifiers.shift());
+                        return self.go_to_sheet_edge(code == KEY_END, modifiers.shift() || self.grid_extend_mode);
                     }
                     Shortcut::PreviewPreviousPage | Shortcut::PreviewNextPage
                     | Shortcut::PreviewFirstPage | Shortcut::PreviewLastPage => return Task::none(),
@@ -74486,6 +74560,10 @@ impl App {
                                 .style(container::rounded_box),
                             widget::tooltip::Position::Top,
                         ));
+                    }
+                    if self.grid_extend_mode && self.cell_clipboard_available() {
+                        status = status.push(text("選択範囲の拡張 (F8)  ")
+                            .size(layout.status_text_size).wrapping(text::Wrapping::None));
                     }
                     if let Some((top, left, bottom, right)) = self.entry_area {
                         status = status.push(text(format!("入力範囲 {}:{}  ", address(top, left), address(bottom, right)))
