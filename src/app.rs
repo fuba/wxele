@@ -58251,7 +58251,15 @@ impl App {
                 if let Content::Sheets(sheets) = &self.doc().content {
                     let visible = self.filtered_sheet_rows(&sheets[self.sheet]);
                     use crate::sheet_clipboard::CopyBuffer;
-                    let result = if snapshot {
+                    let result = if !self.extra_areas.is_empty() {
+                        if cut {
+                            self.status = "切り取りは連続した範囲を選んでください".into();
+                            return Task::none();
+                        }
+                        let mut areas = self.extra_areas.clone();
+                        areas.push(self.selected_range());
+                        CopyBuffer::copy_areas(self.doc(), self.sheet, &areas, visible.as_deref(), snapshot)
+                    } else if snapshot {
                         CopyBuffer::copy_visible_values(
                             self.doc(), self.sheet, self.selected_range(), visible.as_deref(),
                         )
@@ -76063,7 +76071,7 @@ impl App {
                         |(origin, _, copy)| {
                             (origin == &self.tabs[self.active].id
                                 && copy.sheet_name == sheet.name
-                                && !copy.cut_finished)
+                                && !copy.disjoint && !copy.cut_finished)
                                 .then_some(copy.area)
                         },
                     ),

@@ -152,7 +152,7 @@ pub(super) fn shift_tile(
     rule: &ConditionalRule,
     (source, target): (&str, &str),
     source_area: PrintArea,
-    transpose: Option<&(Vec<u32>, u32)>,
+    transpose: Option<&(Vec<u32>, Vec<u32>)>,
     (row, column): (u32, u32),
     parser: &mut Parser,
     same: bool,
@@ -163,13 +163,15 @@ pub(super) fn shift_tile(
         .filter_map(|area| {
             // Project only the geometry. Keep the original rule anchor until
             // rebase translates formulas directly to the destination tile.
-            let projected = if let Some((rows, left)) = transpose {
+            let projected = if let Some((rows, columns)) = transpose {
                 let first = rows.partition_point(|&r| r < area.0);
                 let end = rows.partition_point(|&r| r <= area.2);
-                if first == end {
+                let x = columns.partition_point(|&c| c < area.1);
+                let y = columns.partition_point(|&c| c <= area.3);
+                if first == end || x == y {
                     return None;
                 }
-                (area.1 - left + 1, first as u32 + 1, area.3 - left + 1, end as u32)
+                (x as u32 + 1, first as u32 + 1, y as u32, end as u32)
             } else {
                 area
             };

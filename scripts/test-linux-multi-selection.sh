@@ -48,7 +48,15 @@ else
 fi
 xdotool sleep .4 keyup ctrl
 sleep .5
-xdotool key ctrl+b sleep .6 key Escape sleep .3 key ctrl+i sleep .6 key ctrl+s
+xdotool key ctrl+b sleep .6 key Escape sleep .3 key ctrl+i sleep .6
+# Copy in reverse selection order. B3 (8) must not appear in either paste.
+xdotool mousemove --window "$window" 205 208 sleep .3 click 1 sleep .4
+xdotool keydown ctrl sleep .3 mousemove --window "$window" 80 208 sleep .3 click 1 sleep .4 keyup ctrl
+xdotool key ctrl+c sleep .6
+copied=$(timeout 3 xclip -selection clipboard -o)
+[[ $copied == $'100\t10' ]] || { echo "Unexpected clipboard: $copied"; exit 1; }
+xdotool key --delay 150 ctrl+Home Right Right Right Down Down
+xdotool key ctrl+v sleep .8 key ctrl+s
 sleep 1
 "$1" --inspect "$book" > "$scratch/result"
 python3 - "$scratch/result" "${2:-click}" <<'PY'
@@ -59,6 +67,8 @@ print(styles)
 assert styles["A3"] == (True, False)
 assert styles["B3"] == (False, False)
 assert styles["C3"] == (True, True)
+assert cells["D3"]["value"] == "100" and styles["D3"] == styles["A3"]
+assert cells["E3"]["value"] == "10" and styles["E3"] == styles["C3"]
 assert styles.get("C2", (False, False)) == (sys.argv[2] == "drag",) * 2
 PY
 ISOLATED
