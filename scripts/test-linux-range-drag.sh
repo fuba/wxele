@@ -64,10 +64,9 @@ sleep 1
 if [[ $kind == widths || $kind == widths-heading || $kind == heights || $kind == heights-heading ]]; then
     xdotool windowsize --sync "$window" 1460 940
     sleep .5
-    if [[ -n ${3:-} ]]; then
-        mkdir "$3"
-        cp "$book" "$3/source.xlsx"
-    fi
+    layout=${3:-"$scratch/layout"}
+    mkdir "$layout"
+    cp "$book" "$layout/source.xlsx"
     direction=Right item=12 x=310 y=201
     if [[ $kind == heights* ]]; then
         direction=Down item=13 x=28 y=294
@@ -112,12 +111,19 @@ assert all(abs(widths[i]-widths[i+2]) < .1 for i in (1,2))
 assert sheet.find(".//{*}c[@r='C1']/{*}f").text == "B1+1"
 assert sheet.find(".//{*}c[@r='D1']") is None
 PY
-    if [[ -n ${3:-} ]]; then
-        cp "$book" "$3/linux.xlsx"
-        for stage in source linux; do
-            "$1" --portable-fonts --export-print "$3/$stage.xlsx" "$3/$stage.pdf"
-        done
-    fi
+    cp "$book" "$layout/linux.xlsx"
+    fonts=()
+    if [[ -n ${3:-} ]]; then fonts=(--portable-fonts); fi
+    for stage in source linux; do
+        "$1" "${fonts[@]}" --export-print "$layout/$stage.xlsx" "$layout/$stage.pdf"
+    done
+    python3 -B - "$layout" "$kind" <<'PY'
+import runpy, sys
+from pathlib import Path
+check = runpy.run_path("scripts/compare-pasted-dimensions.py")["check_displacement"]
+dx, dy, _ = check(Path(sys.argv[1]), sys.argv[2])
+print(f"E5 moved right {dx:.2f} pt, down {dy:.2f} pt")
+PY
     exit 0
 fi
 if [[ $kind == freeze || $kind == freeze-print || $kind == freeze-dynamic ]]; then

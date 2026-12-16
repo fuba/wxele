@@ -20,22 +20,28 @@ def marker(page):
     return float(matrix[4]), float(matrix[5])
 
 
+pages = runpy.run_path(str(Path(__file__).with_name("compare-business-prints.py")))["print_pages"]
+
+
+def check_displacement(folder, mode):
+    before, = pages(folder / "source.pdf")
+    after, = pages(folder / "linux.pdf")
+    x, y = marker(before)
+    moved_x, moved_y = marker(after)
+    dx, dy = moved_x - x, y - moved_y
+    # A first save must not shift the baseline when materializing default styles.
+    expected = (61.5, 0) if mode.startswith("widths") else (0, 21)
+    if abs(dx - expected[0]) > .01 or abs(dy - expected[1]) > .01:
+        raise ValueError(f"{mode}: unexpected E5 displacement {dx}, {dy}")
+    return dx, dy, after
+
+
 def compare(root, windows):
-    pages = runpy.run_path(str(Path(__file__).with_name("compare-business-prints.py")))["print_pages"]
     for axis in ("widths", "heights"):
         cell_output = None
         for mode in (axis, axis + "-heading"):
             folder = root / mode
-            before, = pages(folder / "source.pdf")
-            after, = pages(folder / "linux.pdf")
-            x, y = marker(before)
-            moved_x, moved_y = marker(after)
-            dx, dy = moved_x - x, y - moved_y
-            # The minimal source has no styles part. A default font written
-            # on save can shift the glyph baseline by about one point.
-            expected = (61.5, 0) if axis == "widths" else (0, 21)
-            if abs(dx - expected[0]) > 2 or abs(dy - expected[1]) > 2:
-                raise ValueError(f"{mode}: unexpected E5 displacement {dx}, {dy}")
+            dx, dy, after = check_displacement(folder, mode)
             if cell_output is not None and after != cell_output:
                 raise ValueError(f"{mode}: cell and heading menus printed differently")
             cell_output = after

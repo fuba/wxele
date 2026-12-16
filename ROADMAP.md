@@ -79,7 +79,8 @@
 ### 2026-12-16 の配布版検証
 
 - bc6d7df8 の Windows・Linux x64 配布版で帳票37件のPDF描画命令とプレビュー71枚が一致。両OSの隔離画面で、行と列の印刷見出しが OFFSET 式の結果と一致する状態から固定範囲に置き換え、画面の固定を解除して A1 を変更。保存後の印刷見出しと4ページのセル順を scripts/compare-frozen-headings.py の --dynamic-folder で確認。
-- 同版の Linux でセルと見出しから行高・列幅だけを貼り付けた4件を保存。scripts/compare-pasted-dimensions.py で Windows・Linux のPDF描画命令が一致。Windows の貼り付け操作は未確認。書式定義のない検証用 XLSX の初回保存で E5 の文字の縦位置が期待値から約1.06 pt ずれる。両OSで同じ差があり、原因は未確定。
+- 同版の Linux でセルと見出しから行高・列幅だけを貼り付けた4件を保存。scripts/compare-pasted-dimensions.py で Windows・Linux のPDF描画命令が一致。Windows の貼り付け操作は未確認。書式定義のない検証用 XLSX の初回保存で E5 の文字の縦位置が期待値から約1.06 pt ずれる。両OSで同じ差があった。
+- bc6d7df8 の後に、書式定義がない XLSX の読込時と初回保存時で標準フォントが変わる問題を修正。Linux の仮想画面でセル・見出しからの貼り付けを検証し、同梱フォントで E5 が列幅変更時は右へ61.50 pt、行高変更時は下へ21.00 pt だけ動くことを確認。システムフォントでもセルからの操作で再確認。許容差は0.01 pt。修正後の Windows・macOS は未確認。
 
 - 7bc28b72 の Windows・Linux x64 配布版で、帳票37件のPDF描画命令とプレビュー71枚が一致。Linux で scripts/test-linux-range-drag.sh の第2引数に freeze、第3引数に未作成の相対パスを指定して実行し、scripts/compare-frozen-headings.py で Windows の隔離デスクトップからも同じ元ファイルを編集。見出しを右クリックして固定した先頭2行・2列、スクロール開始位置 C3、既存の数式と計算結果が一致した。長押しでの連続入力・範囲移動・選択の加速は Linux の仮想画面で確認。Windows の隔離デスクトップでは、scripts/compare-frozen-headings.py と scripts/isolated-windows.rs で押下位置とウィンドウの右下をわずかに越える移動を送信し、保存した XLSX を検査。C3 から対角に選択すると 0.35 秒で開始位置 G7・選択 C3:Z39、5 秒で BN98・C3:CG130 となり、どちらも先頭2行・2列の固定を保持。Windows のフィルハンドルも5秒間のドラッグで A1:B129 まで入力し、全行の相対参照と計算結果、範囲外の C1 が変わらないことを確認。到達位置は負荷により変わる。実マウスと macOS の確認は含まない。
 

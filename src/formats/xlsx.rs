@@ -2849,6 +2849,14 @@ fn xlsx_with_implicit_styles_and_calculation_defaults_converts_to_xls() {
             .retain(|node| !matches!(node, Node::Element(entry) if entry.attr(key) == Some(value)));
         package.put(part, &root);
     }
+    let original = read(package.clone()).unwrap();
+    let saved = read(write(&original).unwrap()).unwrap();
+    let (Content::Sheets(before), Content::Sheets(after)) = (&original.content, &saved.content)
+    else { unreachable!() };
+    assert_eq!(before[0].cells["A1"].style.font, "Calibri");
+    assert_eq!(before[0].cells["A1"].style, after[0].cells["A1"].style);
+    assert_eq!(original.workbook_normal_font, saved.workbook_normal_font);
+    assert_eq!(before[0].default_column_width, after[0].default_column_width);
     let path =
         std::env::temp_dir().join(format!("wxele-xls-implicit-styles-{}.xls", new_chart_id()));
     super::save(&mut read(package.clone()).unwrap(), &path).unwrap();
@@ -4643,6 +4651,9 @@ pub fn read(mut p: Package) -> Result<Document> {
     let rels = p.get("xl/_rels/workbook.xml.rels")?;
     let dynamic_ids = dynamic_arrays::indices(&p, &rels)?;
     let (_, styles) = workbook_styles(&p, &rels)?;
+    // An optional styles part is materialized on first save. Use that same
+    // Normal font for initial layout, including digit widths and ruby fallback.
+    let styles = styles.or_else(|| Some(default_workbook_styles(None)));
     let colors = super::colors::WorkbookColors::read(&p, styles.as_ref());
     let shared_part = shared_string_part(&rels)?;
     let shared = shared_string_table(&p, &shared_part)?
@@ -14817,10 +14828,9 @@ fn write_with_print_definitions(
     let digit_width = column_digit_width(&default_colors, Some(&styles));
     let styleless_source =
         rebuild_source.is_some_and(|source| !source.parts.contains_key("xl/styles.xml"));
-    let implicit_cell_style = rebuild_source.map(|_| {
-        let stylesheet = (!styleless_source).then_some(&styles);
-        read_style(stylesheet, None, &default_colors)
-    });
+    // Compare against the same effective Normal style used at import. The
+    // source may omit the style part, but the cell still inherits its defaults.
+    let implicit_cell_style = rebuild_source.map(|_| read_style(Some(&styles), None, &default_colors));
     let mut binding_parser = ironcalc_base::expressions::parser::new_parser_english(
         sheets.iter().map(|sheet| sheet.name.clone()).collect(),
         crate::defined_names::list(d)
