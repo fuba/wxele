@@ -39,6 +39,12 @@ fn scan(input: &str) -> Option<(Vec<(char, &str, usize)>, bool)> {
     Some((stack, quote.is_none() && brackets == 0))
 }
 
+pub(super) fn in_function_argument(prefix: &str) -> bool {
+    scan(prefix).is_some_and(|(stack, clear)| {
+        clear && stack.last().is_some_and(|(open, name, _)| *open == '(' && !name.is_empty())
+    })
+}
+
 fn active(input: &str) -> Option<(usize, usize)> {
     let (stack, _) = scan(input)?;
     let (_, name, arg) = stack

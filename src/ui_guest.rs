@@ -2867,7 +2867,7 @@ pub extern "C" fn grid_cell_release(same_cell: i32, edit_on_release: i32) -> u32
 #[unsafe(no_mangle)]
 pub extern "C" fn grid_pointer(event: i32, target: i32, context: i32) -> u32 {
     use ui_abi::{
-        GRID_POINTER_DRAGGING, GRID_POINTER_FORMULA, GRID_POINTER_SHIFT, GridPointerAction as A,
+        GRID_POINTER_COMMAND, GRID_POINTER_DRAGGING, GRID_POINTER_FORMULA, GRID_POINTER_SHIFT, GridPointerAction as A,
         GridPointerEvent as E, GridTarget as T,
     };
     if target == T::ActivePageBreak as i32 {
@@ -2898,7 +2898,11 @@ pub extern "C" fn grid_pointer(event: i32, target: i32, context: i32) -> u32 {
                 let action = if context & GRID_POINTER_SHIFT != 0 {
                     A::ShiftSelectCell
                 } else if context & GRID_POINTER_FORMULA != 0 {
-                    A::SelectFormulaCell
+                    if context & GRID_POINTER_COMMAND != 0 {
+                        A::AppendFormulaCell
+                    } else {
+                        A::SelectFormulaCell
+                    }
                 } else {
                     A::SelectCell
                 };

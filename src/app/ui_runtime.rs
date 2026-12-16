@@ -1827,11 +1827,13 @@ pub(super) fn grid_pointer(
     dragging: bool,
     shift: bool,
     formula: bool,
+    command: bool,
 ) -> (GridPointerAction, bool) {
     use crate::ui_abi::{GRID_POINTER_DRAGGING, GRID_POINTER_FORMULA, GRID_POINTER_SHIFT};
     let context = i32::from(dragging) * GRID_POINTER_DRAGGING
         | i32::from(shift) * GRID_POINTER_SHIFT
-        | i32::from(formula) * GRID_POINTER_FORMULA;
+        | i32::from(formula) * GRID_POINTER_FORMULA
+        | i32::from(command) * crate::ui_abi::GRID_POINTER_COMMAND;
     let [action, dragging, _, _] = UI.with_borrow_mut(|ui| {
         ui.grid_pointer
             .call(
@@ -1858,6 +1860,7 @@ pub(super) fn grid_pointer(
             CapturePageBreakDrag,
             ShiftSelectCell,
             SelectFormulaCell,
+            AppendFormulaCell,
         ][usize::from(action)],
         dragging != 0,
     )
@@ -7197,8 +7200,11 @@ mod tests {
         use GridPointerAction as A;
         use GridPointerEvent as E;
         use GridTarget as T;
+        assert_eq!(grid_pointer(E::Press, T::Cell, false, false, true, true), (A::AppendFormulaCell, true));
+        assert_eq!(grid_pointer(E::Press, T::Cell, false, true, true, true), (A::ShiftSelectCell, true));
+        assert_eq!(grid_pointer(E::Press, T::Cell, false, false, false, true), (A::SelectCell, true));
         let ordinary_pointer = |event, target, dragging| {
-            grid_pointer(event, target, dragging, false, false)
+            grid_pointer(event, target, dragging, false, false, false)
         };
         let (action, dragging) = ordinary_pointer(E::Press, T::Drawing, false);
         assert_eq!((action, dragging), (A::SelectDrawing, false));
@@ -7216,17 +7222,17 @@ mod tests {
         );
         assert_eq!(ordinary_pointer(E::Move, T::Cell, dragging), (A::None, false));
         assert_eq!(
-            grid_pointer(E::Press, T::Cell, false, false, true),
+            grid_pointer(E::Press, T::Cell, false, false, true, false),
             (A::SelectFormulaCell, true)
         );
         for formula in [false, true] {
             assert_eq!(
-                grid_pointer(E::Press, T::Cell, false, true, formula),
+                grid_pointer(E::Press, T::Cell, false, true, formula, false),
                 (A::ShiftSelectCell, true)
             );
         }
         assert_eq!(
-            grid_pointer(E::Release, T::Cell, true, false, true),
+            grid_pointer(E::Release, T::Cell, true, false, true, false),
             (A::FinishSelection, false)
         );
         for (target, action) in [
@@ -7373,7 +7379,7 @@ mod tests {
             (E::Press, A::CapturePageBreakDrag),
         ] {
             assert_eq!(
-                grid_pointer(event, T::ActivePageBreak, false, false, false),
+                grid_pointer(event, T::ActivePageBreak, false, false, false, false),
                 (action, false)
             );
         }

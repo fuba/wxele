@@ -525,6 +525,7 @@ pub const GRID_CELL_RELEASE_EDIT: u32 = 3;
 pub const GRID_POINTER_DRAGGING: i32 = 1;
 pub const GRID_POINTER_SHIFT: i32 = 1 << 1;
 pub const GRID_POINTER_FORMULA: i32 = 1 << 2;
+pub const GRID_POINTER_COMMAND: i32 = 1 << 3;
 pub const GRID_CELL_DRAG_EXTEND: u32 = 1;
 pub const GRID_COMMIT_APPLY: u32 = 1;
 pub const GRID_COMMIT_ENTER: u32 = 2;
@@ -1083,6 +1084,7 @@ pub enum GridPointerAction {
     CapturePageBreakDrag,
     ShiftSelectCell,
     SelectFormulaCell,
+    AppendFormulaCell,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

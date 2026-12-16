@@ -3364,6 +3364,31 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn command_drag_appends_an_argument_before_the_formula_suffix() {
+        use iced::widget::text_input::cursor::State;
+        let mut app = app();
+        let _ = app.update(Message::GridSelect(1, 4));
+        let _ = app.update(Message::CellInput("=IFERROR(SUM(),0)".into()));
+        app.formula_cursor = Some(State::Index(13));
+        let _ = app.update(Message::GridSelect(1, 1));
+        let _ = app.update(Message::GridFinishDrag(Some((2, 1))));
+        let _ = app.update(Message::Key(
+            keyboard::Key::Named(keyboard::key::Named::F4), keyboard::Modifiers::empty(),
+        ));
+        let _ = app.update(Message::GridAppendFormula(4, 2));
+        let _ = app.update(Message::GridFinishDrag(Some((5, 2))));
+        let _ = app.update(Message::GridAppendFormula(7, 3));
+        let _ = app.update(Message::GridFinishDrag(None));
+        assert_eq!(app.cell_input, "=IFERROR(SUM($A$1:$A$2,B4:B5,C7),0)");
+        assert_eq!(app.selected, (1, 4));
+        let _ = app.update(Message::CellInput("=".into()));
+        let _ = app.update(Message::GridSelect(1, 1));
+        let _ = app.update(Message::GridFinishDrag(None));
+        let _ = app.update(Message::GridAppendFormula(2, 2));
+        assert_eq!(app.cell_input, "=B2");
+    }
+
+    #[test]
     fn dragging_a_formula_reference_keeps_the_editing_cell() {
         let mut app = app();
         if let Content::Sheets(sheets) = &mut app.doc_mut().content {
@@ -45600,6 +45625,7 @@ pub enum Message {
     FormulaCursor(text_input::Cursor),
     GridTextSelection(String, Option<(usize, usize)>),
     GridShiftSelect(u32, u32),
+    GridAppendFormula(u32, u32),
     GridExtendAtEdge {
         cell: (u32, u32),
         scroll: (i32, i32),
@@ -56065,6 +56091,28 @@ impl App {
                 }
                 self.commit();
                 self.open_file(p)
+            }
+            Message::GridAppendFormula(r, c) => {
+                if !self.can_begin_formula_reference() {
+                    return Task::none();
+                }
+                // Append after the completed pick, before any existing suffix.
+                // Reuse the normal drag path with a fresh, relative reference.
+                if let Some(previous) = self.formula_reference
+                    && !previous.dragging
+                    && formula_guide::in_function_argument(self.formula_reference_prefix())
+                {
+                    let end = self.cell_input.len() - previous.suffix_len;
+                    self.cell_input.insert(end, ',');
+                    self.formula_reference = Some(FormulaReference {
+                        prefix_len: end + 1,
+                        lock: FormulaReferenceLock::Relative,
+                        ..previous
+                    });
+                }
+                if self.begin_formula_reference((r, c), None, false) {
+                    return self.focus_formula_reference();
+                }
             }
             Message::Select(r, c) | Message::GridSelect(r, c) => {
                 if matches!(message, Message::GridSelect(..))
@@ -80494,6 +80542,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 state.dragging,
                 false,
                 false,
+                false,
             );
             state.dragging = dragging;
             match action {
@@ -80999,6 +81048,7 @@ impl canvas::Program<Message> for Grid<'_> {
             was_dragging,
             state.shift_down,
             self.formula_picking,
+            state.fill_copy_only,
         );
         state.dragging = dragging;
         if dragging && !was_dragging {
@@ -81043,6 +81093,11 @@ impl canvas::Program<Message> for Grid<'_> {
                 state.cell_click = None;
                 state.last_drag_cell = Some((row, col));
                 Some(Message::GridShiftSelect(row, col))
+            }
+            (A::AppendFormulaCell, Hit::Cell(row, col)) => {
+                state.cell_click = None;
+                state.last_drag_cell = Some((row, col));
+                Some(Message::GridAppendFormula(row, col))
             }
             (A::SelectFormulaCell, Hit::Cell(row, col)) => {
                 state.cell_click = None;
