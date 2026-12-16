@@ -268,6 +268,14 @@ def check_pasted_table(name, first, second, ops):
         del details[2:4]
         if "東京支店3015大阪支店4024" not in text[0] or "明細1021102" not in text[-1]:
             raise ValueError(f"{name}: incomplete table after transfer")
+    if name.startswith("widened-table."):
+        del details[2:4]
+        values = ["東京支店", "3", "015", "受注", "担当甲", "大阪支店", "4", "024", "発送", "担当乙"]
+        pos = paragraphs.index("東京支店")
+        if (paragraphs[pos:pos+10] != values or "".join(values) not in text[0]
+                or paragraphs[pos-5:pos] != ["明細004", "1", "4", "", ""]
+                or paragraphs[pos+10:pos+15] != ["明細007", "1", "7", "", ""]):
+            raise ValueError(f"{name}: incorrect values or displaced cells after widening")
     if appended:
         del details[2:4]
         details.append("明細1032206")
@@ -501,6 +509,8 @@ def main():
     parser.add_argument("--table-layouts", action="store_true")
     parser.add_argument("--returned-tables", action="store_true")
     parser.add_argument("--appended-tables", action="store_true")
+    parser.add_argument("--widened-tables", action="store_true")
+    parser.add_argument("--separated-sums", action="store_true")
     parser.add_argument("--fit-workbooks", action="store_true")
     parser.add_argument("--print-layout-workbooks", action="store_true")
     parser.add_argument("--dragged-margins", action="store_true")
@@ -534,6 +544,10 @@ def main():
         extra += layout_docs + sized
     if args.returned_tables:
         extra += returned
+    if args.widened_tables:
+        extra += ("widened-table.docx", "widened-table.doc")
+    if args.separated_sums:
+        extra += ("separated-sums.xlsx",)
     if args.appended_tables:
         extra += ("appended-table.docx", "appended-table.doc")
     if args.linked_reports or args.extended_reports:
@@ -643,7 +657,7 @@ def main():
             elif text.count("販売実績") != 1 or totals[mode] not in text or "999" in text:
                 failures.append(f"{name}: incorrect total or print area")
         if name in ("pasted-table.docx", "edited-table.docx", "edited-table.doc",
-                    "appended-table.docx", "appended-table.doc"):
+                    "appended-table.docx", "appended-table.doc", "widened-table.docx", "widened-table.doc"):
             check_pasted_table(name, args.first, args.second, a)
         if name in linked:
             compare_workbook(name, args.first, args.second)
@@ -654,6 +668,14 @@ def main():
             text = "".join(op for op in a if isinstance(op, str))
             if "🦀 にほんご" not in text or "🦀 日本語" not in text or "とうきょうおおさか" not in text:
                 failures.append(f"{name}: missing printed base or extracted reading: {text}")
+        if name == "separated-sums.xlsx":
+            compare_workbook(name, args.first, args.second)
+            cells = json.loads((args.first / (name + ".json")).read_text(encoding="utf-8"))["content"]["Sheets"][0]["cells"]
+            text = "".join(op for op in a if isinstance(op, str)).replace(",", "")
+            if (cells["B4"]["input"] != "=SUM(B2:B3)" or cells["D4"]["input"] != "=SUM(D2:D3)"
+                    or [cells[key]["value"] for key in ("B4", "D4")] != ["5", "1050"]
+                    or cells["C4"]["input"] != "税込" or "合計5税込1050" not in text):
+                failures.append(f"{name}: incorrect totals or overwritten note: {text}")
         if name in ("ranked-sales.xlsx", "ranked-sales-stale.xlsx"):
             compare_workbook(name, args.first, args.second)
             cells = json.loads((args.first / (name + ".json")).read_text(encoding="utf-8"))["content"]["Sheets"][0]["cells"]

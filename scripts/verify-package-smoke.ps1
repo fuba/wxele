@@ -23,6 +23,8 @@ param(
     [switch]$LinkedReports,
     [switch]$ExtendedReports,
     [switch]$AppendedTables,
+    [switch]$WidenedTables,
+    [switch]$SeparatedSums,
     [switch]$ReturnedTables,
     [switch]$TableLayouts,
     [switch]$SelectionScales,
@@ -89,6 +91,11 @@ if ($TableLayouts) {
 if ($RankedSales) {
     if (!$EditedWorkbooks) { throw 'Specify -EditedWorkbooks with -RankedSales.' }
     $editedSamples += @('ranked-sales.xlsx', 'ranked-sales-stale.xlsx')
+}
+if ($WidenedTables -or $SeparatedSums) {
+    if (!$EditedWorkbooks) { throw 'Specify -EditedWorkbooks for widened tables or separated sums.' }
+    if ($WidenedTables) { $editedSamples += @('widened-table.docx', 'widened-table.doc') }
+    if ($SeparatedSums) { $editedSamples += 'separated-sums.xlsx' }
 }
 if ($EditedWorkbooks) {
     $examples += $editedSamples
@@ -271,7 +278,7 @@ foreach ($name in $examples) {
     $summary = Invoke-PackagedWxele (@('--export-print', $source, $pdf) + $scopeArgs + $localeArguments)
     $expected = if ($name -eq '月次報告書.docx') { '^2 pages, 0 raster pages$' } else { '^1 pages, [01] raster pages$' }
     if ($name -in $returnedSamples -or $name -in $linkedSamples -or $name -in @("売上月報.xlsx", "edited-monthly.xlsx")) { $expected = '^3 pages, 0 raster pages$' }
-    if ($name -in $layoutDocs) { $expected = '^4 pages, 0 raster pages$' }
+    if ($name -in $layoutDocs -or $name -in @('widened-table.docx', 'widened-table.doc')) { $expected = '^4 pages, 0 raster pages$' }
     if ($name -in $sizedBooks) { $expected = '^9 pages, 0 raster pages$' }
     if ($ExtendedReports -and $name -in $tableSamples) { $expected = '^4 pages, 0 raster pages$' }
     if ($name -in $fitSamples -or $name -in $setupSamples) {

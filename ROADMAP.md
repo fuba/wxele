@@ -78,6 +78,8 @@
 
 ### 2026-12-16 の配布版検証
 
+- 501f8b06 の Windows x64・Linux x64 配布版で印刷命令61件、プレビュー184枚が一致。Linux の仮想画面で空の出力先を `WXELE_EDITED_TABLE_DIR` に設定し、`bash scripts/test-linux-auto-sum.sh 実行ファイル separated` と `bash scripts/test-linux-word-paste-table.sh 実行ファイル widen` で検査用の3ファイルを作る。編集済み資料に加え、配布版検査に `-SeparatedSums -WidenedTables`、比較に `--separated-sums --widened-tables` を指定する。XLSX は離れた列の合計式、数量5、金額1050、間の「税込」を確認。DOCX・DOC は102行の表を3列から5列に広げ、前後の明細、担当者名、ルビ、反復見出し、4ページの印刷命令を照合した。Windows は画面を開かずに検査。macOS、実機印刷、Microsoft Office との照合は未確認。
+
 - 01e1179e の Windows x64・Linux x64 配布版で印刷命令58件とプレビュー175枚が一致。下記の倍率検査に、配布版検査の `-SelectionTitles` と比較の `--selection-titles` を追加した。選択範囲の先頭1行・1列を原寸で繰り返し、XLSX 2冊各6ページと XLS 1冊8ページで見出し、明細順、改ページを確認。Linux 配布版の仮想画面で XLSX・XLS の選択範囲を縦8ページから横6ページに出力し原本のハッシュが一致。Alt+Page Down で B2 から幅1460では R2、1060では M2 に移動し、Shift を併用した逆方向の選択と往復も確認。Windows の今回の検査は画面を開かずに実施。macOS、実機印刷、Office との照合は未確認。
 
 - 4eb4fb0a の Windows x64・Linux x64 配布版では、印刷命令55件（奇数・偶数ページ抽出を含む）とプレビュー155枚が一致した。選択範囲の倍率検査は3冊×4設定で、全52ページの文字と行順を確認した。sized-docx.xlsx と sized-doc.xlsx の E1:G102 はシート設定・原寸で6ページ、横1枚で3ページ、全体縮小で1ページ。selection.xls の A1:J131 は順に8、8、3、1ページ。Linux の仮想画面で `bash scripts/test-linux-print-fit.sh 実行ファイル selection 新規保存先 xls` を実行し、生成した selection.xls を下記の編集済み帳票一式に加える。両 OS の配布版検査に `-SelectionScales`、比較に `--selection-scales` を追加する。Windows の検証対象はコマンドからの出力で、実機印刷は未検証。

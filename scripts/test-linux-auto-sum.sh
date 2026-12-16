@@ -117,6 +117,9 @@ for col, total in [("B", "5"), ("D", "1050")]:
 assert cells["A4"]["input"] == "合計" and cells["C4"]["input"] == "税込"
 print("Separated sums, labels and undo/redo verified after reopening")
 CHECK_TOTALS
+    if [[ -n ${WXELE_EDITED_TABLE_DIR:-} ]]; then
+        (set -C; cat "$scratch/book.xlsx" >"$WXELE_EDITED_TABLE_DIR/separated-sums.xlsx")
+    fi
     exit 0
 fi
 if [[ ${2:-} == fragmented-* ]]; then

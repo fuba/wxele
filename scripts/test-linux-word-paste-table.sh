@@ -586,6 +586,7 @@ print("Last row edited in DOCX and DOC with matching print output.")
 PY
     if [[ -n ${WXELE_EDITED_TABLE_DIR:-} ]]; then
         prefix=edited-table
+        if [[ $WIDEN_TABLE == yes ]]; then prefix=widened-table; fi
         if [[ $PARAGRAPHS == yes ]]; then prefix=paragraphs-table; fi
         if [[ $PASTE_PARAGRAPHS == yes ]]; then prefix=pasted-paragraphs-table; fi
         if [[ $APPEND_ROW == yes ]]; then prefix=appended-table; fi
