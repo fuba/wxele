@@ -1768,6 +1768,18 @@ pub(super) fn fit_geometry(
     }
     let mut constraints = std::collections::BTreeMap::<(usize, usize), [f32; 2]>::new();
     let mut insets = std::collections::BTreeMap::<(usize, usize), f32>::new();
+    // Omitted columns have no cell text to measure. Their preferred width
+    // constrains the entire gap, including when the grid is already populated.
+    for row in &table.rows {
+        let gaps = [(row.cells[0].column, 0), (row.grid_after, grid.len() - row.grid_after)];
+        for (key, hint) in gaps.into_iter().zip(row.omitted_widths) {
+            if let Some((width, pct)) = hint {
+                let preferred = if pct { width * limit } else { width };
+                let constraint = constraints.entry(key).or_default();
+                constraint[1] = constraint[1].max(preferred);
+            }
+        }
+    }
     for cell in table.rows.iter().flat_map(|row| &row.cells) {
         let inset = cell.margins[1] + cell.margins[3] + cell.side_spacing;
         let floor = insets.entry((cell.span, cell.column)).or_default();

@@ -471,6 +471,8 @@
 
 ## 0.4 の文書編集
 
+- DOCX と旧 DOC の表で、行頭と行末の空き幅を考慮して印刷。テスト `omitted_row_widths_keep_repeated_headings_and_printed_rules_aligned` で、明細40行、左90ポイント、右20％の自動幅の表を DOCX 保存後に開き、旧 DOC に変換して再読込。複数ページの繰り返し見出しと明細の位置、各ページの文字列と罫線の描画指定を Wxele 内で比較する。
+
 - 6041ed1c の Windows x64 配布版で scripts/test-windows-isolated.py --word-history-only を実施。隔離したウィンドウステーションで案内状の宛先を 1 に変更し、取り消して 2 で再置換。取り消しとやり直しの後で 3 を追記し、DOCX と Wxele 生成の DOC を保存して開き直すと宛先だけが 23 になった。Linux x64 では仮想画面で文書の書式操作、部分ルビを含む表貼り付け、PPTX と PPT の編集履歴を確認。両 OS の同梱フォントで印刷命令 61 件とプレビュー画像 184 枚が一致。macOS と Microsoft Office 実機の比較は未実施。
 
 - Linux 仮想画面の scripts/test-linux-word-paste-table.sh grow で、DOCX と Wxele 生成の旧 DOC の末尾明細から3行を範囲貼付。自動追加された2行、先頭ゼロの 0312、結合見出しを再読込して検証。配布用フォントがない環境でも両形式の4ページの PDF 描画命令が一致した。既存の Tab 行追加も append で再確認。

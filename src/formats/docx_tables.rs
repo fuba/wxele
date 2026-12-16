@@ -2204,6 +2204,7 @@ impl Table {
 pub(crate) struct Row {
     pub cells: Vec<Cell>,
     pub grid_after: usize,
+    pub omitted_widths: [Option<(f32, bool)>; 2],
     pub spacing: f32,
     pub outer_borders: [Option<Border>; 4],
     pub spacing_fill: Option<Shading>,
@@ -3132,6 +3133,14 @@ pub(super) fn read_styled(root: &Element, styles: &super::docx_styles::Styles) -
                 header: row_property("tblHeader").is_some_and(super::docx_styles::on),
                 cells,
                 grid_after,
+                omitted_widths: [(grid_before, "wBefore"), (grid_after, "wAfter")]
+                    .map(|(span, name)| {
+                        if span == 0 {
+                            return None;
+                        }
+                        rp.and_then(|p| p.child_ns(name, W)).and_then(preferred_width)
+                            .filter(|&(w, pct)| w <= if pct { 1. } else { 100000. })
+                    }),
                 spacing: cell_spacing,
                 outer_borders: ["top", "right", "bottom", "left"]
                     .map(|edge| border(row_borders, edge, theme).or_else(|| table_border(edge))),

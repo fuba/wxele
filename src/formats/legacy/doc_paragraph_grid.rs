@@ -163,6 +163,15 @@ impl Overrides {
         }
     }
 
+    pub(super) fn append_omitted_widths(&mut self, widths: [Option<TableWidth>; 2]) {
+        for (opcode, width) in [0xf617_u16, 0xf618].into_iter().zip(widths) {
+            if let Some(width) = width {
+                self.table_cells.extend(opcode.to_le_bytes());
+                self.table_cells.extend(width.binary());
+            }
+        }
+    }
+
     pub(super) fn append_table_placement(&mut self, placement: TablePlacement) {
         if let Some(alignment) = placement.alignment {
             self.values.push((0x548a, u32::from(alignment)));
@@ -272,6 +281,7 @@ pub(super) struct TableRowLayout {
     pub margins: [Option<u16>; 4],
     pub spacing: Option<u16>,
     pub placement: TablePlacement,
+    pub omitted_widths: [Option<TableWidth>; 2],
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -313,6 +323,7 @@ impl TableRowLayout {
             margins: std::array::from_fn(|index| piece.margins[index].or(self.margins[index])),
             spacing: piece.spacing.or(self.spacing),
             placement: self.placement.apply(piece.placement),
+            omitted_widths: std::array::from_fn(|i| piece.omitted_widths[i].or(self.omitted_widths[i])),
         }
     }
 }
@@ -818,6 +829,10 @@ fn resolve_options(
             0xf614 => {
                 options.row_layout.placement.width =
                     TableWidth::read(record[2], u16at(record, 3)?, 30000);
+            }
+            0xf617 | 0xf618 => {
+                options.row_layout.omitted_widths[usize::from(opcode == 0xf618)] =
+                    TableWidth::read(record[2], u16at(record, 3)?, 5000);
             }
             0xf661 if record[2] == 3 => {
                 options.row_layout.placement.indent = Some(u16at(record, 3)? as i16);

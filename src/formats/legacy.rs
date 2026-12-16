@@ -1587,6 +1587,13 @@ fn project_doc_table(
                     properties.push(body.new_child(name).with("w:val", &count.to_string()));
                 }
             }
+            for ((name, count), width) in [("wBefore", before), ("wAfter", after)]
+                .into_iter().zip(row.layout.omitted_widths)
+            {
+                if count > 0 && let Some(width) = width {
+                    properties.push(doc_table_width(body, name, width));
+                }
+            }
         }
         if row.layout.prevent_split() {
             properties.push(body.new_child("cantSplit"));

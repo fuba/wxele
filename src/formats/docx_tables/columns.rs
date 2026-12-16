@@ -59,6 +59,7 @@ fn patch_omission(
     width_name: &str,
     original: usize,
     widths: &[u32],
+    total: u32,
 ) {
     let Some(properties) = row.child_ns_mut("trPr", W) else {
         debug_assert!(widths.is_empty() && original == 0);
@@ -76,10 +77,17 @@ fn patch_omission(
                 .set("w:val", &widths.len().to_string());
         }
     }
-    if let Some(width) = properties.child_ns_mut(width_name, W)
-        && matches!(width.attr("w:type"), None | Some("dxa"))
-    {
-        width.set("w:w", &widths.iter().sum::<u32>().to_string());
+    if let Some(width) = properties.child_ns_mut(width_name, W) {
+        let gap = widths.iter().sum::<u32>();
+        match width.attr("w:type") {
+            None | Some("dxa") => width.set("w:w", &gap.to_string()),
+            Some("pct") if total > 0 && original != widths.len() => {
+                // Word percentages are in fiftieths of a percent.
+                let units = (u64::from(gap) * 5000 + u64::from(total / 2)) / u64::from(total);
+                width.set("w:w", &units.to_string());
+            }
+            _ => {}
+        }
     }
 }
 
@@ -411,13 +419,14 @@ fn edit_columns(
             if column + after != widths.len() {
                 return Err("列の編集後のグリッドが一致しません".into());
             }
-            patch_omission(row, "gridBefore", "wBefore", first, &widths[..before]);
+            patch_omission(row, "gridBefore", "wBefore", first, &widths[..before], total);
             patch_omission(
                 row,
                 "gridAfter",
                 "wAfter",
                 row_meta.grid_after,
                 &widths[column..],
+                total,
             );
         }
         if edit == WordTableColumnEdit::Delete {
@@ -502,13 +511,14 @@ fn edit_columns(
                     }
                     let before = meta.cells[0].column;
                     let after = meta.grid_after;
-                    patch_omission(row, "gridBefore", "wBefore", before, &widths[..before]);
+                    patch_omission(row, "gridBefore", "wBefore", before, &widths[..before], total);
                     patch_omission(
                         row,
                         "gridAfter",
                         "wAfter",
                         after,
                         &widths[widths.len() - after..],
+                        total,
                     );
                 }
             }

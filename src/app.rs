@@ -21052,7 +21052,7 @@ mod format_editor_tests {
                 <w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/></w:tblGrid>
                 <w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>
                 <w:tc><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>D</w:t></w:r></w:p></w:tc></w:tr>
-                <w:tr><w:trPr><w:gridBefore w:val="3"/><w:wBefore w:type="dxa" w:w="4320"/></w:trPr>
+                <w:tr><w:trPr><w:gridBefore w:val="3"/><w:wBefore w:type="pct" w:w="3750"/></w:trPr>
                 <w:tc><w:tcPr><w:shd w:fill="123456"/></w:tcPr><w:p><w:r><w:t>原文</w:t></w:r></w:p></w:tc></w:tr>
                 </w:tbl><w:p><w:r><w:t>後続</w:t></w:r></w:p></w:body></w:document>"#,
             )));
@@ -21075,6 +21075,9 @@ mod format_editor_tests {
             assert_eq!(table.rows.len(), expected.len() + 1);
             for (row, texts) in table.rows[1..].iter().zip(expected) {
                 assert_eq!(row.cells.len(), texts.len());
+                let (gap, pct) = row.omitted_widths[0].unwrap();
+                assert!(pct);
+                assert!((gap - table.grid[0] / table.grid.iter().sum::<f32>()).abs() < 0.0002);
                 for (i, (cell, text)) in row.cells.iter().zip(texts).enumerate() {
                     assert_eq!(cell.column, i + 1);
                     assert_eq!(parts[cell.paragraphs.start].text, text);
@@ -21093,6 +21096,7 @@ mod format_editor_tests {
             assert_eq!(returned_table.rows.len(), table.rows.len());
             for row in &returned_table.rows[1..] {
                 assert_eq!(row.cells[0].column, 1);
+                assert_eq!(row.omitted_widths, table.rows[1].omitted_widths);
                 assert_eq!(row.cells[0].fill.and_then(|f| f.background), Some([0x12, 0x34, 0x56]));
             }
             let _ = app.update(Message::Undo);

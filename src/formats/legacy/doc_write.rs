@@ -4165,6 +4165,9 @@ fn generated_table_marks(
                 Some(row.cant_split),
             );
             row_layout.append_table_placement(placement);
+            let [before, after] = row.omitted_widths
+                .map(|width| width.map(|w| preferred_legacy_table_width(Some(w), 5000)).transpose());
+            row_layout.append_omitted_widths([before?, after?]);
             let mut end = 0;
             // DOC stores absolute edge coordinates per row, but cell property
             // indices are relative to that row's first physical cell.
@@ -6699,6 +6702,107 @@ fn generated_doc_writes_wide_styled_table_rows_to_the_data_stream() {
     assert_eq!(cells[15].borders[0].as_ref().unwrap().style, "double");
     assert_eq!(cells[0].margins, [3.; 4]);
     assert_eq!(cells[15].margins, [6.; 4]);
+}
+
+#[test]
+fn omitted_row_widths_keep_repeated_headings_and_printed_rules_aligned() {
+    use crate::formats::docx_tables;
+    use crate::layout::{Draw, TextEngine, pages};
+    let mut doc = Document::new(Kind::Document);
+    doc.set_text("前\n後");
+    docx_tables::insert(&mut doc, 0, 41, 3).unwrap();
+    let mut package = docx::write(&doc).unwrap();
+    let mut root = package.get("word/document.xml").unwrap();
+    let table = root.child_mut("body").unwrap().child_mut("tbl").unwrap();
+    let props = table.child_mut("tblPr").unwrap();
+    props.remove_ns("tblW", WORD_NS);
+    props.child_mut("tblLayout").unwrap().set("w:type", "autofit");
+    for (i, row) in table.elements_mut().filter(|e| e.local() == "tr").enumerate() {
+        let mut props = row.new_child("trPr");
+        if i == 0 {
+            props.push(row.new_child("tblHeader"));
+        } else {
+            let mut column = 0;
+            row.children.retain(|node| {
+                if !matches!(node, Node::Element(e) if e.local() == "tc") {
+                    return true;
+                }
+                column += 1;
+                column == 2
+            });
+            for name in ["gridBefore", "gridAfter"] {
+                props.push(row.new_child(name).with("w:val", "1"));
+            }
+            props.push(row.new_child("wBefore").with("w:type", "dxa").with("w:w", "1800"));
+            props.push(row.new_child("wAfter").with("w:type", "pct").with("w:w", "1000"));
+            props.push(row.new_child("trHeight").with("w:val", "600").with("w:hRule", "atLeast"));
+        }
+        for cell in row.elements_mut().filter(|e| e.local() == "tc") {
+            cell.child_mut("tcPr").unwrap().remove_ns("tcW", WORD_NS);
+        }
+        row.children.insert(0, Node::Element(props));
+    }
+    package.put("word/document.xml", &root);
+    let mut source = docx::read(package).unwrap();
+    let Content::Text(parts) = &mut source.content else { panic!() };
+    for (i, p) in parts[1..44].iter_mut().enumerate() {
+        p.text = match i {
+            0 => "A".into(),
+            1 => "H".into(),
+            2 => "Z".into(),
+            _ => format!("M{:02}", i - 2),
+        };
+    }
+    let path = std::env::temp_dir().join(format!("wxele-{}.docx", new_chart_id()));
+    crate::formats::save(&mut source, &path).unwrap();
+    let mut modern = crate::formats::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let print = |doc: &Document| {
+        let pages = pages(doc, &mut TextEngine::default()).unwrap();
+        let mut details = 0;
+        let mut result = Vec::new();
+        for page in pages {
+            let mut text = String::new();
+            let mut lines = Vec::new();
+            let mut headings = Vec::new();
+            let mut rows = Vec::new();
+            for draw in page.draws {
+                match draw {
+                    Draw::Glyph(g) => {
+                        text.push_str(&g.unicode);
+                        match g.unicode.as_str() {
+                            "A" | "H" | "Z" => headings.push(g.x),
+                            "M" => rows.push(g.x),
+                            _ => {}
+                        }
+                    }
+                    Draw::Line { x, y, x2, y2, width, color } => {
+                        lines.push(([x, y, x2, y2, width].map(|v| (v * 100.).round() as i32), color));
+                    }
+                    _ => {}
+                }
+            }
+            if !rows.is_empty() {
+                assert_eq!(headings.len(), 3);
+                assert!((headings[1] - headings[0] - 90.).abs() < 0.1, "{headings:?}");
+                assert!(rows.iter().all(|x| (*x - headings[1]).abs() < 0.1));
+                assert!(lines.len() >= rows.len() * 2);
+                details += rows.len();
+            }
+            result.push((text, lines));
+        }
+        assert_eq!(details, 40);
+        assert!(result.len() > 1);
+        result
+    };
+    let expected = print(&modern);
+    let legacy = path.with_extension("doc");
+    crate::formats::save(&mut modern, &legacy).unwrap();
+    let saved = crate::formats::open(&legacy).unwrap();
+    std::fs::remove_file(legacy).unwrap();
+    let plan = docx_tables::read(&word_document(&saved).unwrap().unwrap()).unwrap();
+    assert_eq!(plan.tables[0].rows[1].omitted_widths, [Some((90., false)), Some((0.2, true))]);
+    assert_eq!(print(&saved), expected);
 }
 
 #[test]
