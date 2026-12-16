@@ -21,7 +21,12 @@ exit 1
 PICKER
 chmod +x "$scratch/zenity"
 printf '商品,数量,金額\n鉛筆,2,300\n手帳,3,750\n' >"$scratch/input.csv"
-"$binary" --open "$scratch/input.csv" &
+input="$scratch/input.csv"
+if [[ ${2:-} == links ]]; then
+    input="$scratch/links.xlsx"
+    PYTHONPATH=scripts python3 -B -c 'import grid_links_fixture as g, sys; g.create(sys.argv[1])' "$input"
+fi
+"$binary" --open "$input" &
 app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
 window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
@@ -39,6 +44,14 @@ check() {
     printf '%s\n' "$actual"
     test "$actual" = "$1"
 }
+if [[ ${2:-} == links ]]; then
+    xdotool key --delay 250 ctrl+Home ctrl+bracketleft ctrl+b ctrl+bracketright ctrl+i
+    xdotool key --delay 250 ctrl+Home F8 Right Down F8 ctrl+u
+    sleep .5
+    save_changed_workbook "$input"
+    PYTHONPATH=scripts python3 -B -c 'import grid_links_fixture as g, sys; g.verify(*sys.argv[1:])' "$binary" "$input"
+    exit 0
+fi
 if [[ ${2:-} == references ]]; then
     xdotool key --delay 140 ctrl+Home Right Right Right
     xdotool type --delay 100 '=SUM(C2:C3)'

@@ -127,7 +127,7 @@ fn sort_mode(mode: &str) -> bool {
 }
 
 fn private_mode(mode: &str) -> bool {
-    if sort_mode(mode) || mode == "--word-history" { return true; }
+    if sort_mode(mode) || matches!(mode, "--word-history" | "--grid-links") { return true; }
     resize_mode(mode) || merged_mode(mode) || matches!(mode, "--spill-four" | "--spill-two" | "--spill-price" | "--paste-formats" | "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
 }
 
@@ -643,7 +643,26 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         post(0x202, 0, pos);
         delay(600);
     };
-    let filled = if mode == "--word-history" {
+    let filled = if mode == "--grid-links" {
+        // Resolve the brackets on the application's keyboard layout (JIS or US).
+        let layout = GetKeyboardLayout(tid);
+        let bracket = |ch: u8| {
+            let key = VkKeyScanExW(ch as u16, layout);
+            if !(0..=255).contains(&key) { return false; }
+            let scan = MapVirtualKeyExW(key as u32, 0, layout) as isize;
+            scan != 0 && ctrl(key as usize, scan)
+        };
+        // Bold the named source, italicize the dependent, then underline A1:B2.
+        if !ctrl(0x24, 0x147) || !bracket(b'[') || !ctrl(0x42, 0x30)
+            || !bracket(b']') || !ctrl(0x49, 0x17) || !ctrl(0x24, 0x147) {
+            return false;
+        }
+        press(0x77, 0x42);
+        press(0x27, 0x14d);
+        press(0x28, 0x150);
+        press(0x77, 0x42);
+        ctrl(0x55, 0x16)
+    } else if mode == "--word-history" {
         click(700, 350);
         if !ctrl(0x24, 0x147) { return false; }
         press(0x28, 0x150);
@@ -919,7 +938,7 @@ fn main() -> io::Result<()> {
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--saved-filter|--cleared-unique|--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--word-history|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--saved-filter|--cleared-unique|--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--grid-links|--word-history|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };

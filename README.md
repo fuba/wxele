@@ -1193,6 +1193,8 @@ Windows で上の Python コマンドに `--mouse` を追加すると、専用�
 
 同梱の「セルのふりがな」も検証するには、両方の環境で検証時に `-PhoneticSamples -PrintPreviews`、比較時に `--phonetic-samples --previews` を加えます。XLS と XLSX それぞれについて、親文字、ふりがなの表示、PHONETIC の式と計算結果、印刷された文字を確認し、環境間で PDF の描画命令とプレビューを比較します。
 
+名前付き範囲と F8 の操作確認には Linux で `bash scripts/test-linux-range-entry.sh 展開先/wxele links` を実行します。Windows では隔離デスクトップ用の `scripts/test-windows-isolated.py` に `--grid-links-only` を付けます。両方ともリポジトリのルートで実行してください。売上集計のコピーで名前付き範囲 C2:C3 に太字、参照元 A1 に斜体、F8 で選んだ A1:B2 に下線を設定し、保存後に書式と合計 1,050 を照合します。
+
 旧 XLS の複数条件集計は、Linux で `WXELE_WORKFLOW_COPY="$PWD/sales.xls" bash scripts/test-linux-xls-sales.sh 展開先/wxele` を実行します。出力先には未使用のパスを指定してください。仮想画面で同梱の「数式とUnicode.xls」のコピーに6式を入力し、保存後に開き直して数量を変更します。続けて `python3 scripts/check-xls-sales.py 展開先/wxele sales.xls sales-lin` を実行します。Windows では同じ sales.xls と sales-lin を使い、`python scripts/check-xls-sales.py 展開先/wxele.exe sales.xls sales-win --reference sales-lin` で数式、表示値、印刷命令、プレビュー2枚を比較します。検証結果の出力フォルダーは実行ごとに新しく作成します。
 
 表計算の判定用7件は、Linux の仮想画面で `bash scripts/collect-linux-workbooks.sh 展開先/wxele 新規出力先` を実行して作成します。日本語 IME テストと同じ Xvfb・fcitx5・Anthy などの環境を使います。透過画像を配置した見積書、ルビ付き名簿、売上月報、旧 XLS 見積書、白紙から作った集計表、連動合計の XLSX・XLS の計7ファイルをそのまま各 OS に渡してください。両環境で `verify-package-smoke.ps1` に `-EditedWorkbooks 新規出力先 -LinkedReports -PortableFonts -PrintPreviews` を追加し、比較時に `--edited-workbooks --linked-reports --previews` を指定すると、元ファイルの SHA-256 と両 OS で読み取ったセル・書式・画像・グラフ・印刷設定を比較します。さらに印刷時の金額・氏名と読みの順序・月報の反復見出し・画像の寸法と透過マスクを検査します。検査結果には各ブックの内容とローカルパスを含む JSON が残ります。連動合計は「集計」シートを指定し、全3ページの見出し、62項目の並びと合計額を検証します。以前の5ファイルだけを使う場合は両方の連動合計オプションを省いてください。
