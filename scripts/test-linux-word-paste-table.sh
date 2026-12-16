@@ -363,6 +363,10 @@ print("Verified printed reading from the pasted table")
 print("Verified ruby after emoji and italic red text in E2")
 print("Verified Word table pasted into saved XLSX")
 CHECK_XLSX
+                if [[ $2 == grow && -n ${WXELE_EDITED_TABLE_DIR:-} ]]; then
+                    (set -C
+                     cat "$target" >"$WXELE_EDITED_TABLE_DIR/returned-${book##*.}.xlsx")
+                fi
             )
             xdotool windowfocus --sync "$window"
         fi

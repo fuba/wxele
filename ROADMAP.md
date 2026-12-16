@@ -78,6 +78,9 @@
 
 ### 2026-12-16 の配布版検証
 
+- cb631552 の Windows x64・Linux x64 配布版で印刷命令39件（奇数・偶数ページの抽出2件を含む）とプレビュー77枚が一致した。Linux の仮想画面で DOCX と Wxele 生成の DOC の表を別プロセスの XLSX に貼り付けた。各3ページで結合見出しと青い二重罫線が繰り返され、絵文字の直後のルビ、品番 015・024、最後の明細102も印刷された。Windows では同じ XLSX を再読込して出力を比較。Windows のクリップボード操作と macOS はこの検証に含まない。
+- 再検証には `WXELE_EDITED_TABLE_DIR` に空の出力ディレクトリを指定し、Linux で `scripts/test-linux-word-paste-table.sh <実行ファイル> grow` を実行する。`returned-docx.xlsx` と `returned-doc.xlsx` を既存の編集済み帳票一式に加え、両 OS の `scripts/verify-package-smoke.ps1` に `-EditedWorkbooks <帳票ディレクトリ> -ReturnedTables -PrintPreviews -PortableFonts -Locale ja-JP` を指定する。`scripts/compare-business-prints.py` の比較には `--edited-workbooks --returned-tables --previews` を加える。
+
 - f4e433b9 の Windows・Linux x64 配布版で G2# を参照する棒グラフを検証。旧 Linux 版 99a4f999 では保存後も古い3項目が残った。修正版では A1 の表示件数を4→2、B5 の売上を100→600に変更すると、上位2件が東京・서울から Việt・東京に交代。各段階で XLSX の項目・数値キャッシュ、PDF の表とグラフの項目、棒の本数と高さの比率を検証。Windows は保存後に開き直して編集。下記の手順に `kind=chart` を追加し、連番表・売上表と合わせた7ケースの PDF 描画命令とプレビュー PNG が両 OS で一致。既存の PDF 37件・PNG 71枚も一致。macOS と Microsoft Office 上の表示は未検証。
 
 - 99a4f999 の Windows・Linux x64 配布版で G2# の印刷範囲を検証。SEQUENCE の連番と、2表を VSTACK・SORT・TAKE でまとめる多言語の売上表で、A1 を 4 から 2 に変更。Windows は4行の保存版を開き直してから2行に変更。両 OS で XLSX の数式、展開領域、計算値、縮小後の不要な値の消去を確認。4ケースの PDF 描画命令とプレビュー PNG が一致。既存比較の PDF 37件と PNG 71枚も一致。数式バーの Tab 補完は Linux で確認。macOS と他社製品での再現性は未検証。

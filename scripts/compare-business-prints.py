@@ -461,6 +461,7 @@ def main():
     parser.add_argument("--ranked-sales", action="store_true")
     parser.add_argument("--invoices", action="store_true")
     parser.add_argument("--edited-workbooks", action="store_true")
+    parser.add_argument("--returned-tables", action="store_true")
     parser.add_argument("--appended-tables", action="store_true")
     parser.add_argument("--fit-workbooks", action="store_true")
     parser.add_argument("--print-layout-workbooks", action="store_true")
@@ -479,6 +480,9 @@ def main():
     if args.extended_reports:
         linked += ("refreshed.xlsx", "refreshed.xls")
         extra += ("pasted-table.docx", "edited-table.docx", "edited-table.doc")
+    returned = ("returned-docx.xlsx", "returned-doc.xlsx")
+    if args.returned_tables:
+        extra += returned
     if args.appended_tables:
         extra += ("appended-table.docx", "appended-table.doc")
     if args.linked_reports or args.extended_reports:
@@ -524,6 +528,22 @@ def main():
             continue
         if args.ime_edits and name in formats and not has_ime_edit(name, a):
             failures.append(f"{name}: missing printed IME edit")
+        if name in returned:
+            compare_workbook(name, args.first, args.second)
+            pages = print_pages(args.first / (name + ".pdf"))
+            text = "".join(item for item in a if isinstance(item, str))
+            for label in ("😀鉛筆えんぴつ", "東京支店3015", "大阪支店4024", "明細1021102明細1021102"):
+                if label not in text:
+                    failures.append(f"{name}: missing printed table value {label}")
+            for page_number, page in enumerate(pages, 1):
+                printed = "".join(item for item in page if isinstance(item, str))
+                if printed.count("品目総額") != 1:
+                    failures.append(f"{name} page {page_number}: missing or duplicate table header")
+                strokes = [page[i+3].split() for i, op in enumerate(page[:-3])
+                           if op == b"0.20392157 0.4 0.6 RG"]
+                if (len(strokes) != 2 or strokes[0][0] != strokes[1][0]
+                        or abs(abs(float(strokes[0][1]) - float(strokes[1][1])) - 1.5) > .01):
+                    failures.append(f"{name} page {page_number}: incorrect blue double border")
         if name in clocks:
             text = "".join(item for item in a if isinstance(item, str))
             missing = [value for value in clocks[name] if value not in text]
