@@ -3059,7 +3059,9 @@ fn build_pages(
                         notes.insert(cell, body);
                     }
                     // The inferred A1 fallback keeps an empty worksheet printable.
-                    // When notes provide the only output, omit that placeholder page.
+                    // Notes receive the sheet's header and footer below. Keeping
+                    // a placeholder for those fields would print them twice and
+                    // shift the page numbers for the rest of the workbook.
                     if !notes.is_empty()
                         && areas.is_empty()
                         && out.len() == start + 1
@@ -3067,13 +3069,6 @@ fn build_pages(
                             .draws
                             .iter()
                             .all(|draw| matches!(draw, Draw::Clip { .. } | Draw::EndClip))
-                        && !prints_first_page_header_or_footer(
-                            engine,
-                            out[start].width,
-                            out[start].height,
-                            page_scales[start],
-                            s.print.first_page_number.map_or(next_page_number, i64::from),
-                        )?
                     {
                         out.pop();
                         page_scales.pop();

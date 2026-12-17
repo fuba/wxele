@@ -681,7 +681,9 @@ fn inferred_print_area_trims_only_the_blank_tail_in_page_order() {
         d.recalculate();
         let path =
             std::env::temp_dir().join(format!("wxele-print-power-{}.xlsx", std::process::id()));
-        wxele::formats::save(&mut d, &path).unwrap();
+        // Each round trip deletes its temporary output. Preserve the in-memory
+        // source so subsequent iterations do not overwrite a missing original.
+        wxele::formats::save(&mut d.clone(), &path).unwrap();
         let mut reopened = wxele::formats::open(&path).unwrap();
         std::fs::remove_file(path).unwrap();
         reopened.recalculate();
@@ -1338,6 +1340,35 @@ fn pdf_outline_targets_first_exported_page_of_each_sheet() {
         .collect();
     assert_eq!(targets, [parts[0], parts[6]]);
     std::fs::remove_file(path).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn misplaced_batch_commands_never_start_the_desktop_or_restore_sessions() {
+    let root = std::env::temp_dir().join(format!("wxele-cli-order-{}", new_chart_id()));
+    std::fs::create_dir(&root).unwrap();
+    let output = root.join("output.pdf");
+    std::fs::write(&output, b"existing").unwrap();
+    for mode in [
+        "--export-print", "--render", "--inspect", "--export", "--demo-dir",
+        "--verify-printer-pdf", "--print-cups",
+    ] {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_wxele"))
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env("XDG_STATE_HOME", &root)
+            .env("XDG_CONFIG_HOME", &root)
+            .args(["--locale", "ja-JP", mode, "input.xlsx"])
+            .arg(&output)
+            .output().unwrap();
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{mode}: {error}");
+        assert!(error.contains(mode) && error.contains("--portable-fonts"), "{error}");
+        assert_eq!(std::fs::read(&output).unwrap(), b"existing");
+    }
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    std::fs::remove_file(output).unwrap();
+    std::fs::remove_dir(root).unwrap();
 }
 
 #[test]

@@ -889,6 +889,8 @@ wxele --portable-fonts --open "見積書.xlsx"
 wxele --portable-fonts --export-print "報告書.docx" "報告書.pdf" --locale ja-JP
 ```
 
+画面を開かずに処理する `--export`、`--export-print`、`--render`、`--inspect`、`--demo-dir`、`--print-cups`、`--verify-printer-pdf` は先頭か `--portable-fonts` の直後に置きます。PDF 出力で `--locale ja-JP` を指定する場合は、上の例のように出力ファイル名の後に置きます。処理コマンドより先に `--locale` を書いた場合は、通常の編集画面を開かずエラーで終了します。
+
 `--capture` は独立した検証セッションで、普段の自動復旧ファイルを読み書きしません。
 
 ## 構成

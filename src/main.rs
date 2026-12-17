@@ -36,7 +36,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", serde_json::to_string_pretty(&doc)?);
         return Ok(());
     }
-    let verify_printer = cfg!(windows) && args.get(1).is_some_and(|s| s == "--verify-printer-pdf");
+    let verify_printer = args.get(1).is_some_and(|s| s == "--verify-printer-pdf");
+    #[cfg(not(windows))]
+    if verify_printer {
+        return Err("--verify-printer-pdf は Windows でのみ使用できます".into());
+    }
     let print_cups = args.get(1).is_some_and(|s| s == "--print-cups");
     if args
         .get(1)
@@ -333,6 +337,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             image::save_buffer(output, &rgba, w, h, image::ColorType::Rgba8)?;
         }
         return Ok(());
+    }
+    // Batch jobs must never fall through to GUI startup or session recovery.
+    // Check only after valid commands consumed their own option values.
+    if let Some(command) = args.iter().skip(1).find(|arg| matches!(
+        arg.as_str(),
+        "--export" | "--export-print" | "--render" | "--inspect" | "--demo-dir"
+            | "--print-cups" | "--verify-printer-pdf"
+    )) {
+        return Err(format!(
+            "{command} は先頭または --portable-fonts の直後に指定してください"
+        ).into());
     }
     #[cfg(target_os = "macos")]
     let _finder_open_handler = wxele::macos_open::install();
