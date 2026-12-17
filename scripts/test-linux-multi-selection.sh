@@ -30,10 +30,14 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
           <definedName name="税率１" localSheetId="0" hidden="1">帳票!$B$3</definedName>
           <definedName name="税率1">帳票!$C$3</definedName>
         </definedNames></workbook>''')
-    extra = "" if sys.argv[2] != "corners" else """
+    extra = "" if sys.argv[2] not in ("corners", "visible") else """
         <row r="4"><c r="A4"><v>777</v></c><c r="C4"><v>888</v></c></row>
         <row r="5"><c r="A5"><v>23</v></c><c r="B5"><v>999</v></c><c r="C5"><f>A5*2</f><v>46</v></c></row>"""
-    z.writestr('xl/worksheets/sheet1.xml', f'''<worksheet xmlns="{s}"><sheetData>
+    cols = ""
+    if sys.argv[2] == "visible":
+        cols = '<cols><col min="2" max="2" width="10" hidden="1"/></cols>'
+        extra = extra.replace('<row r="4">', '<row r="4" hidden="1">')
+    z.writestr('xl/worksheets/sheet1.xml', f'''<worksheet xmlns="{s}">{cols}<sheetData>
         <row r="3"><c r="A3"><v>100</v></c><c r="B3"><v>8</v></c><c r="C3"><v>10</v></c></row>
         {extra}</sheetData></worksheet>''')
 PY
@@ -43,20 +47,35 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 960 600
 sleep 1
-if [[ ${2:-} == corners ]]; then
-    xdotool mousemove --window "$window" 205 248 sleep .3 click 1 sleep .4 keydown ctrl
-    for pos in "80 208" "205 208" "80 248"; do
-        xdotool mousemove --window "$window" $pos sleep .3 click 1 sleep .4
-    done
-    xdotool keyup ctrl sleep .3 key ctrl+c sleep .6
+if [[ ${2:-} == corners || ${2:-} == visible ]]; then
+    if [[ $2 == visible ]]; then
+        xdotool key --delay 180 ctrl+Home Down Down shift+Right shift+Down
+        if [[ ${WXELE_VISIBLE_MENU:-0} == 1 ]]; then
+            xdotool sleep .5 key --delay 250 shift+F10 End Up Up Return
+        else
+            xdotool sleep .5 key alt+semicolon
+        fi
+        sleep .6
+    else
+        xdotool mousemove --window "$window" 205 248 sleep .3 click 1 sleep .4 keydown ctrl
+        for pos in "80 208" "205 208" "80 248"; do
+            xdotool mousemove --window "$window" $pos sleep .3 click 1 sleep .4
+        done
+        xdotool keyup ctrl sleep .3
+    fi
+    xdotool key ctrl+c sleep .6
     copied=$(timeout 3 xclip -selection clipboard -o)
     [[ $copied == $'100\t10\n23\t46' ]] || { echo "Unexpected clipboard: $copied"; exit 1; }
-    xdotool key --delay 150 ctrl+Home Right Right Right Down Down
+    if [[ $2 == visible ]]; then
+        xdotool key --delay 150 ctrl+Home Right Right Down Down Down Down
+    else
+        xdotool key --delay 150 ctrl+Home Right Right Right Down Down
+    fi
     xdotool key ctrl+v sleep .8 key ctrl+s sleep 1
     "$1" --inspect "$book" > "$scratch/result"
     xdotool key ctrl+z sleep .6 key ctrl+s sleep 1
     "$1" --inspect "$book" > "$scratch/restored"
-    python3 - "$scratch" <<'PY'
+    python3 - "$scratch" "$2" <<'PY'
 import json, sys
 def inputs(stage):
     cells = json.load(open(sys.argv[1] + "/" + stage))["content"]["Sheets"][0]["cells"]
@@ -64,7 +83,10 @@ def inputs(stage):
 saved, original = inputs("result"), inputs("restored")
 print(saved)
 assert original == dict(A3="100", B3="8", C3="10", A4="777", C4="888", A5="23", B5="999", C5="=A5*2")
-assert saved == dict(original, D3="100", E3="10", D4="23", E4="=C4*2")
+if sys.argv[2] == "visible":
+    assert saved == dict(original, D6="100", E6="10", D7="23", E7="=C7*2")
+else:
+    assert saved == dict(original, D3="100", E3="10", D4="23", E4="=C4*2")
 PY
     exit 0
 fi

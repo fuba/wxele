@@ -12,6 +12,7 @@ mod delimited;
 mod list_validation;
 mod fill_blanks;
 mod range_drag;
+mod visible_selection;
 mod preview_find;
 mod range_entry;
 mod column_ruby;
@@ -1490,6 +1491,30 @@ mod format_editor_tests {
         for key in ["C2", "C4"] {
             assert_eq!(ss[0].cells[key].input, "大阪");
         }
+    }
+
+    #[test]
+    fn visible_selection_respects_hidden_axes_filters_and_merges() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].heights.insert(2, 0.);
+        ss[0].hidden_columns.insert(2);
+        ss[0].filtered_print_rows.insert(4);
+        app.select_cells((1,1), (4,3));
+        let _ = app.update(Message::Key(keyboard::Key::Character(";".into()), keyboard::Modifiers::ALT));
+        let mut areas = app.selected_areas();
+        areas.sort_unstable();
+        assert_eq!(areas, [(1,1,1,1),(1,3,1,3),(3,1,3,1),(3,3,3,3)]);
+        let _ = app.update(Message::SelectVisibleCells);
+        assert_eq!(app.selected_areas().len(), 4);
+        app.select_cells((2,1), (2,3));
+        assert!(app.select_visible_cells().is_err());
+        assert_eq!(app.selected_range(), (2,1,2,3));
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].merges.push("A1:B1".into());
+        app.select_cells((1,1), (3,3));
+        assert!(app.select_visible_cells().is_err());
+        assert_eq!(app.selected_areas(), [(1,1,3,3)]);
     }
 
     #[test]
@@ -46499,6 +46524,7 @@ pub enum Message {
     Redo,
     Copy,
     CopyVisibleValues,
+    SelectVisibleCells,
     Cut,
     Paste,
     PasteCellStyles,
@@ -50966,6 +50992,7 @@ impl App {
             let at = commands.iter().position(|&(cmd, _)| cmd == C::Clear)
                 .unwrap_or(commands.len());
             commands.insert(at, (C::CopyVisibleValues, true));
+            commands.insert(at + 1, (C::SelectVisibleCells, true));
         }
         GridContextCommands {
             axis: axis.map(|(axis, _)| axis),
@@ -56379,6 +56406,7 @@ impl App {
             message,
             Message::Copy
                 | Message::CopyVisibleValues
+                | Message::SelectVisibleCells
                 | Message::Cut
                 | Message::AddItem
                 | Message::RemoveItem
@@ -57684,6 +57712,7 @@ impl App {
                     }
                     (C::Cut, GridContextTarget::Cell(_)) => Message::Cut,
                     (C::Copy, GridContextTarget::Cell(_)) => Message::Copy,
+                    (C::SelectVisibleCells, GridContextTarget::Cell(_)) => Message::SelectVisibleCells,
                     (C::CopyVisibleValues, GridContextTarget::Cell(_)) => Message::CopyVisibleValues,
                     (C::Paste, GridContextTarget::Cell(_)) => Message::Paste,
                     (C::PasteWidths, GridContextTarget::Cell(_)) => Message::PasteDimension(Axis::Column, None),
@@ -57931,6 +57960,20 @@ impl App {
                     }
                 } else if quick_entry {
                     self.grid_quick_entry = false;
+                    return iced::advanced::widget::operate(
+                        iced::advanced::widget::operation::focusable::unfocus(),
+                    );
+                }
+            }
+            Message::SelectVisibleCells => {
+                if self.cell_clipboard_available() && !self.ruby_preedit && !self.grid_inline_edit
+                    && !self.can_begin_formula_reference() && self.pending_close.is_none()
+                {
+                    self.commit();
+                    self.status = match self.select_visible_cells() {
+                        Ok(count) => format!("可視セルを選択しました（{count}範囲）"),
+                        Err(error) => error,
+                    };
                     return iced::advanced::widget::operate(
                         iced::advanced::widget::operation::focusable::unfocus(),
                     );
@@ -73686,6 +73729,11 @@ impl App {
                         return iced::advanced::widget::operate(RevealGridContextItem(index));
                     }
                     return Task::none();
+                }
+                if modifiers == keyboard::Modifiers::ALT
+                    && matches!(key.as_ref(), keyboard::Key::Character(";"))
+                {
+                    return self.update(Message::SelectVisibleCells);
                 }
                 let horizontal_page = modifiers.alt() && !modifiers.control() && !modifiers.command()
                     && !self.preview && self.doc().kind() == Kind::Spreadsheet;

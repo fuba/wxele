@@ -2406,6 +2406,7 @@ pub extern "C" fn grid_context_label(command: u32, row: i32, editable: i32) -> u
         PivotDetails => "明細を表示",
         Cut => "切り取り",
         Copy => "コピー",
+        SelectVisibleCells => "可視セルを選択",
         CopyVisibleValues => "表示セルの値をコピー",
         PasteVisibleValues => "表示セルに値貼付",
         Paste => "貼り付け",

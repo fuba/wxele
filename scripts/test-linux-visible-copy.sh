@@ -30,7 +30,7 @@ for ext in xlsx xls; do
     xdotool key --delay 250 ctrl+9 ctrl+0
     sleep .6
     select_range A12:F15
-    xdotool key --delay 250 shift+F10 End Up Up Return
+    xdotool key --delay 250 shift+F10 End Up Up Up Return
     sleep .6
     timeout 3 xclip -selection clipboard -o >"$scratch/copied"
     python3 - "$scratch/copied" <<'PY'
@@ -59,7 +59,7 @@ PY
     xdotool key ctrl+c
     sleep .5
     select_range A12:D15
-    xdotool key --delay 250 shift+F10 End Up Up Up Return
+    xdotool key --delay 250 shift+F10 End Up Up Up Up Return
     sleep .7
     save_changed_workbook "$book"
     "$binary" --inspect "$book" >"$scratch/internal.json"
@@ -67,7 +67,7 @@ PY
     printf '番号\t単位\n003\t冊' | xclip -selection clipboard -silent 2>"$scratch/clip.log"
     sleep .3
     select_range A12
-    xdotool key --delay 250 shift+F10 End Up Up Up Return
+    xdotool key --delay 250 shift+F10 End Up Up Up Up Return
     sleep .7
     save_changed_workbook "$book"
     "$binary" --inspect "$book" >"$scratch/external.json"
