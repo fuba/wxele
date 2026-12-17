@@ -3,14 +3,14 @@ from pathlib import Path
 import json
 import runpy
 import subprocess
-import sys
+import argparse
 import tempfile
 import zipfile
 
 import protected_sheet
 
 
-def check(binary, root):
+def check(binary, root, reference=None):
     original = root / "original.xlsx"
     protected_sheet.create(original)
     pages = runpy.run_path(str(Path(__file__).with_name("compare-business-prints.py")))["print_pages"]
@@ -34,8 +34,18 @@ def check(binary, root):
         assert cells["A3"]["display"] == "6"
         print("FORMULATEXT", cells["A4"]["display"])
         pdf = path.with_suffix(".pdf")
-        subprocess.run([*args, "--export-print", path, pdf], check=True, timeout=30)
-        text = "".join(op for page in pages(pdf) for op in page if isinstance(op, str))
+        subprocess.run([*args, "--export-print", path, pdf, "--locale", "ja-JP"], check=True, timeout=30)
+        commands = pages(pdf)
+        if reference:
+            assert commands == pages(reference / pdf.name), pdf
+        for page in range(1, len(commands) + 1):
+            preview = path.with_suffix(f".page-{page}.png")
+            subprocess.run([*args, "--render", path, preview, "--print-layout", "--page", str(page),
+                            "--locale", "ja-JP"], check=True, timeout=30)
+            if reference:
+                assert preview.read_bytes() == (reference / preview.name).read_bytes(), preview
+                print(preview.name, "identical")
+        text = "".join(op for page in commands for op in page if isinstance(op, str))
         print(path.name, text)
         assert cells["A4"]["display"] == "#N/A"
         assert "A1*10" not in text and "_xlfn." not in text and "_xlpm." not in text
@@ -46,5 +56,14 @@ def check(binary, root):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as folder:
-        check(sys.argv[1], Path(folder))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary")
+    parser.add_argument("--output", type=Path, help="New directory for PDFs and page previews")
+    parser.add_argument("--reference", type=Path, help="Previous output from a different platform")
+    options = parser.parse_args()
+    if options.output:
+        options.output.mkdir()
+        check(options.binary, options.output, options.reference)
+    else:
+        with tempfile.TemporaryDirectory() as folder:
+            check(options.binary, Path(folder), options.reference)

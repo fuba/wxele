@@ -139,6 +139,7 @@ fn visible_paste(mode: &str) -> bool {
 }
 
 fn private_mode(mode: &str) -> bool {
+    if matches!(mode, "--form-entry" | "--form-author") { return true; }
     if visible_paste(mode) || chart_columns(mode) || print_breaks(mode) || mode == "--filtered-cut" { return true; }
     if sort_mode(mode) || matches!(mode, "--word-history" | "--grid-links" | "--stamp") { return true; }
     resize_mode(mode) || merged_mode(mode) || matches!(mode, "--spill-four" | "--spill-two" | "--spill-price" | "--paste-formats" | "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
@@ -663,7 +664,43 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         post(0x202, 0, pos);
         delay(600);
     };
-    let filled = if target.private && visible_paste(mode) {
+    let filled = if target.private && mode == "--form-entry" {
+        // Start from a locked formula and use the protected ribbon to reach A1.
+        press(0x27, 0x14d);
+        click(340, 65);
+        for (key, scan) in [
+            (0x36, 7), (13, 28), (0x32, 3), (13, 28), (0x33, 4), (0x30, 11),
+            (13, 28), (0x39, 10), (13, 28), (0x35, 6),
+        ] { press(key, scan); }
+        if !chord(0x10, 13, 28) { return false; }
+        press(0x38, 9);
+        press(9, 15);
+        press(0x34, 5);
+        if !chord(0x10, 13, 28) { return false; }
+        press(0x37, 8);
+        press(13, 28);
+        true
+    } else if target.private && mode == "--form-author" {
+        // Use the name box rather than assuming a particular row height.
+        let select = |key, scan| {
+            click(63, 149);
+            if !ctrl(0x41, 0x1e) { return false; }
+            press(key, scan);
+            press(0x31, 2);
+            press(0x34, 5);
+            press(13, 28);
+            true
+        };
+        if !select(0x43, 0x2e) { return false; }
+        click(255, 65);
+        if !select(0x46, 0x21) { return false; }
+        click(328, 65);
+        click(414, 65);
+        click(340, 65);
+        press(0x36, 7);
+        press(13, 28);
+        true
+    } else if target.private && visible_paste(mode) {
         // Navigate in screen order over hidden columns B/E and hidden row 4.
         let select = |right: usize| {
             if !ctrl(0x24, 0x147) { return false; }
@@ -1108,7 +1145,7 @@ fn main() -> io::Result<()> {
             let ext = input.extension().filter(|ext| *ext == "docx" || *ext == "doc")
                 .ok_or_else(|| io::Error::other("Expected Word document"))?;
             out.join("notice").with_extension(ext)
-        } else if print_breaks(&args[4]) || matches!(args[4].as_str(), "--estimate" | "--stamp") || merged_mode(&args[4]) {
+        } else if print_breaks(&args[4]) || matches!(args[4].as_str(), "--estimate" | "--stamp" | "--form-author") || merged_mode(&args[4]) {
             let ext = input.extension().filter(|ext| *ext == "xlsx" || *ext == "xls")
                 .ok_or_else(|| io::Error::other("Expected an XLS or XLSX estimate"))?;
             out.join("estimate").with_extension(ext)
@@ -1119,6 +1156,7 @@ fn main() -> io::Result<()> {
         let tab = match args[4].as_str() {
             mode if print_breaks(mode) => r#" --ribbon "ページ レイアウト""#,
             mode if chart_columns(mode) => " --ribbon 挿入",
+            "--form-entry" | "--form-author" => " --ribbon 表示",
             "--sheet-wildcard" => " --ribbon 検索と置換",
             mode if sort_mode(mode) || mode == "--sales-filter-header" => " --ribbon データ",
             "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" => " --preview",

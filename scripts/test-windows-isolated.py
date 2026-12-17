@@ -257,7 +257,7 @@ def verify_table_charts(run, bundle, output):
 
 def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False, filtered_sort_only=False,
          word_history_only=False, grid_links_only=False, roster_only=False,
-         chart_columns_only=False, print_breaks_only=False, filtered_cut_only=False, visible_paste_only=False):
+         chart_columns_only=False, print_breaks_only=False, filtered_cut_only=False, visible_paste_only=False, forms_only=False):
     output.mkdir()
     def run(source, name, *flags):
         destination = output / name
@@ -265,6 +265,30 @@ def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False, filte
                        stdin=subprocess.DEVNULL, timeout=65)
         return destination
 
+    if forms_only:
+        binary = bundle / "wxele.exe"
+        def inspect_form(path):
+            raw = subprocess.check_output([binary, "--portable-fonts", "--inspect", path],
+                                          stdin=subprocess.DEVNULL, timeout=30)
+            return json.loads(raw)["content"]["Sheets"][0]
+
+        source = output / "protected.xlsx"
+        protected_sheet.create(source, vertical=True)
+        saved = run(source, "entry", "--form-entry") / "sales.xlsx"
+        cells = inspect_form(saved)["cells"]
+        print({k: c["input"] for k, c in cells.items()})
+        protected_sheet.verify(saved, cells)
+        assert cells["A3"]["input"] == "4" and "A2" not in cells
+        for ext in ("xlsx", "xls"):
+            source = bundle / "examples" / f"見積書.{ext}"
+            saved = run(source, "form-" + ext, "--form-author") / f"estimate.{ext}"
+            sheet = inspect_form(saved)
+            cells = sheet["cells"]
+            print(ext, sheet.get("sheet_protection"), cells["C14"]["value"], cells["F14"]["value"])
+            assert sheet["sheet_protection"] == [1, 1, 1, 0]
+            assert cells["C14"]["style"]["unlocked"] and cells["C14"]["value"] == "6"
+            assert cells["F14"]["style"]["formula_hidden"] and cells["F14"]["value"] == "90000"
+        return
     if visible_paste_only:
         pages = runpy.run_path(str(Path(__file__).with_name("compare-business-prints.py")))["print_pages"]
         binary = bundle / "wxele.exe"
@@ -581,6 +605,7 @@ if __name__ == "__main__":
     subset.add_argument("--print-breaks-only", action="store_true", help="Use Linux break-xls and break-xlsx fixtures")
     subset.add_argument("--chart-columns-only", action="store_true", help="Check Ctrl-drag chart sources and legends")
     subset.add_argument("--roster-only", action="store_true", help="Check phonetic sorting in both ribbon layouts")
+    subset.add_argument("--forms-only", action="store_true", help="Create protected estimates and fill a protected form")
     subset.add_argument("--grid-links-only", action="store_true", help="Check named links and F8 selection")
     subset.add_argument("--word-history-only", action="store_true", help="Only check Word undo and redo")
     subset.add_argument("--visible-paste-only", action="store_true", help="Replay visible selection pastes")

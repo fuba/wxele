@@ -41,19 +41,11 @@ keys() {
 }
 if [[ ${2:-} == protected-rapid || ${2:-} == protected-enter ]]; then
     book="$scratch/protected.xlsx"
-    python3 -B scripts/protected_sheet.py "$book"
-    if [[ $2 == protected-enter ]]; then
-        python3 - "$book" <<'PY'
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as src:
-    files = {p: src.read(p) for p in src.namelist()}
-part = "xl/worksheets/wxele-sheet1.xml"
-files[part] = files[part].replace(b'</sheetData>', b'<row r="3"><c r="A3" s="3"/></row></sheetData>')
-with zipfile.ZipFile(sys.argv[1], "w") as dst:
-    for p, data in files.items():
-        dst.writestr(p, data)
+    python3 -B - "$book" "$2" <<'PY'
+from scripts import protected_sheet
+import sys
+protected_sheet.create(sys.argv[1], vertical=sys.argv[2] == "protected-enter")
 PY
-    fi
     launch "$book"
     keys ctrl+Home
     if [[ $2 == protected-enter ]]; then
