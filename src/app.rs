@@ -38502,6 +38502,13 @@ mod format_editor_tests {
             .with("location", "'月''報'!$C$4:$D$8"));
         links.push(Element::new("hyperlink").with("ref", "C3")
             .with("location", "A9").with("r:id", "rId99"));
+        links.push(Element::new("hyperlink").with("ref", "D3").with("r:id", "rId98"));
+        root.set("xmlns:r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships");
+        package.parts.insert("xl/worksheets/_rels/wxele-sheet1.xml.rels".into(), br##"
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+              <Relationship Id="rId98" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="#%42%38"/>
+              <Relationship Id="rId99" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="#B8" TargetMode="External"/>
+            </Relationships>"##.to_vec());
         root.push(links);
         package.put(part, &root);
         app.tabs[app.active].doc = xlsx::read(package).unwrap();
@@ -38515,6 +38522,9 @@ mod format_editor_tests {
         app.select_cells((3, 3), (3, 3));
         let _ = app.update(jump());
         assert_eq!((app.sheet, app.selected), (0, (3, 3)));
+        app.select_cells((3, 4), (3, 4));
+        let _ = app.update(jump());
+        assert_eq!((app.sheet, app.selected), (0, (8, 2)));
     }
 
     #[test]

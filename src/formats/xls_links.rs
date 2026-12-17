@@ -123,13 +123,14 @@ mod tests {
         }).unwrap();
         sheet_edit::apply(&mut doc, 0, Axis::Row, Action::Insert, 1, 1).unwrap();
         move_range(&mut doc, 0, (3,2,3,2), (5,4)).unwrap();
+        crate::sheet_rename::apply(&mut doc, 0, "月'報 😀").unwrap();
         let mut doc = reopen(&mut doc);
         std::fs::remove_file(&path).unwrap();
         let Content::Sheets(sheets) = &doc.content else { unreachable!() };
         assert_eq!(sheets[0].cell(5,4).unwrap().input, "東京");
         let [link] = sheets[0].xls_hyperlinks.as_slice() else { panic!("expected one link") };
         assert_eq!(link.area, (5,4,5,4));
-        assert_eq!(link.payload.as_slice(), &data[8..]);
+        assert_eq!(decode(link).unwrap().location.as_deref(), Some("'月''報 😀'!$E$11"));
         assert_eq!(link.tooltip.as_ref().unwrap().as_slice(), &tip[10..]);
         sheet_edit::apply(&mut doc, 0, Axis::Column, Action::Delete, 4, 1).unwrap();
         let Content::Sheets(sheets) = &doc.content else { unreachable!() };
@@ -239,14 +240,55 @@ pub(crate) fn internal_cell_link(
         let fields = decode(source)?;
         return if fields.target.is_none() { fields.location } else { None };
     }
-    let root = doc.package.as_ref()?.get(sheet.source_part.as_deref()?).ok()?;
+    let package = doc.package.as_ref()?;
+    let part = sheet.source_part.as_deref()?;
+    let root = package.get(part).ok()?;
     let ns = root.namespace_uri()?;
     let link = root.child_ns("hyperlinks", ns)?.elements().find(|link| {
         link.local() == "hyperlink" && link.namespace_uri() == Some(ns)
             && link.attr("ref").and_then(|s| doc.selection_bounds(s)).is_some_and(contains)
     })?;
-    if link.attr("r:id").is_some() { return None; }
+    if let Some(id) = link.attr("r:id") {
+        let rels = package.get(&super::relpath(part)).ok()?;
+        let relation = rels.elements().find(|entry| entry.attr("Id") == Some(id))?;
+        return crate::sheet_rename::internal_relationship_location(relation).ok().flatten();
+    }
     Some(crate::header_footer::decode_xml_text(link.attr("location")?).to_string())
+}
+
+// The location is a counted UTF-16 string. Preserve display, frame, GUID,
+// creation time and tooltip verbatim. Never rewrite an external moniker.
+pub(crate) fn remap_xls_locations(
+    links: &mut [XlsHyperlink], remap: impl Fn(&str) -> Result<Option<String>>,
+) -> Result<()> {
+    for link in links {
+        let mut bytes = link.payload.as_ref().clone();
+        for part in link.continuation.iter() { bytes.extend_from_slice(part); }
+        let Some(mut input) = bytes.strip_prefix(&HLINK_ID) else { continue };
+        if number(&mut input) != Some(2) { continue; }
+        let Some(flags) = number(&mut input) else { continue };
+        if flags & !0x3ff != 0 || flags & 9 != 8 { continue; }
+        if flags & 0x10 != 0 && string(&mut input).is_none() { continue; }
+        if flags & 0x80 != 0 && string(&mut input).is_none() { continue; }
+        let start = bytes.len() - input.len();
+        let Some(location) = string(&mut input) else { continue };
+        let tail = 16 * usize::from(flags & 32 != 0) + 8 * usize::from(flags & 64 != 0);
+        if input.len() != tail { continue; }
+        let Some(updated) = remap(&location)? else { continue };
+        if updated == location { continue; }
+        let count = u32::try_from(updated.encode_utf16().count() + 1)
+            .map_err(|_| "XLS のリンク先が長すぎます")?;
+        let mut result = bytes[..start].to_vec();
+        result.extend(count.to_le_bytes());
+        result.extend(updated.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        result.extend_from_slice(input);
+        // BIFF8 limits the first HLink record to 8224 bytes including Ref8U.
+        let end = result.len().min(8224 - 8);
+        link.continuation = std::sync::Arc::new(result[end..].chunks(8224).map(<[u8]>::to_vec).collect());
+        result.truncate(end);
+        link.payload = result.into();
+    }
+    Ok(())
 }
 
 fn decode(link: &XlsHyperlink) -> Option<Fields> {
@@ -385,6 +427,51 @@ mod conversion {
             area: (row, 1, row, 1), payload: payload.into(), continuation: Default::default(),
             tooltip: Some(wide("説明 & 😀").into()),
         }
+    }
+
+    #[test]
+    fn cutting_a_detail_cell_retargets_other_sheets_without_moving_the_link_source() {
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+        sheets.push(Sheet::new("目次"));
+        sheets[0].ensure_cell(2, 3).input = "金額".into();
+        let mut body = Vec::new();
+        append(&mut body, "Sheet1!C2");
+        sheets[1].xls_hyperlinks.push(link(1, 8, &body));
+        crate::sheet_clipboard::move_range(&mut doc, 0, (2, 3, 2, 3), (7, 5)).unwrap();
+        let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+        let target = internal_cell_link(&doc, &sheets[1], (1, 1)).unwrap();
+        let (name, addr) = split_sheet_reference(&target).unwrap();
+        assert_eq!(name, "Sheet1");
+        assert_eq!(parse_address(addr), Some((7, 5)));
+    }
+
+    #[test]
+    fn rewriting_a_continued_location_preserves_optional_fields_and_external_links() {
+        let mut sheet = Sheet::new("一月");
+        let mut body = Vec::new();
+        let label = "詳細".repeat(2100);
+        append(&mut body, &label);
+        append(&mut body, "_blank");
+        append(&mut body, "一月!C5");
+        body.extend([7; 24]);
+        let mut original = link(1, 0xf8, &body);
+        let rest = std::sync::Arc::make_mut(&mut original.payload).split_off(8216);
+        original.continuation = vec![rest].into();
+        sheet.xls_hyperlinks.push(original);
+        body.clear();
+        append(&mut body, "https://example.org/book.xlsx");
+        append(&mut body, "一月!C5");
+        let external = link(2, 0x109, &body);
+        sheet.xls_hyperlinks.push(external.clone());
+        remap_xls_locations(&mut sheet.xls_hyperlinks, |_| Ok(Some("'翌 月'!C7".into()))).unwrap();
+        let changed = &sheet.xls_hyperlinks[0];
+        let fields = decode(changed).unwrap();
+        assert_eq!(fields.location.as_deref(), Some("'翌 月'!C7"));
+        assert_eq!(fields.frame.as_deref(), Some("_blank"));
+        assert_eq!(fields.display.unwrap(), label);
+        assert!(changed.continuation.last().unwrap().ends_with(&[7; 24]));
+        assert_eq!(sheet.xls_hyperlinks[1].payload, external.payload);
     }
 
     #[test]

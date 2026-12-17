@@ -18,10 +18,7 @@ pub(crate) fn namespace(e: &Element) -> bool {
                 || n == "urn:schemas-microsoft-com:office:excel"
         })
 }
-pub(crate) fn remap_hyperlink_relationship(
-    relationship: &mut Element,
-    remap: impl FnOnce(&str) -> Result<Option<String>>,
-) -> Result<bool> {
+pub(crate) fn internal_relationship_location(relationship: &Element) -> Result<Option<String>> {
     if relationship.local() == "Relationship"
         && relationship.namespace_uri()
             == Some("http://schemas.openxmlformats.org/package/2006/relationships")
@@ -33,7 +30,16 @@ pub(crate) fn remap_hyperlink_relationship(
             .attr("Target")
             .and_then(|s| s.strip_prefix('#'))
     {
-        let decoded = uri::decode(old)?;
+        return uri::decode(old).map(Some);
+    }
+    Ok(None)
+}
+
+pub(crate) fn remap_hyperlink_relationship(
+    relationship: &mut Element,
+    remap: impl FnOnce(&str) -> Result<Option<String>>,
+) -> Result<bool> {
+    if let Some(decoded) = internal_relationship_location(relationship)? {
         if let Some(value) = remap(&decoded)?
             && value != decoded
         {
@@ -94,7 +100,7 @@ pub(crate) fn xml(e: &mut Element, r: &References, new: Option<&str>) -> Result<
             e.set("name", new);
             changed = true;
         }
-        let attr = if e.local() == "hyperlink" {
+        let attr = if e.local() == "hyperlink" && e.attr("r:id").is_none() {
             Some("location")
         } else if e.local() == "cfvo" && e.attr("type") == Some("formula") {
             Some("val")
@@ -374,6 +380,13 @@ pub fn apply(doc: &mut Document, index: usize, new: &str) -> Result<bool> {
             unreachable!()
         };
         for s in ss.iter_mut() {
+            formats::remap_xls_locations(&mut s.xls_hyperlinks, |location| {
+                let body = location.strip_prefix('#').unwrap_or(location);
+                let Some((sheet, address)) = split_sheet_reference(body) else { return Ok(None) };
+                if !refs.is_old(&sheet) { return Ok(None); }
+                let prefix = &location[..location.len() - body.len()];
+                Ok(Some(format!("{prefix}'{}'!{address}", new.replace('\'', "''"))))
+            })?;
             if !s.print.range.is_empty() {
                 s.print.range = refs.formula(&s.print.range)?;
             }

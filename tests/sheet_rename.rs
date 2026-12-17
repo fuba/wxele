@@ -289,7 +289,7 @@ fn relationship_hyperlinks_encode_unicode_and_ref_errors_and_preserve_external_t
         sheet
             .new_child("hyperlink")
             .with("ref", "C2")
-            .with("r:id", "External"),
+            .with("location", "Old!C7").with("r:id", "External"),
     );
     sheet.push(links);
     p.put(&part, &sheet);
@@ -300,6 +300,10 @@ fn relationship_hyperlinks_encode_unicode_and_ref_errors_and_preserve_external_t
     for _ in 0..2 {
         formats::save(&mut d, &path).unwrap();
         let pkg = Package::read(&path).unwrap();
+        let saved = pkg.get(&part).unwrap();
+        let external = saved.child("hyperlinks").unwrap().elements()
+            .find(|link| link.attr("r:id") == Some("External")).unwrap();
+        assert_eq!(external.attr("location"), Some("Old!C7"));
         let rel = pkg.get(&rels).unwrap();
         let internal = rel
             .elements()

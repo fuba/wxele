@@ -1632,6 +1632,9 @@ pub fn apply(
         .then(|| crate::formats::XlsFormulaCompiler::for_document(input, sheets))
         .transpose()?;
     for (i, s) in out.iter_mut().enumerate() {
+        crate::formats::remap_xls_locations(&mut s.xls_hyperlinks, |location| {
+            move_hyperlink_location(location, i == sheet, &target.name, edit)
+        })?;
         for (addr, cell) in &mut s.cells {
             if cell.input.starts_with('=') {
                 let (r, c) = parse_address(addr).unwrap();

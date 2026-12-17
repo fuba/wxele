@@ -285,6 +285,14 @@ pub fn move_range_between(
         sheets[to].xls_hyperlinks.extend(rules::subtract(link.area, destination)
             .into_iter().map(|area| XlsHyperlink { area, ..link.clone() }));
     }
+    for sheet in sheets.iter_mut() {
+        formats::remap_xls_locations(&mut sheet.xls_hyperlinks, |location| {
+            move_link_target(&formulas, location, &sheet.name, &sheet.name)
+        })?;
+    }
+    formats::remap_xls_locations(&mut moved_links, |location| {
+        move_link_target(&formulas, location, &original.name, &target.name)
+    })?;
     sheets[to].xls_hyperlinks.extend(moved_links);
     let notes = &mut sheets[from].legacy_notes;
     for (key, mut note) in std::mem::take(notes) {
@@ -573,6 +581,17 @@ fn move_defined_names(
     Ok(())
 }
 
+fn move_link_target(
+    formulas: &FormulaMove<'_>, location: &str, old_sheet: &str, new_sheet: &str,
+) -> Result<Option<String>> {
+    let body = location.strip_prefix('#').unwrap_or(location);
+    let expression = format!("={body}");
+    let updated = formulas.rewrite(&expression, old_sheet, new_sheet)?;
+    Ok((updated != expression).then(|| {
+        format!("{}{}", &location[..location.len() - body.len()], &updated[1..])
+    }))
+}
+
 fn move_hyperlinks(
     package: &mut Arc<formats::Package>,
     sheets: &[Sheet],
@@ -592,17 +611,8 @@ fn move_hyperlinks(
         let Some(links) = root.child_ns_mut("hyperlinks", NS) else {
             continue;
         };
-        let retarget_location = |location: &str, new_sheet: &str| -> Result<Option<String>> {
-            let body = location.strip_prefix('#').unwrap_or(location);
-            let expression = format!("={body}");
-            let updated = formulas.rewrite(&expression, &sheet.name, new_sheet)?;
-            Ok((updated != expression).then(|| {
-                format!(
-                    "{}{}",
-                    &location[..location.len() - body.len()],
-                    &updated[1..]
-                )
-            }))
+        let retarget_location = |location: &str, new_sheet: &str| {
+            move_link_target(formulas, location, &sheet.name, new_sheet)
         };
         let mut changed = false;
         let mut children = Vec::new();
