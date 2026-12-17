@@ -1010,6 +1010,8 @@ pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: b
         FirstDependent,
         PreviousReference,
         NextReference,
+        OutlineCells,
+        ClearCellBorders,
     ][action as usize]
 }
 
@@ -7119,7 +7121,10 @@ mod tests {
             ('4', true, FormatYen),
             ('5', true, FormatPercent),
             ('6', true, FormatScientific),
-            ('7', true, None),
+            ('7', true, OutlineCells),
+            ('&', true, OutlineCells),
+            ('-', true, ClearCellBorders),
+            ('_', true, ClearCellBorders),
             ('s', false, Save),
             ('s', true, SaveAs),
             ('o', false, Open),

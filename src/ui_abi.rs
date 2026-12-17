@@ -1043,6 +1043,8 @@ pub enum Shortcut {
     FirstDependent,
     PreviousReference,
     NextReference,
+    OutlineCells,
+    ClearCellBorders,
 }
 
 #[derive(Clone, Copy)]

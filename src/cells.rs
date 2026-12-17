@@ -41,6 +41,43 @@ pub(crate) fn border_changes(
     preset: BorderPreset,
     line: Option<CellBorder>,
 ) -> crate::Result<BTreeMap<(u32, u32), CellBorders>> {
+    selection_border_changes(sheet, &[selection], preset, line)
+}
+
+pub(crate) fn selection_border_changes(
+    sheet: &Sheet,
+    selections: &[PrintArea],
+    preset: BorderPreset,
+    line: Option<CellBorder>,
+) -> crate::Result<BTreeMap<(u32, u32), CellBorders>> {
+    let mut changes = BTreeMap::new();
+    for &area in selections {
+        append_border_changes(sheet, area, preset, line.clone(), &mut changes)?;
+        if selections.len() > 1 && changes.len() > 100_000 {
+            return Err("選択範囲が大きすぎます".into());
+        }
+    }
+    Ok(changed_borders(sheet, changes))
+}
+
+// Two rectangles can touch opposite edges of the same neighbor. Always
+// resolve against the pending edges before consulting inherited styles.
+fn border_state<'a>(
+    sheet: &'a Sheet,
+    changes: &'a BTreeMap<(u32, u32), CellBorders>,
+    row: u32,
+    col: u32,
+) -> Option<&'a CellBorders> {
+    changes.get(&(row, col)).or_else(|| sheet.cell_style(row, col).map(|s| &s.borders))
+}
+
+fn append_border_changes(
+    sheet: &Sheet,
+    selection: PrintArea,
+    preset: BorderPreset,
+    line: Option<CellBorder>,
+    changes: &mut BTreeMap<(u32, u32), CellBorders>,
+) -> crate::Result<()> {
     let (mut a, mut b, mut z, mut d) = selection;
     if a == 0 || b == 0 || a > z || b > d || z > 1_048_576 || d > 16_384 {
         return Err("セル範囲が不正です".into());
@@ -121,15 +158,14 @@ pub(crate) fn border_changes(
                 .filter_map(|address| parse_address(address))
                 .chain(row_candidates)
                 .chain(column_candidates);
-            let mut changes = BTreeMap::new();
             for (row, col) in chosen {
                 if !(1..=1_048_576).contains(&row) || !(1..=16_384).contains(&col) {
                     continue;
                 }
-                let Some(current) = sheet.cell_style(row, col).map(|style| &style.borders) else {
+                let Some(current) = border_state(sheet, changes, row, col) else {
                     continue;
                 };
-                if *current == default || changes.contains_key(&(row, col)) {
+                if *current == default {
                     continue;
                 }
                 let mut next = current.clone();
@@ -155,11 +191,10 @@ pub(crate) fn border_changes(
                     }
                 }
             }
-            return Ok(changes);
+            return Ok(());
         }
         return Err("選択範囲が大きすぎます".into());
     }
-    let mut changes = BTreeMap::new();
     if matches!(
         preset,
         BorderPreset::InsideHorizontal | BorderPreset::InsideVertical
@@ -187,15 +222,15 @@ pub(crate) fn border_changes(
                     continue;
                 }
                 if horizontal {
-                    pending_borders(sheet, &mut changes, r, c).bottom = line.clone();
-                    pending_borders(sheet, &mut changes, r + 1, c).top = line.clone();
+                    pending_borders(sheet, changes, r, c).bottom = line.clone();
+                    pending_borders(sheet, changes, r + 1, c).top = line.clone();
                 } else {
-                    pending_borders(sheet, &mut changes, r, c).right = line.clone();
-                    pending_borders(sheet, &mut changes, r, c + 1).left = line.clone();
+                    pending_borders(sheet, changes, r, c).right = line.clone();
+                    pending_borders(sheet, changes, r, c + 1).left = line.clone();
                 }
             }
         }
-        return Ok(changed_borders(sheet, changes));
+        return Ok(());
     }
     use BorderPreset::{All, Bottom, Left, None as NoBorder, Outer, Right, Top};
     let all = matches!(preset, All | NoBorder);
@@ -264,7 +299,7 @@ pub(crate) fn border_changes(
             }
             _ => [true; 4],
         };
-        let edges = pending_borders(sheet, &mut changes, r, c);
+        let edges = pending_borders(sheet, changes, r, c);
         for ((set, visible), edge) in sides.into_iter().zip(visible).zip([
             &mut edges.left,
             &mut edges.right,
@@ -285,40 +320,36 @@ pub(crate) fn border_changes(
     for r in (a..=z).take(if left || right { rows as usize } else { 0 }) {
         if left
             && b > 1
-            && sheet
-                .cell_style(r, b - 1)
-                .is_some_and(|style| style.borders.right.is_some())
+            && border_state(sheet, changes, r, b - 1)
+                .is_some_and(|edges| edges.right.is_some())
         {
-            pending_borders(sheet, &mut changes, r, b - 1).right = None;
+            pending_borders(sheet, changes, r, b - 1).right = None;
         }
         if right
             && d < 16_384
-            && sheet
-                .cell_style(r, d + 1)
-                .is_some_and(|style| style.borders.left.is_some())
+            && border_state(sheet, changes, r, d + 1)
+                .is_some_and(|edges| edges.left.is_some())
         {
-            pending_borders(sheet, &mut changes, r, d + 1).left = None;
+            pending_borders(sheet, changes, r, d + 1).left = None;
         }
     }
     for c in (b..=d).take(if top || bottom { columns as usize } else { 0 }) {
         if top
             && a > 1
-            && sheet
-                .cell_style(a - 1, c)
-                .is_some_and(|style| style.borders.bottom.is_some())
+            && border_state(sheet, changes, a - 1, c)
+                .is_some_and(|edges| edges.bottom.is_some())
         {
-            pending_borders(sheet, &mut changes, a - 1, c).bottom = None;
+            pending_borders(sheet, changes, a - 1, c).bottom = None;
         }
         if bottom
             && z < 1_048_576
-            && sheet
-                .cell_style(z + 1, c)
-                .is_some_and(|style| style.borders.top.is_some())
+            && border_state(sheet, changes, z + 1, c)
+                .is_some_and(|edges| edges.top.is_some())
         {
-            pending_borders(sheet, &mut changes, z + 1, c).top = None;
+            pending_borders(sheet, changes, z + 1, c).top = None;
         }
     }
-    Ok(changed_borders(sheet, changes))
+    Ok(())
 }
 
 fn pending_borders<'a>(

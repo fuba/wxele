@@ -1932,6 +1932,8 @@ pub extern "C" fn keyboard_shortcut(key: u32, modifiers: u32) -> u32 {
         Some('4') if shift => Shortcut::FormatYen,
         Some('5') if shift => Shortcut::FormatPercent,
         Some('6') if shift => Shortcut::FormatScientific,
+        Some('7' | '&') if shift => Shortcut::OutlineCells,
+        Some('-' | '_') if shift => Shortcut::ClearCellBorders,
         Some('s') if shift => Shortcut::SaveAs,
         Some('s') => Shortcut::Save,
         Some('o') => Shortcut::Open,

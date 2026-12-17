@@ -2638,6 +2638,46 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn disjoint_border_shortcuts_preserve_other_edges_and_commit_once() {
+        use iced::keyboard::{Key, Modifiers};
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        let old = Some(CellBorder { style: "thick".into(), color: [10, 20, 30] });
+        let middle = &mut ss[0].ensure_cell(2, 2).style.borders;
+        middle.left = old.clone();
+        middle.right = old.clone();
+        middle.bottom = old.clone();
+        app.select_cells((2, 1), (3, 1));
+        app.extra_areas.push((2, 3, 3, 3));
+        let key = |ch: &str| Message::Key(Key::Character(ch.to_owned().into()), Modifiers::COMMAND | Modifiers::SHIFT);
+        let _ = app.update(key("7"));
+        let _ = app.update(key("&"));
+        assert_eq!(app.tabs[0].undo.len(), 1, "{}", app.status);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        let middle = &ss[0].cells["B2"].style.borders;
+        assert!(middle.left.is_none() && middle.right.is_none());
+        assert_eq!(middle.bottom, old);
+        for col in [1, 3] {
+            let edges = &ss[0].cell(2, col).unwrap().style.borders;
+            assert!(edges.top.is_some() && edges.bottom.is_none());
+            assert!(edges.left.is_some() && edges.right.is_some());
+        }
+        let _ = app.update(key("_"));
+        assert_eq!(app.tabs[0].undo.len(), 2);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        for col in [1, 3] {
+            assert_eq!(ss[0].cell(2, col).unwrap().style.borders, CellBorders::default());
+        }
+        assert_eq!(ss[0].cells["B2"].style.borders.bottom, old);
+        let _ = app.update(Message::Undo);
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["B2"].style.borders.left, old);
+        assert_eq!(ss[0].cells["B2"].style.borders.right, old);
+        assert_eq!(app.selected_areas().len(), 2);
+    }
+
+    #[test]
     fn no_border_style_erases_only_the_chosen_edge() {
         use crate::cells::BorderPreset;
         let mut app = app();
@@ -60201,13 +60241,13 @@ impl App {
                     })
                     .transpose();
                 if let Ok(line) = line {
-                    let selection = self.selected_range();
+                    let selections = self.selected_areas();
                     let Content::Sheets(sheets) = &self.doc().content else {
                         return Task::none();
                     };
                     let sheet = self.sheet;
                     let mut changes =
-                        match crate::cells::border_changes(&sheets[sheet], selection, preset, line)
+                        match crate::cells::selection_border_changes(&sheets[sheet], &selections, preset, line)
                         {
                             Ok(changes) if changes.is_empty() => return Task::none(),
                             Ok(changes) => changes,
@@ -73393,6 +73433,7 @@ impl App {
                     | Shortcut::InsertSheetDimension | Shortcut::DeleteSheetDimension
                     | Shortcut::HideRows | Shortcut::ShowRows
                     | Shortcut::HideColumns | Shortcut::ShowColumns
+                    | Shortcut::OutlineCells | Shortcut::ClearCellBorders
                     | Shortcut::FormatGrouped | Shortcut::FormatTime | Shortcut::FormatDate
                     | Shortcut::FormatYen | Shortcut::FormatPercent | Shortcut::FormatScientific
                     | Shortcut::InsertToday | Shortcut::InsertCurrentTime => {
@@ -73439,6 +73480,8 @@ impl App {
                             Shortcut::ShowRows => Message::SetDimensionHidden(Axis::Row, false),
                             Shortcut::HideColumns => Message::SetDimensionHidden(Axis::Column, true),
                             Shortcut::ShowColumns => Message::SetDimensionHidden(Axis::Column, false),
+                            Shortcut::OutlineCells => Message::CellBorders(crate::cells::BorderPreset::Outer),
+                            Shortcut::ClearCellBorders => Message::CellBorders(crate::cells::BorderPreset::None),
                             Shortcut::FormatGrouped => Message::NumberFormat("#,##0.00".into()),
                             Shortcut::FormatTime => Message::NumberFormat("hh:mm:ss".into()),
                             Shortcut::FormatDate => Message::NumberFormat("yyyy/mm/dd".into()),

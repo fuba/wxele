@@ -40,6 +40,66 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 960 600
 sleep 1
+if [[ ${2:-} == borders ]]; then
+    for stage in outline cleared; do
+        xdotool mousemove --window "$window" 80 208 sleep .3 click 1 sleep .5
+        xdotool keydown ctrl sleep .3 mousemove --window "$window" 205 208 sleep .3 click 1 sleep .4 keyup ctrl
+        if [[ $stage == outline ]]; then
+            xdotool key ctrl+shift+7
+        else
+            xdotool key ctrl+shift+minus
+        fi
+        xdotool sleep .6 key ctrl+s sleep 1 mousemove --window "$window" 390 310 click 1 sleep .5
+        "$1" --export-print "$book" "$scratch/$stage.pdf"
+        cp "$book" "$scratch/$stage.xlsx"
+        python3 - "$window" "$scratch/$stage.screen" <<'PY'
+import ctypes as c, sys
+x = c.CDLL("libX11.so.6")
+x.XOpenDisplay.restype = x.XGetImage.restype = c.c_void_p
+display = c.c_void_p(x.XOpenDisplay(None))
+image = c.c_void_p(x.XGetImage(display, int(sys.argv[1]), 0, 0, 960, 600, -1, 2))
+with open(sys.argv[2], "w") as out:
+    for col in (80, 143, 205):
+        print(min(x.XGetPixel(image, col, y) & 255 for y in range(195, 201)), file=out)
+PY
+    done
+    python3 -B - "$scratch" <<'PY'
+import runpy, sys, zipfile, xml.etree.ElementTree as ET
+from pathlib import Path
+root = Path(sys.argv[1])
+commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
+for stage in ("outline", "cleared"):
+    with zipfile.ZipFile(root / (stage + ".xlsx")) as book:
+        sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        styles = ET.fromstring(book.read("xl/styles.xml"))
+        for key in ("A3", "B3", "C3"):
+            cell = sheet.find(f".//{{*}}c[@r='{key}']")
+            style = styles.find("{*}cellXfs")[int(cell.get("s", 0))]
+            border = styles.find("{*}borders")[int(style.get("borderId", 0))]
+            for side in ("left", "right", "top", "bottom"):
+                line = border.find("{*}" + side)
+                assert bool(line is not None and line.get("style")) == (stage == "outline" and key != "B3"), (stage, key, side)
+    ops = list(commands(root / (stage + ".pdf")))
+    lines = [op for op in ops if isinstance(op, bytes) and op.endswith((b" m", b" l"))]
+    pixels = list(map(int, (root / (stage + ".screen")).read_text().split()))
+    if stage == "outline":
+        assert len(lines) == 16 and ops.count(b"S") == 8, lines
+        # Each box spans 48 pt. B3 must not have a horizontal stroke.
+        segments = set()
+        for start, end in zip(lines[::2], lines[1::2]):
+            x, y, x2, y2 = (round(float(n)) for n in start.split()[:2] + end.split()[:2])
+            segments.add((x, y, x2, y2))
+        for left in (50, 146):
+            for y in (693, 708):
+                assert (left, y, left + 48, y) in segments, segments
+        assert max(pixels[0], pixels[2]) + 40 < pixels[1], pixels
+    else:
+        assert not lines and b"S" not in ops, lines
+        assert min(pixels) > 220, pixels
+    print(stage, "verified XLSX edges, PDF strokes and screen pixels", pixels)
+PY
+    exit 0
+fi
 # Remove B3 from A3:C3 and verify the remaining cells through the clipboard.
 xdotool mousemove --window "$window" 80 208 sleep .3 mousedown 1 sleep .3
 xdotool mousemove --window "$window" 205 208 sleep .4 mouseup 1 sleep .5
