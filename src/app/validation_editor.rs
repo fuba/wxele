@@ -223,6 +223,111 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cut_into_fixed_limits_can_retry_after_rejection_and_undo() {
+        for ext in ["xls","xlsx"] {
+            let path = std::env::temp_dir().join(format!("wxele-dv-cut-{}.{ext}", new_chart_id()));
+            let mut doc = Document::new(Kind::Spreadsheet);
+            let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+            ss[0].ensure_cell(1,1).set_user_input("12".into());
+            doc.recalculate();
+            formats::save(&mut doc, &path).unwrap();
+            let mut doc = formats::open(&path).unwrap();
+            for (col, limit) in [(2, "10"), (3, "12")] {
+                let draft = Draft { kind: 1, first: "1".into(), last: limit.into() };
+                doc = draft.edit(&doc, 0, &[(1,col,4,col)], false).unwrap();
+            }
+            let list = Draft { first: "未確認、確定".into(), ..Draft::default() };
+            doc = list.edit(&doc, 0, &[(1,4,4,4)], false).unwrap();
+            let mut app = App::from_tabs(
+                vec![Tab::new(doc)], 0, String::new(), PathBuf::new(),
+                Some(PathBuf::from("isolated-dv-cut.png")),
+            );
+            app.select_cells((1,1), (1,1));
+            let _ = app.update(Message::Cut);
+            let (_, token, buffer) = app.sheet_clipboard.as_ref().unwrap();
+            let paste = Message::PastedRich(buffer.text().into(), Some(buffer.html(token)));
+            for col in [2,4] {
+                app.select_cells((1,col), (1,col));
+                let _ = app.update(paste.clone());
+                assert!(app.status.contains(&address(1,col)), "{ext}: {}", app.status);
+                assert!(app.tabs[0].undo.is_empty());
+                assert!(!app.sheet_clipboard.as_ref().unwrap().2.cut_finished);
+            }
+            app.select_cells((1,3), (1,3));
+            let _ = app.update(paste);
+            assert_eq!(app.tabs[0].undo.len(), 1, "{ext}: {}", app.status);
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            assert_eq!(ss[0].cells["C1"].input, "12");
+            assert!(ss[0].cell(1,1).is_none());
+            assert!(app.check_list_value(0,1,3,"13").is_err());
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            assert_eq!(ss[0].cells["A1"].input, "12");
+            assert!(ss[0].cell(1,3).is_none());
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn insert_and_delete_invoice_details_keep_validation_after_save() {
+        use crate::sheet_edit::{Action::*, Axis::*, apply};
+        for ext in ["xls", "xlsx"] {
+            let path = std::env::temp_dir().join(format!("wxele-dv-rows-{}.{ext}", new_chart_id()));
+            let mut doc = Document::new(Kind::Spreadsheet);
+            let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+            for row in 2..=5 {
+                ss[0].ensure_cell(row, 6).set_user_input(format!("商品{row}"));
+                ss[0].ensure_cell(row, 7).set_user_input(row.to_string());
+            }
+            doc.recalculate();
+            formats::save(&mut doc, &path).unwrap();
+            doc = formats::open(&path).unwrap();
+            for (kind, first, last, col) in [
+                (0, "未確認、確定", "", 1),
+                (0, "=$F2:$G2", "", 2),
+                (1, "1", "G2", 3),
+            ] {
+                let draft = Draft { kind, first: first.into(), last: last.into() };
+                doc = draft.edit(&doc, 0, &[(2,col,5,col)], false).unwrap();
+            }
+            apply(&mut doc, 0, Row, Insert, 3, 2).unwrap();
+            apply(&mut doc, 0, Column, Insert, 5, 1).unwrap();
+            apply(&mut doc, 0, Row, Delete, 2, 1).unwrap();
+            apply(&mut doc, 0, Column, Delete, 4, 2).unwrap();
+            formats::save(&mut doc, &path).unwrap();
+            let mut app = App::from_tabs(
+                vec![Tab::new(formats::open(&path).unwrap())], 0, String::new(), PathBuf::new(),
+                Some(PathBuf::from("isolated-dv-rows.png")),
+            );
+            for row in 2..=6 {
+                app.select_cells((row,1), (row,1));
+                assert_eq!(app.list_choices().unwrap(), ["未確認","確定"], "{ext} {row}");
+            }
+            app.select_cells((7,1), (7,1));
+            assert!(app.list_choices().is_none());
+            for row in 4..=6 {
+                app.select_cells((row,2), (row,2));
+                assert_eq!(app.list_choices().unwrap(), [format!("商品{}", row-1), (row-1).to_string()]);
+                assert!(app.check_list_value(0, row, 3, &(row-1).to_string()).is_ok());
+                assert!(app.check_list_value(0, row, 3, &row.to_string()).is_err(), "{ext} {row}");
+            }
+            apply(&mut app.tabs[0].doc, 0, Column, Delete, 1, 1).unwrap();
+            formats::save(&mut app.tabs[0].doc, &path).unwrap();
+            app.tabs[0].doc = formats::open(&path).unwrap();
+            app.sync_cell();
+            app.select_cells((4,1), (4,1));
+            assert_eq!(app.list_choices().unwrap(), ["商品3","3"]);
+            assert!(app.check_list_value(0, 4, 2, "4").is_err());
+            apply(&mut app.tabs[0].doc, 0, Row, Delete, 2, 5).unwrap();
+            formats::save(&mut app.tabs[0].doc, &path).unwrap();
+            app.tabs[0].doc = formats::open(&path).unwrap();
+            assert!(app.list_choices().is_none());
+            assert!(app.check_list_value(0, 4, 2, "4").is_ok());
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
     fn splitting_disjoint_validation_cannot_turn_a_relative_bound_into_ref_error() {
         let doc = Document::new(Kind::Spreadsheet);
         let draft = Draft { kind: 1, first: "A1".into(), last: String::new() };

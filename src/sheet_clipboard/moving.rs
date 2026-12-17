@@ -1,5 +1,36 @@
 use super::*;
 
+// A fixed destination rule stays in place. The app validates transferred
+// values before committing the move, just as it does for an ordinary paste.
+fn check_validation_move(
+    validations: &formats::Element, on_source: bool, source: PrintArea,
+) -> Result<()> {
+    for rule in validations.elements() {
+        let fixed_number = |node: &formats::Element| {
+            node.text().trim().parse::<f64>().is_ok_and(f64::is_finite)
+        };
+        let independent = match rule.attr("type") {
+            Some("list") => rule.child("formula1").is_some_and(|formula| {
+                let text = formula.text();
+                text.trim().strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+                    .is_some_and(|items| !items.replace("\"\"", "").contains('"'))
+            }),
+            Some("whole" | "decimal" | "textLength" | "date" | "time") => {
+                rule.child("formula1").is_some_and(fixed_number)
+                    && rule.child("formula2").is_none_or(fixed_number)
+            }
+            _ => false,
+        };
+        let sqref = rule.attr("sqref").unwrap_or_default();
+        if !independent || sqref.trim().is_empty() || sqref.split_whitespace().any(|part|
+            range(part).is_none_or(|rect| on_source && overlaps(rect, source)))
+        {
+            return Err("入力規則の移動や参照変更が必要なため、切り取りの代わりにコピーしてください".into());
+        }
+    }
+    Ok(())
+}
+
 /// Move a rectangular range within a worksheet and update workbook cell formulas.
 /// The document is replaced only after validation and recalculation succeed.
 pub fn move_range(
@@ -66,8 +97,9 @@ pub fn move_range_between(
                 range(part).is_none_or(|rect| overlaps(rect, source) || overlaps(rect, destination))
             })
         };
-        if !sheet.xls_validation.is_empty() {
-            return Err("旧 XLS の入力規則があるシートの範囲移動は未対応です".into());
+        if doc.package.is_none() && !sheet.xls_validation.is_empty() {
+            let rules = formats::xls_validation::rules(sheet, &formats::Element::new("worksheet"))?;
+            check_validation_move(&rules, std::ptr::eq(original, sheet), source)?;
         }
         if sheet.conditional_rules.iter().any(|rule| {
             !inside_filter || touches_move(&rule.range) || !rule.formulas.is_empty()
@@ -117,36 +149,8 @@ pub fn move_range_between(
                     }
                 }
             }
-            // Literal lists have no references to rewrite. Keep destination
-            // rules in place, but never silently strip a rule from its source.
             if let Some(validations) = xml.child("dataValidations") {
-                for rule in validations.elements() {
-                    let literal = rule.child("formula1").is_some_and(|formula| {
-                        let text = formula.text();
-                        let text = text.trim();
-                        text.len() >= 2 && text.starts_with('"') && text.ends_with('"')
-                            && !text[1..text.len()-1].replace("\"\"", "").contains('"')
-                    });
-                    let sqref = rule.attr("sqref").unwrap_or_default();
-                    let fixed_number = |node: &formats::Element| {
-                        node.text().trim().parse::<f64>().is_ok_and(f64::is_finite)
-                    };
-                    if inside_filter && !touches_move(sqref)
-                        && matches!(rule.attr("type"), Some("whole" | "decimal"))
-                        && rule.child("formula1").is_some_and(fixed_number)
-                        && rule.child("formula2").is_none_or(fixed_number)
-                    {
-                        continue;
-                    }
-                    if rule.attr("type") != Some("list") || !literal
-                        || sqref.trim().is_empty() || sqref.split_whitespace().any(|part| {
-                            range(part).is_none_or(|rect|
-                                std::ptr::eq(original, sheet) && overlaps(rect, source))
-                        })
-                    {
-                        return Err("入力規則の移動や参照変更が必要なため、切り取りの代わりにコピーしてください".into());
-                    }
-                }
+                check_validation_move(validations, std::ptr::eq(original, sheet), source)?;
             }
         }
     }

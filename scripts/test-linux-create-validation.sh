@@ -2,12 +2,17 @@
 # Use a private X server for the pointer and keyboard, including the popup.
 set -euo pipefail
 unset DISPLAY WAYLAND_DISPLAY
-exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$1" <<'ISOLATED'
+exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$1" "${2:-row}" <<'ISOLATED'
 set -euo pipefail
 source scripts/linux-save-check.sh
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 binary=$1
+case $2 in
+    row) select_axis=shift+space; moved=G32 ;;
+    column) select_axis=ctrl+space; moved=H31 ;;
+    *) exit 2 ;;
+esac
 stop_app() {
     if [[ -n ${app:-} ]]; then
         kill "$app" 2>/dev/null || true
@@ -71,6 +76,21 @@ CHECK
     fi
     open_book G31
     choose_and_save 182 G31 Tokyo
-    echo "$ext list created, partially cleared, saved and reused"
+    # The rule and its value must move together when a row or column is added.
+    open_book G31
+    xdotool key --delay 320 "$select_axis" ctrl+shift+equal
+    sleep .8
+    save_changed_workbook "$book"
+    stop_app
+    open_book "$moved"
+    choose_and_save 208 "$moved" Osaka
+    open_book G31
+    xdotool key --delay 320 "$select_axis" ctrl+minus
+    sleep .8
+    save_changed_workbook "$book"
+    stop_app
+    open_book G31
+    choose_and_save 182 G31 Tokyo
+    echo "$ext list created, partially cleared, saved and reused after $2 insertion and deletion"
 done
 ISOLATED

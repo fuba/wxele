@@ -316,6 +316,52 @@ pub(super) fn formula_names(
     definitions.into_values().flatten().collect()
 }
 
+// Legacy rules supported by the BIFF reader refer only to their own sheet.
+// Use the same displacement as OOXML without converting the rest of the book.
+pub(super) fn move_legacy_validations(
+    sheets: &[Sheet], index: usize, edit: Edit,
+) -> Result<Vec<Vec<u8>>> {
+    use crate::formats::{Element, xls_validation};
+    let sheet = &sheets[index];
+    let mut root = Element::new("worksheet");
+    let rules = xls_validation::rules(sheet, &root)?;
+    let mut retained = Vec::new();
+    for (rule, data) in rules.elements().zip(&sheet.xls_validation[1..]) {
+        let areas = rule.attr("sqref").unwrap_or_default().split_whitespace()
+            .map(range).collect::<Option<Vec<_>>>().ok_or("旧 XLS の入力規則の範囲が不正です")?;
+        if areas.iter().any(|&area| edit.rect(area).is_some()) {
+            retained.push((areas, data));
+        }
+    }
+    root.push(rules);
+    if !move_validations(&mut root, sheets, &[], index, index, edit)? {
+        return Ok(sheet.xls_validation.clone());
+    }
+    let Some(rules) = root.child("dataValidations") else { return Ok(Vec::new()) };
+    let invalid = "入力規則の参照先を旧 XLS で保持できないため行列の変更を中止しました";
+    if rules.elements().count() != retained.len() { return Err(invalid.into()); }
+    let mut header = sheet.xls_validation[0].clone();
+    header[14..].copy_from_slice(&(retained.len() as u32).to_le_bytes());
+    let mut records = vec![header];
+    for (rule, (old, data)) in rules.elements().zip(retained) {
+        let areas = rule.attr("sqref").ok_or(invalid)?.split_whitespace()
+            .map(range).collect::<Option<Vec<_>>>().ok_or(invalid)?;
+        // Fixed literals do not need recompiling. Preserve the original record
+        // even for long prompts, compressed strings and signed numeric tokens.
+        let fixed = rule.elements().all(|node| {
+            let text = node.text();
+            text.starts_with('"') || text.parse::<f64>().is_ok()
+        });
+        let updated = if fixed {
+            xls_validation::retarget(data, old.len(), &areas)
+        } else {
+            xls_validation::encode(rule)
+        };
+        records.push(updated.filter(|r| r.len() <= 8224).ok_or(invalid)?);
+    }
+    Ok(records)
+}
+
 pub(super) fn move_validations(
     xml: &mut crate::formats::Element,
     sheets: &[Sheet],

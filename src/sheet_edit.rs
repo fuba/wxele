@@ -1145,11 +1145,6 @@ pub fn apply(
     at: u32,
     count: u32,
 ) -> Result<()> {
-    if let Content::Sheets(sheets) = &doc.content
-        && sheets.get(sheet).is_some_and(|s| !s.xls_validation.is_empty())
-    {
-        return Err("旧 XLS の入力規則があるシートの行列操作は未対応です".into());
-    }
     let (row_limit, column_limit) = doc.sheet_cell_limits();
     let limit = match axis {
         Axis::Row => row_limit,
@@ -1629,6 +1624,9 @@ pub fn apply(
     let Content::Sheets(out) = &mut next.content else {
         unreachable!()
     };
+    if input.package.is_none() && !target.xls_validation.is_empty() {
+        out[sheet].xls_validation = conditional_refs::move_legacy_validations(sheets, sheet, edit)?;
+    }
     out[sheet].cells = cells;
     out[sheet].fixed_arrays = relocated_arrays.keys().cloned().collect();
     out[sheet].result_ranges = relocated_arrays;

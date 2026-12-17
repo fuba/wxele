@@ -244,6 +244,22 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
                 .state
                 .downcast_ref::<text_input::State<<Renderer as text::Renderer>::Paragraph>>()
                 .is_focused();
+        // Leave quick entry synchronously when selecting a whole row or
+        // column. The next Ctrl++ must insert cells, not type into the bar.
+        if cell_shortcuts
+            && self.grid_ime.is_none_or(Option::is_none)
+            && let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event
+            && matches!(key.as_ref(), keyboard::Key::Named(keyboard::key::Named::Space)
+                | keyboard::Key::Character(" "))
+            && (*modifiers == keyboard::Modifiers::SHIFT
+                || (modifiers.command() && !modifiers.shift() && !modifiers.alt()))
+        {
+            tree.children[0].state.downcast_mut::<InputState>().unfocus();
+            self.cell_shortcuts = false;
+            shell.publish(Message::Key(key.clone(), *modifiers));
+            shell.capture_event();
+            return;
+        }
         if cell_shortcuts
             && let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event
             && !modifiers.alt()
