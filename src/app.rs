@@ -28420,6 +28420,54 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn disjoint_headings_fit_and_hide_only_selected_dimensions() {
+        use crate::sheet_edit::Axis;
+        for axis in [Axis::Column, Axis::Row] {
+            let mut app = app();
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+            ss[0].ensure_cell(1, 1).set_user_input("商品".into());
+            ss[0].ensure_cell(3, 3).set_user_input("長い商品名と説明\n追加の説明".into());
+            for i in 1..=3 {
+                ss[0].widths.insert(i, 130.);
+                ss[0].heights.insert(i, 90.);
+            }
+            app.doc_mut().recalculate();
+            app.sync_cell();
+            let _ = app.update(Message::GridSelectDimension(axis, 1));
+            let _ = app.update(Message::GridAddDimension(axis, 3));
+            let _ = app.update(Message::GridFinishDimensionDrag(None));
+            let _ = app.update(Message::GridAutoFit(axis, 1));
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            let (sizes, before) = match axis {
+                Axis::Column => (&ss[0].widths, 130.),
+                Axis::Row => (&ss[0].heights, 90.),
+            };
+            assert_eq!(sizes[&2], before);
+            assert_ne!(sizes[&1], before);
+            assert_ne!(sizes[&3], before);
+            assert!(sizes[&3] > sizes[&1], "{sizes:?}");
+            let selected = app.selected_areas();
+            let file = std::env::temp_dir().join(format!("wxele-fit-{}.xlsx", new_chart_id()));
+            app.path = file.to_string_lossy().into_owned();
+            let _ = app.update(Message::Save);
+            assert!(file.is_file(), "{}", app.status);
+            std::fs::remove_file(file).unwrap();
+            assert_eq!(app.selected_areas(), selected);
+            let _ = app.update(Message::SetDimensionHidden(axis, true));
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            let hidden = match axis {
+                Axis::Column => &ss[0].hidden_columns,
+                Axis::Row => &ss[0].hidden_rows,
+            };
+            assert!(hidden.contains(&1) && !hidden.contains(&2) && hidden.contains(&3));
+            assert_eq!(app.tabs[0].undo.len(), 2);
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            assert!(ss[0].hidden_columns.is_empty() && ss[0].hidden_rows.is_empty());
+        }
+    }
+
+    #[test]
     fn autofit_dimensions_are_undoable_and_repeated_or_failed_actions_add_no_history() {
         let mut app = app();
         let before = if let Content::Sheets(ss) = &app.doc().content {
@@ -56421,7 +56469,11 @@ impl App {
                             self.selected_group = None;
                             self.selected_group_child = None;
                         }
+                        // Saving refreshes the input field without navigating.
+                        let selected_areas = std::mem::take(&mut self.extra_areas);
                         self.sync_cell();
+                        self.extra_areas = selected_areas;
+                        self.selection_summary_cache.replace(None);
                         self.chart_sources_after_save(chart_sources);
                         if self.is_legacy_xls() {
                             self.sync_fit();
@@ -59664,12 +59716,14 @@ impl App {
                     Message::AutoFitRows => (true, a, z),
                     _ => (false, b, d),
                 };
+                let axis = if rows { Axis::Row } else { Axis::Column };
+                let spans = self.dimension_spans(axis, first, last);
                 let package = self.tabs[self.active].doc.package.as_deref();
                 let result = self.engine.with_document_language(package, |engine| {
                     if rows {
-                        crate::cells::autofit_rows(&mut next, first, last, engine)
+                        crate::cells::autofit_row_spans(&mut next, &spans, engine)
                     } else {
-                        crate::cells::autofit_columns(&mut next, first, last, engine)
+                        crate::cells::autofit_column_spans(&mut next, &spans, engine)
                     }
                 });
                 match result {
@@ -59854,7 +59908,9 @@ impl App {
                 let (a, b, z, d) = self.selected_range();
                 let rows = axis == Axis::Row;
                 let (first, last) = if rows { (a, z) } else { (b, d) };
-                if last - first >= 100_000 {
+                let spans = self.dimension_spans(axis, first, last);
+                let indices = || spans.iter().flat_map(|&(lo, hi)| lo..=hi);
+                if spans.iter().map(|&(lo, hi)| u64::from(hi - lo + 1)).sum::<u64>() > 100_000 {
                     self.status = "一度に変更できるのは10万行または10万列までです".into();
                     return Task::none();
                 }
@@ -59882,9 +59938,11 @@ impl App {
                 let covered: std::collections::BTreeSet<_> = collapsed
                     .iter()
                     .filter_map(|&summary| outline_details(levels, summary, after, limit))
-                    .flat_map(|details| first.max(*details.start())..=last.min(*details.end()))
+                    .flat_map(|details| spans.iter().flat_map(move |&(lo, hi)| {
+                        lo.max(*details.start())..=hi.min(*details.end())
+                    }))
                     .collect();
-                if !(first..=last).any(|index| {
+                if !indices().any(|index| {
                     let current = if covered.contains(&index) {
                         individual.contains(&index)
                     } else if rows {
@@ -59907,7 +59965,7 @@ impl App {
                     } else {
                         crate::model::default_row_height()
                     };
-                    for i in first..=last {
+                    for i in indices() {
                         if covered.contains(&i) {
                             let individual = if rows {
                                 &mut sheet.individually_hidden_outline_rows
@@ -74506,29 +74564,10 @@ impl App {
         self.persist();
     }
 
-    fn resize_sheet_dimensions(
-        &mut self,
-        axis: crate::sheet_edit::Axis,
-        first: u32,
-        last: u32,
-        size: f32,
-    ) {
+    fn dimension_spans(&self, axis: crate::sheet_edit::Axis, first: u32, last: u32) -> Vec<(u32, u32)> {
         use crate::sheet_edit::Axis;
         let (rows, columns) = self.doc().sheet_cell_limits();
-        let limit = match axis {
-            Axis::Row => rows,
-            Axis::Column => columns,
-        };
-        if self.doc().read_only
-            || self.on_chart_sheet()
-            || first == 0
-            || first > last
-            || last > limit
-            || !sheet_dimension_size_range(axis).contains(&size)
-        {
-            return;
-        }
-        // Expand only when the resized heading belongs to a selection
+        // Expand only when the target heading belongs to a selection
         // composed entirely of complete rows or complete columns.
         let mut spans = vec![(first, last)];
         if !self.extra_areas.is_empty() {
@@ -74551,6 +74590,32 @@ impl App {
                 }
             }
         }
+        spans
+    }
+
+    fn resize_sheet_dimensions(
+        &mut self,
+        axis: crate::sheet_edit::Axis,
+        first: u32,
+        last: u32,
+        size: f32,
+    ) {
+        use crate::sheet_edit::Axis;
+        let (rows, columns) = self.doc().sheet_cell_limits();
+        let limit = match axis {
+            Axis::Row => rows,
+            Axis::Column => columns,
+        };
+        if self.doc().read_only
+            || self.on_chart_sheet()
+            || first == 0
+            || first > last
+            || last > limit
+            || !sheet_dimension_size_range(axis).contains(&size)
+        {
+            return;
+        }
+        let spans = self.dimension_spans(axis, first, last);
         let count: u64 = spans.iter().map(|&(lo, hi)| u64::from(hi - lo + 1)).sum();
         let indices = || spans.iter().flat_map(|&(lo, hi)| lo..=hi);
         if count > MAX_CELL_FORMAT_RANGE {

@@ -169,4 +169,25 @@ assert not after.get("B4", {}).get("input")
 print("Disjoint paste and undo passed", mode)
 PY
 done
+# Independently fit A and C, then hide and restore both in one operation.
+xdotool key Escape sleep .4 mousemove --window "$window" 80 143 sleep .3 click 1 sleep .4
+xdotool keydown ctrl sleep .3 mousemove --window "$window" 205 143 sleep .3 click 1 sleep .4 keyup ctrl
+xdotool mousemove --window "$window" 108 143 sleep .4 click --repeat 2 --delay 110 1
+xdotool sleep .7 key ctrl+s sleep 1
+"$1" --inspect "$book" >"$scratch/fitted"
+xdotool key ctrl+0 sleep .7 key ctrl+s sleep 1
+"$1" --inspect "$book" >"$scratch/hidden"
+xdotool key ctrl+z sleep .7 key ctrl+s sleep 1
+"$1" --inspect "$book" >"$scratch/shown"
+python3 - "$scratch" <<'PY'
+import json, sys
+def sheet(name):
+    return json.load(open(sys.argv[1] + "/" + name))["content"]["Sheets"][0]
+fit, hidden, shown = [sheet(stage) for stage in ("fitted", "hidden", "shown")]
+widths = fit["widths"]
+assert set(widths) == {"1", "3"}, widths
+assert hidden["hidden_columns"] == [1, 3], hidden["hidden_columns"]
+assert not shown["hidden_columns"] and shown["widths"] == widths
+print("Disjoint autofit, hide and undo passed", widths)
+PY
 ISOLATED

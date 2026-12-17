@@ -671,10 +671,20 @@ pub fn autofit_rows(
     last: u32,
     engine: &mut TextEngine,
 ) -> crate::Result<()> {
-    if first == 0 || first > last || last > 1_048_576 || last - first > 100_000 {
+    autofit_row_spans(sheet, &[(first, last)], engine)
+}
+
+pub(crate) fn autofit_row_spans(
+    sheet: &mut Sheet,
+    spans: &[(u32, u32)],
+    engine: &mut TextEngine,
+) -> crate::Result<()> {
+    if spans.iter().any(|&(a,z)| a == 0 || a > z || z > 1_048_576)
+        || spans.iter().map(|&(a,z)| u64::from(z - a + 1)).sum::<u64>() > 100_001
+    {
         return Err("行範囲が不正です".into());
     }
-    fit_row_heights(sheet, engine, first..=last, false, false)
+    fit_row_heights(sheet, engine, spans.iter().flat_map(|&(a,z)| a..=z), false, false)
 }
 
 pub(crate) fn refresh_automatic_row_heights(
@@ -1049,9 +1059,18 @@ pub fn autofit_columns(
     last: u32,
     engine: &mut TextEngine,
 ) -> crate::Result<()> {
-    if first == 0 || first > last || last > 16_384 {
+    autofit_column_spans(sheet, &[(first, last)], engine)
+}
+
+pub(crate) fn autofit_column_spans(
+    sheet: &mut Sheet,
+    spans: &[(u32, u32)],
+    engine: &mut TextEngine,
+) -> crate::Result<()> {
+    if spans.iter().any(|&(a,z)| a == 0 || a > z || z > 16_384) {
         return Err("列範囲が不正です".into());
     }
+    let selected: BTreeSet<_> = spans.iter().flat_map(|&(a,z)| a..=z).collect();
     let zero_default = sheet.default_column_width == 0.;
     if !zero_default && !(MIN_COLUMN_WIDTH..=MAX_COLUMN_WIDTH).contains(&sheet.default_column_width)
     {
@@ -1061,10 +1080,10 @@ pub fn autofit_columns(
     let mut widths = measure_column_widths(
         sheet,
         engine,
-        |_, _, col| (first..=last).contains(&col) && can_fit(col),
+        |_, _, col| selected.contains(&col) && can_fit(col),
         true,
     )?;
-    let columns: Vec<_> = (first..=last)
+    let columns: Vec<_> = selected.into_iter()
         .filter(|col| !sheet.hidden_columns.contains(col) && can_fit(*col))
         .collect();
     fit_merged_column_widths(sheet, engine, &columns, false, |_| true, &mut widths)?;
