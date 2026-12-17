@@ -16396,6 +16396,10 @@ fn write_with_print_definitions(
         super::xlsx_header_images::write(&mut p, &part, &mut root, sheet)?;
         write_legacy_notes(&mut p, &mut root, sheet, &part)?;
         super::xls_links::export(&mut p, &mut root, sheet, &part)?;
+        if !sheet.xls_validation.is_empty() && d.package.is_none() {
+            let rules = super::xls_validation::rules(sheet, &root)?;
+            replace_ordered(&mut root, rules);
+        }
         super::conditional::write(&mut root, &mut styles, sheet, d.package.is_some())?;
         super::conditional::restore_extended(&mut root, sheet)?;
         if (sheet.phonetic_defaults_edited || root.child_ns("phoneticPr", NS).is_none())

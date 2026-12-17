@@ -1115,6 +1115,59 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn legacy_validation_survives_edits_and_conversion() {
+        fn dv(flags: u32, col: u16, first: &[u8], second: &[u8]) -> Vec<u8> {
+            let mut data = (flags | (1 << 19)).to_le_bytes().to_vec();
+            for _ in 0..4 { data.extend([1,0,0,0]); }
+            for tokens in [first, second] {
+                data.extend((tokens.len() as u32).to_le_bytes());
+                data.extend(tokens);
+            }
+            for n in [1, 0, 4, col, col] { data.extend(n.to_le_bytes()); }
+            data
+        }
+        let mut header = vec![0; 18];
+        header[10..14].fill(255);
+        header[14] = 3;
+        let mut list = vec![0x17, 5, 1];
+        for unit in "東京\0大阪".encode_utf16() { list.extend(unit.to_le_bytes()); }
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.tabs[0].doc.content else { panic!() };
+        ss[0] = Sheet::new("明細");
+        ss[0].xls_validation = vec![header, dv(0x83, 1, &list, &[]),
+            dv(1, 2, &[0x1e,1,0], &[0x1e,9,0]),
+            dv(3, 3, &[0x25,0,0,1,0,0,0,0,0], &[])];
+        ss[0].ensure_cell(1,1).set_user_input("納品先".into());
+        app.tabs[0].doc.recalculate();
+        let base = std::env::temp_dir().join(format!("wxele-dv-{}", std::process::id()));
+        for ext in ["xls","xls","xlsx","xlsx","xls"] {
+            let path = base.with_extension(ext);
+            formats::save(&mut app.tabs[0].doc, &path).unwrap();
+            app.tabs[0].doc = formats::open(&path).unwrap();
+            app.sync_cell();
+            app.select_cells((1,4), (1,4));
+            assert_eq!(app.list_choices().unwrap(), ["納品先"]);
+            app.select_cells((1,2), (1,2));
+            assert_eq!(app.list_choices().unwrap(), ["東京","大阪"]);
+            assert!(app.check_list_value(0,1,2,"京都").is_err());
+            assert!(app.check_list_value(0,1,3,"10").is_err());
+            assert!(app.check_list_value(0,1,3,"9").is_ok());
+            app.cell_input = "大阪".into();
+            app.commit();
+        }
+        let Content::Sheets(ss) = &mut app.tabs[0].doc.content else { panic!() };
+        assert_eq!(ss[0].cells["B1"].value, "大阪");
+        ss[0].xls_validation[1].truncate(8);
+        for ext in ["xls", "xlsx"] {
+            let path = base.with_extension(ext);
+            let original = std::fs::read(&path).unwrap();
+            assert!(formats::save(&mut app.tabs[0].doc, &path).unwrap_err().contains("入力規則"));
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
     fn validation_checks_calendar_and_clock_bounds_in_both_epochs() {
         for system in [crate::date_format::DateSystem::Excel1900, crate::date_format::DateSystem::Excel1904] {
             let mut app = app();

@@ -70,6 +70,7 @@ pub(crate) use xls_charts::edit_chart_references as edit_xls_chart_references;
 pub(crate) use xls_charts::{validate_xls_date_intervals, validate_xls_date_range};
 mod xls_columns;
 mod xls_conditional;
+pub(crate) mod xls_validation;
 mod xls_fonts;
 mod xls_formula;
 pub(crate) use xls_formula::Compiler as XlsFormulaCompiler;

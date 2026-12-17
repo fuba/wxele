@@ -1885,6 +1885,8 @@ pub(crate) struct XlsHyperlink {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Sheet {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) xls_validation: Vec<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) xls_hyperlinks: Vec<XlsHyperlink>,
     /// Dynamic destinations are results, never persisted worksheet relationships.
     #[serde(skip)]
@@ -2392,6 +2394,7 @@ impl Sheet {
             merges: vec![],
             conditional_rules: vec![],
             unsupported_xls_conditional: false,
+            xls_validation: Vec::new(),
             xls_hyperlinks: Vec::new(),
             formula_links: BTreeMap::new(),
             sheet_protection: None,

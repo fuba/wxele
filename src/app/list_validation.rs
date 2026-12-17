@@ -32,6 +32,10 @@ fn read(doc: &Document, index: usize, package: &formats::Package, part: &str) ->
     let Some(validations) = xml.child("dataValidations") else {
         return vec![];
     };
+    parse_rules(doc, index, validations)
+}
+
+fn parse_rules(doc: &Document, index: usize, validations: &formats::Element) -> Vec<Rule> {
     let mut names = None;
     let mut rules = vec![];
     for node in validations
@@ -158,7 +162,12 @@ impl App {
         let Content::Sheets(ss) = &doc.content else {
             return None;
         };
-        let part = ss.get(index)?.source_part.as_ref()?;
+        let sheet = ss.get(index)?;
+        if doc.package.is_none() && !sheet.xls_validation.is_empty() {
+            let rules = formats::xls_validation::rules(sheet, &formats::Element::new("worksheet")).ok()?;
+            return Some(Rc::new(parse_rules(doc, index, &rules)));
+        }
+        let part = sheet.source_part.as_ref()?;
         let package = doc.package.as_ref()?;
         let mut cache = self.validation_cache.borrow_mut();
         if cache.part != *part || !cache.package.ptr_eq(&Arc::downgrade(package)) {

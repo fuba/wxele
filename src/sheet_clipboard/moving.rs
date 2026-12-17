@@ -66,6 +66,9 @@ pub fn move_range_between(
                 range(part).is_none_or(|rect| overlaps(rect, source) || overlaps(rect, destination))
             })
         };
+        if !sheet.xls_validation.is_empty() {
+            return Err("旧 XLS の入力規則があるシートの範囲移動は未対応です".into());
+        }
         if sheet.conditional_rules.iter().any(|rule| {
             !inside_filter || touches_move(&rule.range) || !rule.formulas.is_empty()
                 || match rule.kind.as_str() {
