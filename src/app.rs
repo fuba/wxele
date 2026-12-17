@@ -22954,6 +22954,33 @@ mod format_editor_tests {
         assert!((x("乙") - x("甲") - 164.).abs() < 0.05);
     }
     #[test]
+    fn heading_style_from_ribbon_has_history_and_survives_reopen() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let choice = formats::docx::paragraph_styles::choices(app.doc()).unwrap()
+            .into_iter().find(|s| s.id == "Heading1").unwrap();
+        let history = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::WordParagraphStyle(choice));
+        assert_eq!(app.tabs[app.active].undo.len(), history+1, "{}",app.status);
+        let verify = |doc: &Document| {
+            let Content::Text(ps) = &doc.content else { panic!() };
+            assert_eq!(ps[0].format.paragraph_style_id.as_deref(),Some("Heading1"));
+            assert_eq!(ps[0].format.outline_level, Some(0));
+            assert!(ps[0].style.bold);
+            assert_eq!(ps[0].style.size,18.);
+        };
+        verify(app.doc());
+        let _ = app.update(Message::Undo);
+        assert!(app.doc().word_parts.is_empty());
+        let _ = app.update(Message::Redo);
+        verify(app.doc());
+        let path = std::env::temp_dir().join(format!("wxele-style-{}.docx", new_chart_id()));
+        formats::save(app.doc_mut(), &path).unwrap();
+        verify(&formats::open(&path).unwrap());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn word_column_preset_and_break_reach_preview_and_docx_save() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
@@ -47248,6 +47275,8 @@ pub enum Message {
     SectionPageNumberFormat(formats::docx::PageNumberFormat),
     WordTabIntervalDraft(String),
     ApplyWordTabInterval,
+    WordParagraphStyle(formats::docx::paragraph_styles::Choice),
+    KeepWordDirectFormat(bool),
     WordParagraphTabPosition(String),
     WordParagraphTabAlignment(&'static str),
     WordParagraphTabLeader(&'static str),
@@ -48761,6 +48790,8 @@ pub struct App {
     selection_summary_cache: std::cell::RefCell<Option<SelectionSummary>>,
     section_page_number_draft: Option<(usize, String)>,
     word_tab_interval_draft: Option<String>,
+    keep_word_direct_format: bool,
+    word_style_choices: std::cell::RefCell<formats::docx::paragraph_styles::Cache>,
     word_paragraph_tab_position: String,
     word_paragraph_tab_alignment: &'static str,
     word_paragraph_tab_leader: &'static str,
@@ -50110,6 +50141,8 @@ impl App {
             first_page_draft: String::new(),
             word_tab_interval_draft: None,
             section_page_number_draft: None,
+            keep_word_direct_format: false,
+            word_style_choices: Default::default(),
             word_paragraph_tab_position: String::new(),
             word_paragraph_tab_alignment: "左揃え",
             word_paragraph_tab_leader: "なし",
@@ -63566,6 +63599,28 @@ impl App {
                                 self.persist();
                             }
                         }
+                        Err(error) => self.status = error,
+                    }
+                }
+            }
+            Message::KeepWordDirectFormat(value) => self.keep_word_direct_format = value,
+            Message::WordParagraphStyle(choice) => {
+                if let Some(range) = self.document_paragraph_range() {
+                    let mut next = self.doc().clone();
+                    match formats::docx::paragraph_styles::apply(
+                        &mut next, range, &choice.id, self.keep_word_direct_format,
+                    ) {
+                        Ok(true) => {
+                            self.checkpoint(false);
+                            *self.doc_mut() = next;
+                            self.preview = false;
+                            self.word_typing_style = None;
+                            self.refresh_word_editor();
+                            self.sync_paragraph_format();
+                            self.status = format!("段落スタイル「{choice}」を適用しました");
+                            self.persist();
+                        }
+                        Ok(false) => {}
                         Err(error) => self.status = error,
                     }
                 }

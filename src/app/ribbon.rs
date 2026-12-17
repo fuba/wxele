@@ -9677,7 +9677,24 @@ impl App {
                         .height(60)
                         .align_y(iced::Alignment::Center),
                     ))
-                    .push(separator())
+                    .push(separator());
+                let choices = self.word_style_choices.borrow_mut().get(self.doc());
+                if !choices.is_empty() && line_breaking_enabled {
+                    let current = self.document_paragraph_range().and_then(|range| {
+                        let Content::Text(ps) = &self.doc().content else { return None };
+                        let mut ids = ps[range].iter().map(|p| p.format.paragraph_style_id.as_deref());
+                        let first = ids.next()?;
+                        if !ids.all(|id| id == first) { return None; }
+                        choices.iter().find(|s| first.map_or(s.default, |id| id == s.id)).cloned()
+                    });
+                    groups = groups.push(group("段落スタイル", column![
+                        pick_list(choices, current, Message::WordParagraphStyle)
+                            .placeholder("スタイルを選択").text_size(15).padding(5).width(168),
+                        checkbox(self.keep_word_direct_format).label("直接書式を保持")
+                            .text_size(13).on_toggle(Message::KeepWordDirectFormat),
+                    ].spacing(4))).push(separator());
+                }
+                groups = groups
                     .push(group(
                         "折り返し",
                         row![

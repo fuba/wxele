@@ -1,3 +1,4 @@
+pub(crate) mod paragraph_styles;
 pub(crate) mod inline_picture;
 pub(crate) mod lists;
 use super::docx_styles::{Styles, first_run, on};
