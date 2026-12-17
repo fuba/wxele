@@ -59,6 +59,9 @@ click() {
     sleep 0.6
 }
 if [[ ${3:-} == multi ]]; then
+    # Optional fourth argument: a fresh directory for replaying the saved scopes.
+    replay=${4:-}
+    if [[ -n $replay ]]; then mkdir -- "$replay"; fi
     # Select quantity first and product second. The internal column stays private.
     xdotool mousemove --window "$window" 164 273 sleep .3 mousedown 1 sleep .3
     xdotool mousemove --window "$window" 164 327 sleep .3 mouseup 1 sleep .5
@@ -68,11 +71,13 @@ if [[ ${3:-} == multi ]]; then
     book="$scratch/book.$BOOK_EXT"
     save_changed_workbook "$book"
     "$binary" --export-print "$book" "$scratch/selected.pdf"
+    if [[ -n $replay ]]; then cp -- "$book" "$replay/selected.$BOOK_EXT"; fi
     click 164 301
     xdotool keydown ctrl sleep .3 mousemove --window "$window" 80 301 sleep .3 click 1 sleep .4 keyup ctrl
     click 1193 59
     save_changed_workbook "$book"
     "$binary" --export-print "$book" "$scratch/excluded.pdf"
+    if [[ -n $replay ]]; then cp -- "$book" "$replay/excluded.$BOOK_EXT"; fi
     keys ctrl+z
     save_changed_workbook "$book"
     "$binary" --export-print "$book" "$scratch/restored.pdf"

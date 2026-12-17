@@ -506,6 +506,7 @@ def main():
     parser.add_argument("--edited-workbooks", action="store_true")
     parser.add_argument("--selection-scales", action="store_true")
     parser.add_argument("--multi-selection", action="store_true")
+    parser.add_argument("--multi-selection-edits", action="store_true")
     parser.add_argument("--selection-titles", action="store_true")
     parser.add_argument("--table-layouts", action="store_true")
     parser.add_argument("--returned-tables", action="store_true")
@@ -533,12 +534,22 @@ def main():
     layout_docs = ("returned-docx.docx", "returned-doc.docx")
     sized = ("sized-docx.xlsx", "sized-doc.xlsx")
     selections = {}
-    if args.multi_selection:
+    if args.multi_selection or args.multi_selection_edits:
         # A3:E3 after copy, delete, Ctrl+Enter, column resize and row resize.
         selections["multi-result.xlsx"] = ["10081010010"]
         selections["multi-cleared.xlsx"] = ["810010"]
         for stage in ("filled", "widths", "heights"):
             selections[f"multi-{stage}.xlsx"] = ["1281110010"]
+    if args.multi_selection_edits:
+        selections["multi-formulas.xlsx"] = ["128111001021"]
+        selections["multi-values.xlsx"] = ["12811100101111"]
+        for stage in ("deleted", "hidden"):
+            selections[f"multi-{stage}.xlsx"] = ["810010"]
+        for stage in ("inserted", "fitted"):
+            selections[f"multi-{stage}.xlsx"] = ["1281110010"]
+        for ext in ("xls", "xlsx"):
+            selections[f"multi-selected.{ext}"] = ["数量1224", "商品鉛筆手帳"]
+            selections[f"multi-excluded.{ext}"] = ["数量", "24", "商品", "手帳"]
     if args.selection_scales:
         for source in sized + ("selection.xls",):
             for scale in ("sheet", "actual", "width", "page"):

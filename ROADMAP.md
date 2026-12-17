@@ -83,6 +83,10 @@
 
 ### 2026-12-17 の配布版検証
 
+- 7162c57a の Windows・Linux x64 配布版を展開し、同梱フォントで PDF 76件の描画命令と印刷プレビュー207ページの PNG が一致。Linux 仮想画面で作成した15件のブックを両 OS で再読込。複数範囲への数式・値の貼り付け、列の挿入・削除、列幅自動調整・非表示を含む。XLS と XLSX とも、数量列・商品列の順で2ページ、両列の途中の明細を除外すると4ページとなり、社内用の列は印刷されなかった。
+- 再現手順は Linux で `scripts/test-linux-multi-selection.sh 実行ファイル drag books` を実行し、続いて `scripts/test-linux-print-exclude.sh 実行ファイル xlsx multi books/xlsx` と `scripts/test-linux-print-exclude.sh 実行ファイル xls multi books/xls` を実行する。両 OS の `verify-package-smoke.ps1` に `-MultiSelectionDirectory books -MultiSelectionEdits`、比較側の `compare-business-prints.py` に `--multi-selection-edits` を追加する。
+- Linux の仮想画面で罫線、範囲検索・置換、日本語 IME、複数の数式引数、印刷順、ルビのサイズ変更を確認。ルビは広幅と狭幅、狭幅の125%・150%で XLSX と PDF を検証。Windows の対話操作、macOS、Microsoft Office での再読込、実機印刷は未確認。
+
 - 1bd994d6 の Windows・Linux x64 配布版で、同梱フォント使用時に PDF 66件の描画命令と印刷プレビュー189ページの PNG が一致。複数選択のコピー後、削除後、Ctrl+Enter 後、列幅・行高変更後の XLSX 5件を含む。両 OS で再読込し、セル値、相対参照、離れた行・列のサイズも検査。
 - 検証用の5件は Linux の仮想画面で `scripts/test-linux-multi-selection.sh 実行ファイル drag 新規出力先` を実行して生成。両 OS の `verify-package-smoke.ps1` に `-MultiSelectionDirectory 出力先` を、`compare-business-prints.py` に `--multi-selection` を追加して比較する。
 - 同じ Linux 配布版で日本語 IME の変換、全角数式の入力、ルビ付き名簿の再編集、複数範囲の選択・解除、見出しのドラッグ、数式の引数追加、複数範囲の印刷を確認。Windows は画面操作を伴わない検証。macOS、Microsoft Office での再読込、実機印刷は未確認。

@@ -211,6 +211,11 @@ for mode in ctrl+v ctrl+shift+v; do
     xdotool keydown ctrl sleep .3 mousemove --window "$window" 205 228 sleep .3 click 1 sleep .4 keyup ctrl
     xdotool sleep .4 key "$mode" sleep .7 key ctrl+s sleep 1
     "$1" --inspect "$book" >"$scratch/pasted"
+    if [[ -n $replay ]]; then
+        stage=formulas
+        if [[ $mode == ctrl+shift+v ]]; then stage=values; fi
+        cp -- "$book" "$replay/$stage.xlsx"
+    fi
     xdotool key ctrl+z sleep .7 key ctrl+s sleep 1
     "$1" --inspect "$book" >"$scratch/restored"
     python3 - "$scratch" "$mode" <<'PY'
@@ -240,6 +245,9 @@ for stage in deleted original inserted reverted; do
     esac
     xdotool sleep .7 key ctrl+s sleep 1
     "$1" --inspect "$book" >"$scratch/$stage"
+    if [[ -n $replay && ( $stage == deleted || $stage == inserted ) ]]; then
+        cp -- "$book" "$replay/$stage.xlsx"
+    fi
 done
 python3 - "$scratch" <<'PY'
 import json, sys
@@ -257,8 +265,10 @@ xdotool keydown ctrl sleep .3 mousemove --window "$window" 205 143 sleep .3 clic
 xdotool mousemove --window "$window" 108 143 sleep .4 click --repeat 2 --delay 110 1
 xdotool sleep .7 key ctrl+s sleep 1
 "$1" --inspect "$book" >"$scratch/fitted"
+if [[ -n $replay ]]; then cp -- "$book" "$replay/fitted.xlsx"; fi
 xdotool key ctrl+0 sleep .7 key ctrl+s sleep 1
 "$1" --inspect "$book" >"$scratch/hidden"
+if [[ -n $replay ]]; then cp -- "$book" "$replay/hidden.xlsx"; fi
 xdotool key ctrl+z sleep .7 key ctrl+s sleep 1
 "$1" --inspect "$book" >"$scratch/shown"
 python3 - "$scratch" <<'PY'

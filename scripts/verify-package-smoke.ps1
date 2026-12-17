@@ -7,6 +7,7 @@ param(
     [string]$FitWorkbooks,
     [string]$EditedWorkbooks,
     [string]$MultiSelectionDirectory,
+    [switch]$MultiSelectionEdits,
     [string]$InvoiceDirectory,
     [switch]$RankedSales,
     [switch]$PhoneticSamples,
@@ -159,8 +160,24 @@ if ($SelectionScales -or $SelectionTitles) {
         }
     }
 }
+if ($MultiSelectionEdits -and !$MultiSelectionDirectory) {
+    throw 'Specify -MultiSelectionDirectory for multi-selection edits.'
+}
 if ($MultiSelectionDirectory) {
-    foreach ($stage in 'result', 'cleared', 'filled', 'widths', 'heights') {
+    $stages = 'result', 'cleared', 'filled', 'widths', 'heights'
+    if ($MultiSelectionEdits) {
+        $stages += 'formulas', 'values', 'deleted', 'inserted', 'fitted', 'hidden'
+        foreach ($extension in 'xlsx', 'xls') {
+            foreach ($stage in 'selected', 'excluded') {
+                $selectionCases["multi-$stage.$extension"] = @{
+                    File = "$stage.$extension"
+                    Directory = Join-Path $MultiSelectionDirectory $extension
+                    SavedScope = $true
+                }
+            }
+        }
+    }
+    foreach ($stage in $stages) {
         $selectionCases["multi-$stage.xlsx"] = @{
             File = "$stage.xlsx"
             Directory = $MultiSelectionDirectory
@@ -235,25 +252,55 @@ foreach ($name in $selectionCases.Keys) {
     $directory = $case.Directory ?? $EditedWorkbooks
     $source = (Get-Item -LiteralPath (Join-Path $directory $case.File)).FullName
     $before = (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash
-    if ($case.Directory) {
+    if ($case.Directory -and !$case.SavedScope) {
         $book = Invoke-PackagedWxele @('--inspect', $source) | ConvertFrom-Json -AsHashtable
         $sheet = $book.content.Sheets[0]
         $cells = $sheet.cells
+        $keys = 'A3', 'B3', 'C3', 'D3', 'E3'
         $values = switch ($case.File) {
+            'deleted.xlsx' {
+                $keys = 'A3', 'B3', 'C3'
+                '8', '100', '10'
+            }
+            'inserted.xlsx' {
+                $keys = 'B3', 'C3', 'E3', 'F3', 'G3'
+                '12', '8', '11', '100', '10'
+            }
             'result.xlsx' { '100', '8', '10', '100', '10' }
             'cleared.xlsx' { '', '8', '', '100', '10' }
             default { '12', '8', '11', '100', '10' }
         }
-        $keys = 'A3', 'B3', 'C3', 'D3', 'E3'
         for ($i = 0; $i -lt $keys.Count; $i++) {
             $key = $keys[$i]
             if (!$cells.Contains($key) -or $cells[$key].value -cne $values[$i]) {
                 throw "Incorrect value at $key in $name"
             }
         }
-        if ($values[0] -eq '12' -and
+        if ($case.File -eq 'inserted.xlsx') {
+            if ($cells.B3.input -cne '=E3+1' -or $cells.E3.input -cne '=G3+1') {
+                throw "Incorrect references after column insertion in $name"
+            }
+        } elseif ($values[0] -eq '12' -and
             ($cells.A3.input -cne '=C3+1' -or $cells.C3.input -cne '=E3+1')) {
             throw "Incorrect relative formula in $name"
+        }
+        if ($case.File -eq 'formulas.xlsx' -and
+            ($cells.A4.input -cne '=C4+1' -or $cells.C4.input -cne '=E4+1' -or
+             $cells.A4.value -cne '2' -or $cells.C4.value -cne '1')) {
+            throw "Incorrect pasted formulas in $name"
+        }
+        if ($case.File -eq 'values.xlsx' -and
+            ($cells.A4.input -cne '11' -or $cells.C4.input -cne '11')) {
+            throw "Expected constant values in $name"
+        }
+        if ($case.File -in 'fitted.xlsx', 'hidden.xlsx') {
+            if ($sheet.widths['1'] -le 0 -or $sheet.widths['3'] -le 0 -or $sheet.widths.Contains('2')) {
+                throw "Unexpected fitted widths in $name"
+            }
+            $expectedHidden = if ($case.File -eq 'hidden.xlsx') { '1,3' } else { '' }
+            if (($sheet.hidden_columns -join ',') -ne $expectedHidden) {
+                throw "Unexpected hidden columns in $name"
+            }
         }
         if ($case.File -in 'widths.xlsx', 'heights.xlsx') {
             $axis = [IO.Path]::GetFileNameWithoutExtension($case.File)
