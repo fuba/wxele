@@ -74,7 +74,7 @@ fn parse_rules(doc: &Document, index: usize, validations: &formats::Element) -> 
                 .find_map(|scope| {
                     entries
                         .iter()
-                        .find(|e| e.key.scope == scope && e.key.name.eq_ignore_ascii_case(&source))
+                        .find(|e| e.key.scope == scope && crate::model::sheet_names_match(&e.key.name, &source))
                 })
                 .and_then(|e| e.formula.as_ref())
             else {
@@ -127,7 +127,7 @@ impl Rule {
         let (sheet, reference) =
             if let Some((name, reference)) = split_sheet_reference(&self.source) {
                 (
-                    sheets.iter().find(|s| s.name.eq_ignore_ascii_case(&name))?,
+                    sheets.iter().find(|s| crate::model::sheet_names_match(&s.name, &name))?,
                     reference,
                 )
             } else {

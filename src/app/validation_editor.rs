@@ -50,17 +50,76 @@ fn reanchor(
     Ok(())
 }
 
+fn list_source(doc: &mut Document, owner: usize, text: &str) -> crate::Result<String> {
+    use crate::defined_names::{self, Entry, Key};
+    let validate = |input: &str| -> crate::Result<PrintArea> {
+        let area = range(input).ok_or("リストにはセル範囲または範囲名を指定してください")?;
+        let (a,c,z,d) = area;
+        if (a != z && c != d) || (z-a).max(d-c) >= 32767 {
+            return Err("候補は1行または1列で32,767セル以内にしてください".into());
+        }
+        Ok(area)
+    };
+    if range(text).is_some() {
+        validate(text)?;
+        return Ok(text.into());
+    }
+    if doc.is_legacy_xls() {
+        return Err("旧 XLS では同じシートの候補範囲を指定してください".into());
+    }
+    let Content::Sheets(sheets) = &doc.content else { return Err("表計算専用です".into()) };
+    let entries = defined_names::list(doc)?;
+    let lookup = |name: &str| sheets.iter().enumerate()
+        .find(|(_, sheet)| crate::model::sheet_names_match(&sheet.name, name))
+        .ok_or_else(|| format!("候補シート「{name}」がありません"));
+    let Some((name, input)) = crate::model::split_sheet_reference(text) else {
+        let entry = [Some(owner), None].into_iter().find_map(|scope| {
+            entries.iter().find(|e| e.key.scope == scope
+                && crate::model::sheet_names_match(&e.key.name, text))
+        }).ok_or("候補の範囲名がありません")?;
+        let source = entry.formula.as_deref().ok_or("候補の参照範囲がありません")?
+            .trim().trim_start_matches('=').trim();
+        let cells = if let Some((name, cells)) = crate::model::split_sheet_reference(source) {
+            lookup(&name)?;
+            cells
+        } else { source };
+        validate(cells)?;
+        return Ok(entry.key.name.clone());
+    };
+    let (index, sheet) = lookup(&name)?;
+    let (a,c,z,d) = validate(input)?;
+    if owner == index { return Ok(input.into()); }
+    // A workbook name keeps a cross-sheet list usable in Excel. Bind the
+    // master range absolutely so every input row offers the same choices.
+    let formula = format!("'{}'!${}${}:${}${}", sheet.name.replace('\'', "''"),
+        crate::model::column_heading(c, false), a, crate::model::column_heading(d, false), z);
+    let occupied: std::collections::HashSet<_> = entries.iter()
+        .map(|e| e.key.name.to_lowercase()).collect();
+    for entry in &entries {
+        if entry.hidden && entry.key.scope.is_none()
+            && entry.key.name.starts_with("_WxeleList_")
+            && entry.formula.as_deref() == Some(formula.as_str())
+            && !entries.iter().any(|e| e.key.scope == Some(owner)
+                && e.key.name.eq_ignore_ascii_case(&entry.key.name))
+        {
+            return Ok(entry.key.name.clone());
+        }
+    }
+    let name = (1..).map(|i| format!("_WxeleList_{i}"))
+        .find(|n| !occupied.contains(&n.to_lowercase())).unwrap();
+    defined_names::apply(doc, None, Entry {
+        key: Key { name: name.clone(), scope: None }, formula: Some(formula), hidden: true,
+    })?;
+    Ok(name)
+}
+
 impl Draft {
-    fn formulas(&self, doc: &Document) -> crate::Result<(String, String)> {
+    fn formulas(&self, doc: &mut Document, index: usize) -> crate::Result<(String, String)> {
         let first = self.first.trim();
         if self.kind == 0 {
             if let Some(text) = first.strip_prefix('=') {
                 let text = text.trim();
-                let (a,c,z,d) = range(text).ok_or("候補範囲は例のように指定してください（=$A$1:$A$5）")?;
-                if (a != z && c != d) || (z-a).max(d-c) >= 32767 {
-                    return Err("候補は1行または1列で32,767セル以内にしてください".into());
-                }
-                return Ok((text.to_owned(), String::new()));
+                return Ok((list_source(doc, index, text)?, String::new()));
             }
             let items = first.split([',','、','，']).map(str::trim).collect::<Vec<_>>();
             let text = items.join(",");
@@ -98,8 +157,8 @@ impl Draft {
         Ok(pair)
     }
 
-    fn rule(&self, parent: &Xml, doc: &Document, selected: &[PrintArea]) -> crate::Result<Xml> {
-        let (first, last) = self.formulas(doc)?;
+    fn rule(&self, parent: &Xml, pair: (String, String), selected: &[PrintArea]) -> crate::Result<Xml> {
+        let (first, last) = pair;
         let mut node = parent.new_child("dataValidation");
         node.set("type", ["list","whole","decimal","date","time","textLength"][self.kind]);
         node.set("allowBlank", "1");
@@ -129,6 +188,7 @@ impl Draft {
         let mut next = if !legacy && (doc.package.is_none() || sheet.source_part.is_none()) {
             formats::materialize_sheet_edit(doc)?
         } else { doc.clone() };
+        let pair = if clear { None } else { Some(self.formulas(&mut next, index)?) };
         let Content::Sheets(ss) = &mut next.content else { unreachable!() };
         let sheet = &mut ss[index];
         let mut root = if legacy { Xml::new("worksheet") } else {
@@ -172,8 +232,8 @@ impl Draft {
             kept.push(child);
         }
         rules.children = kept;
-        if !clear {
-            let rule = self.rule(&rules, doc, selected)?;
+        if let Some(pair) = pair {
+            let rule = self.rule(&rules, pair, selected)?;
             if legacy { raw.push(formats::xls_validation::encode(&rule).ok_or("旧 XLS の参照や範囲の制限を確認してください")?); }
             rules.push(rule);
         } else if removed == 0 {
@@ -522,6 +582,68 @@ mod tests {
                 app.select_cells((5,col), (5,col));
                 assert_eq!(app.list_choices().unwrap(), ["仮","確定"]);
             }
+        }
+    }
+
+    #[test]
+    fn master_lists_reuse_names_and_follow_edits_after_reopen() {
+        use crate::defined_names::{self, Entry, Key};
+        let path = std::env::temp_dir().join(format!("wxele-master-{}.xlsx", new_chart_id()));
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+        ss.push(Sheet::new("営業' 部署"));
+        ss[1].ensure_cell(2,1).set_user_input("東京".into());
+        ss[1].ensure_cell(3,1).set_user_input("大阪".into());
+        doc.recalculate();
+        let mut app = App::from_tabs(
+            vec![Tab::new(doc)], 0, String::new(), PathBuf::new(),
+            Some(PathBuf::from("isolated-master-test.png")),
+        );
+        app.select_cells((1,1), (3,1));
+        let _ = app.update(Message::ValidationFirst("='営業'' 部署'!A2:A3".into()));
+        let _ = app.update(Message::ApplyValidation(false));
+        assert_eq!(app.list_choices().unwrap_or_default(), ["東京","大阪"], "{}", app.status);
+        let _ = app.update(Message::Undo);
+        assert!(defined_names::list(app.doc()).unwrap().is_empty());
+        let _ = app.update(Message::Redo);
+        app.select_cells((2,2), (3,2));
+        let _ = app.update(Message::ValidationFirst("='営業'' 部署'!$A$2:$A$3".into()));
+        let _ = app.update(Message::ApplyValidation(false));
+        let entries = defined_names::list(app.doc()).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].hidden);
+        assert_eq!(entries[0].formula.as_deref(), Some("'営業'' 部署'!$A$2:$A$3"));
+        defined_names::apply(app.doc_mut(), None, Entry {
+            key: Key { scope: None, name: "部署一覧".into() },
+            hidden: false, formula: entries[0].formula.clone(),
+        }).unwrap();
+        app.select_cells((1,3), (3,3));
+        let _ = app.update(Message::ValidationFirst("=部署一覧".into()));
+        let _ = app.update(Message::ApplyValidation(false));
+        assert_eq!(app.list_choices().unwrap_or_default(), ["東京","大阪"], "{}", app.status);
+        for invalid in ["=未登録", "=不明!A1:A3", "='営業'' 部署'!A1:B2"] {
+            assert!(Draft { first: invalid.into(), ..Draft::default() }
+                .edit(app.doc(), 0, &[(1,1,3,1)], false).is_err());
+        }
+        crate::sheet_clipboard::move_range(app.doc_mut(), 0, (1,1,1,1), (5,4)).unwrap();
+        crate::sheet_clipboard::move_range(app.doc_mut(), 1, (2,1,3,1), (2,2)).unwrap();
+        formats::save(app.doc_mut(), &path).unwrap();
+        let mut doc = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+        ss[1].ensure_cell(3,2).set_user_input("福岡".into());
+        doc.recalculate();
+        let mut app = App::from_tabs(
+            vec![Tab::new(doc)], 0, String::new(), PathBuf::new(),
+            Some(PathBuf::from("isolated-master-reopen.png")),
+        );
+        app.select_cells((5,4), (5,4));
+        assert_eq!(app.list_choices().unwrap(), ["東京", "福岡"]);
+        for col in 1..=3 {
+            app.select_cells((3,col), (3,col));
+            assert_eq!(app.list_choices().unwrap(), ["東京", "福岡"]);
+            assert!(app.check_list_value(0,3,col,"大阪").is_err());
+            assert!(app.check_list_value(0,3,col,"福岡").is_ok());
         }
     }
 

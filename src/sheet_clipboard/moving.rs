@@ -3,7 +3,7 @@ use super::*;
 // A fixed destination rule stays in place. The app validates transferred
 // values before committing the move, just as it does for an ordinary paste.
 fn check_validation_move(
-    validations: &formats::Element,
+    validations: &formats::Element, doc: &Document, from: usize, to: usize,
 ) -> Result<()> {
     for rule in validations.elements() {
         let bound = |node: &formats::Element| {
@@ -14,6 +14,9 @@ fn check_validation_move(
             Some("list") => rule.child("formula1").is_some_and(|formula| {
                 if validation::reference(formula).is_some() { return true; }
                 let text = formula.text();
+                if !text.trim().starts_with('"') {
+                    return validation::stable_list_name(doc, from, to, &text);
+                }
                 text.trim().strip_prefix('"').and_then(|s| s.strip_suffix('"'))
                     .is_some_and(|items| !items.replace("\"\"", "").contains('"'))
             }),
@@ -101,7 +104,7 @@ pub fn move_range_between(
         };
         if doc.package.is_none() && !sheet.xls_validation.is_empty() {
             let rules = formats::xls_validation::rules(sheet, &formats::Element::new("worksheet"))?;
-            check_validation_move(&rules)?;
+            check_validation_move(&rules, doc, from, to)?;
         }
         if sheet.conditional_rules.iter().any(|rule| {
             !inside_filter || touches_move(&rule.range) || !rule.formulas.is_empty()
@@ -152,7 +155,7 @@ pub fn move_range_between(
                 }
             }
             if let Some(validations) = xml.child("dataValidations") {
-                check_validation_move(validations)?;
+                check_validation_move(validations, doc, from, to)?;
             }
         }
     }

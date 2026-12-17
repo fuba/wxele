@@ -11,7 +11,7 @@ binary=$1
 case $2 in
     row) select_axis=shift+space; moved=G32 ;;
     column) select_axis=ctrl+space; moved=H31 ;;
-    reference) ;;
+    reference|master) ;;
     *) exit 2 ;;
 esac
 stop_app() {
@@ -44,6 +44,38 @@ sheets = json.load(open(sys.argv[1]))['content']['Sheets']
 assert any(s['cells'].get(sys.argv[2], {}).get('value') == sys.argv[3] for s in sheets), sys.argv
 PY
 }
+if [[ $2 == master ]]; then
+    book="$scratch/master.xlsx"
+    cp examples/売上月報.xlsx "$book"
+    open_book G32:G34
+    xdotool mousemove 1277 55 click 1 sleep .55
+    printf '=月報!A2:A4' | xclip -selection clipboard -silent 2>"$scratch/clipboard.log"
+    sleep .3
+    xdotool mousemove 306 68 click 1 sleep .25 key ctrl+v sleep .6
+    xdotool mousemove 574 56 click 1 sleep .5
+    choose_and_save 208 G32 中旬
+    open_book G34
+    choose_and_save 182 G34 上旬
+    python3 -B - "$book" <<'CHECK'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    book = ET.fromstring(archive.read('xl/workbook.xml'))
+    names = {n.get('name'): n.text for n in book.findall('.//{*}definedName')}
+    sheet = ET.fromstring(archive.read('xl/worksheets/wxele-sheet1.xml'))
+    rule, = sheet.findall('.//{*}dataValidation')
+    assert names[rule.findtext('{*}formula1')] == "'月報'!$A$2:$A$4", names
+    assert rule.get('sqref') == 'G32:G34'
+CHECK
+    open_book G32
+    xdotool key --delay 250 ctrl+x Down Down Down Down ctrl+v
+    sleep .8
+    save_changed_workbook "$book"
+    stop_app
+    open_book G36
+    choose_and_save 182 G36 上旬
+    echo 'Verified cross-sheet dropdown, workbook name and cut after reopening'
+    exit 0
+fi
 for ext in xlsx xls; do
     book="$scratch/check.$ext"
     if [[ $ext == xlsx ]]; then

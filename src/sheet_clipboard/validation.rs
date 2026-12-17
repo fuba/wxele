@@ -112,8 +112,11 @@ pub(super) fn apply(
             let text = value.trim();
             let literal = text.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
                 .is_some_and(|s| !s.replace(r#""""#, "").contains('"'));
-            let local_name = same && sheet.name == buffer.sheet_name
-                && crate::chart_names::candidate(text).is_some();
+            let local_name = same && !literal && range(text).is_none()
+                && crate::chart_names::candidate(text).is_some()
+                && (sheet.name == buffer.sheet_name || sheets(doc)?.iter()
+                    .position(|s| s.name == buffer.sheet_name)
+                    .is_some_and(|from| stable_list_name(doc, from, index, text)));
             let shifted = if text.is_empty() || literal || local_name {
                 value
             } else if let Ok(n) = text.parse::<f64>() {
@@ -183,6 +186,27 @@ fn append(doc: &mut Document, index: usize, additions: Vec<Element>) -> Result<(
         package.put(&part, &root);
     }
     Ok(())
+}
+
+// A workbook name may be shadowed by a local name on either sheet.
+// Keep a name only if both locations resolve it to the same fixed range.
+pub(super) fn stable_list_name(
+    doc: &Document, from: usize, to: usize, text: &str,
+) -> bool {
+    let name = text.trim().trim_start_matches('=').trim();
+    let Ok(entries) = crate::defined_names::list(doc) else { return false };
+    let resolve = |index| [Some(index), None].into_iter().find_map(|scope| {
+        entries.iter().find(|e| e.key.scope == scope && sheet_names_match(&e.key.name, name))
+    });
+    let (Some(a), Some(b)) = (resolve(from), resolve(to)) else { return false };
+    if a.key != b.key { return false; }
+    let Some(formula) = &a.formula else { return false };
+    let Some((owner, cells)) = split_sheet_reference(formula.trim().trim_start_matches('=')) else {
+        return false;
+    };
+    sheets(doc).is_ok_and(|ss| ss.iter().any(|s| sheet_names_match(&s.name, &owner)))
+        && range(cells).is_some_and(|(r,c,z,d)| r == z || c == d)
+        && cells.split(':').all(|cell| cell.starts_with('$') && cell.matches('$').count() == 2)
 }
 
 pub(super) fn reference(node: &Element) -> Option<String> {

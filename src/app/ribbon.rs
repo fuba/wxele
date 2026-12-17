@@ -16673,7 +16673,7 @@ impl App {
                     let kind = pick_list(choices.to_vec(), Some(choices[draft.kind]), Message::ValidationKind)
                         .text_size(14).padding(6).width(106);
                     let example = match draft.kind {
-                        0 => "例　東京,大阪　または　=$A$1:$A$5",
+                        0 => "東京,大阪　=部署一覧　=マスター!A2:A20",
                         3 => "下限　2026/4/1",
                         4 => "下限　9:00",
                         _ => "下限またはセル参照",
