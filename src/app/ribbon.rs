@@ -16895,12 +16895,25 @@ impl App {
                         view_groups[G::SheetProtection as usize] = Some(group(
                             "保護",
                             row![
-                                hint(command_toggle_button(TextFormat, "入力欄",
-                                    change.then_some(Message::InputCells(!unlocked)), unlocked),
-                                    "選択範囲をシート保護中も編集できる入力欄にする"),
-                                hint(command_toggle_button(HideSheet, "数式を隠す",
-                                    change.then_some(Message::HideCellFormulas(!hidden)), hidden),
-                                    "シート保護中は計算結果だけを表示する"),
+                                if protected {
+                                    hint(command_toggle_button(Fill, "欄を強調",
+                                        editable.then_some(Message::HighlightInputs(!self.highlight_inputs)),
+                                        self.highlight_inputs && editable),
+                                        "入力欄を画面だけで青く強調する（印刷しません）")
+                                } else {
+                                    hint(command_toggle_button(TextFormat, "入力欄",
+                                        change.then_some(Message::InputCells(!unlocked)), unlocked),
+                                        "選択範囲をシート保護中も編集できる入力欄にする")
+                                },
+                                if protected {
+                                    hint(command_toggle_button(MoveUp, "先頭の欄へ",
+                                        editable.then_some(Message::FirstInputField), false),
+                                        "表示されている最初の入力欄に移動する")
+                                } else {
+                                    hint(command_toggle_button(HideSheet, "数式を隠す",
+                                        change.then_some(Message::HideCellFormulas(!hidden)), hidden),
+                                        "シート保護中は計算結果だけを表示する")
+                                },
                                 hint(command_toggle_button(Sheet, if protected { "保護解除" } else { "シート保護" },
                                     (editable && sheet.basic_protection_editable())
                                         .then_some(Message::SheetProtection(!protected)), protected),

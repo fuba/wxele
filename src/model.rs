@@ -2492,6 +2492,14 @@ impl Sheet {
         }
     }
 
+    // Caller resolves merged anchors and visibility in the current view.
+    pub(crate) fn input_field(&self, row: u32, col: u32) -> bool {
+        self.cell_style(row, col).is_some_and(|s| s.unlocked)
+            && !self.result_ranges.values().any(|&(a, b, z, d)| {
+                (a..=z).contains(&row) && (b..=d).contains(&col)
+            })
+    }
+
     pub(crate) fn check_cell_write(&self, row: u32, col: u32) -> crate::Result<()> {
         if self.cells_protected() && !self.cell_style(row, col).is_some_and(|s| s.unlocked) {
             return Err(format!("シート保護のため {}!{} は編集できません", self.name, address(row, col)));

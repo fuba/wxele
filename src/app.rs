@@ -7236,6 +7236,7 @@ mod format_editor_tests {
                 filtered_selection_rows: None,
                 sheet: &sheets[0],
                 sheets,
+                highlight_inputs: false,
                 resize_enabled: true,
                 extra_areas: &[],
                 formula_picking: false,
@@ -7718,6 +7719,7 @@ mod format_editor_tests {
                 filtered_selection_rows: None,
                 sheet: &sheets[0],
                 sheets,
+                highlight_inputs: false,
                 resize_enabled: true,
                 extra_areas: &[],
                 formula_picking: false,
@@ -8572,6 +8574,7 @@ mod format_editor_tests {
                 filtered_selection_rows: None,
                 sheet: &sheets[0],
                 sheets,
+                highlight_inputs: false,
                 resize_enabled: true,
                 extra_areas: &[],
                 formula_picking: false,
@@ -14343,6 +14346,7 @@ mod format_editor_tests {
             workbook_id: None,
             document_language: None,
             filtered_selection_rows: None,
+            highlight_inputs: false,
             resize_enabled: true,
             extra_areas: &[],
             formula_picking: false,
@@ -15362,6 +15366,7 @@ mod format_editor_tests {
         assert!(protected_grid.dimension_boundary_at(row_divider, bounds).is_none());
         assert!(protected_grid.dimension_heading_at(row_divider, bounds).is_some());
         let read_only_grid = Grid {
+            highlight_inputs: false,
             resize_enabled: false,
             ..grid.clone()
         };
@@ -16447,6 +16452,7 @@ mod format_editor_tests {
             workbook_id: None,
             document_language: None,
             filtered_selection_rows: None,
+            highlight_inputs: false,
             resize_enabled: true,
             extra_areas: &[],
             formula_picking: false,
@@ -16558,6 +16564,7 @@ mod format_editor_tests {
             workbook_id: None,
             document_language: None,
             filtered_selection_rows: None,
+            highlight_inputs: false,
             resize_enabled: true,
             extra_areas: &[],
             formula_picking: false,
@@ -16685,6 +16692,7 @@ mod format_editor_tests {
             workbook_id: None,
             document_language: None,
             filtered_selection_rows: None,
+            highlight_inputs: false,
             resize_enabled: true,
             extra_areas: &[],
             formula_picking: false,
@@ -16738,6 +16746,7 @@ mod format_editor_tests {
             workbook_id: None,
             document_language: None,
             filtered_selection_rows: None,
+            highlight_inputs: false,
             resize_enabled: true,
             extra_areas: &[],
             formula_picking: false,
@@ -36610,6 +36619,37 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn input_highlight_and_first_field_are_view_only_and_skip_array_results() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        let sheet = &mut ss[0];
+        sheet.sheet_protection = Some([1, 1, 1, 0]);
+        for r in 1..=5 { sheet.ensure_cell(r, 1).style.unlocked = true; }
+        sheet.result_ranges.insert("A1".into(), (1, 1, 2, 1));
+        sheet.hidden_rows.insert(3);
+        sheet.merges.push("A4:B4".into());
+        app.select_cells((5, 1), (5, 1));
+        let before = serde_json::to_value(app.doc()).unwrap();
+        assert!(app.highlight_inputs);
+        let _ = app.update(Message::HighlightInputs(false));
+        assert!(!app.highlight_inputs);
+        assert_eq!(serde_json::to_value(app.doc()).unwrap(), before);
+        let _ = app.update(Message::FirstInputField);
+        assert_eq!(app.selected, (4, 1));
+        let _ = app.update(Message::CommitUp);
+        assert_eq!(app.selected, (5, 1));
+        let after = serde_json::to_value(app.doc()).unwrap();
+        let cells = "/content/Sheets/0/cells";
+        assert!(before.pointer(cells).is_some());
+        assert_eq!(after.pointer(cells), before.pointer(cells));
+        assert!(app.tabs[app.active].undo.is_empty());
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].result_ranges.clear();
+        let _ = app.update(Message::FirstInputField);
+        assert_eq!(app.selected, (1, 1));
+    }
+
+    #[test]
     fn protected_enter_and_tab_keep_disjoint_input_fields_and_skip_locked_gaps() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
@@ -46831,6 +46871,8 @@ pub enum Message {
     RemoveSheetPhonetic,
     SheetShowFormulas(bool),
     SheetProtection(bool),
+    HighlightInputs(bool),
+    FirstInputField,
     InputCells(bool),
     HideCellFormulas(bool),
     SheetDefaultRowsHidden(bool),
@@ -49095,6 +49137,7 @@ pub struct App {
     reveal_active_ribbon_tab: bool,
     reveal_active_sheet_tab: bool,
     reset_ribbon_commands: bool,
+    highlight_inputs: bool,
     sheet_phonetics_open: bool,
     document_picker_open: bool,
     cell_palette: Option<CellPalette>,
@@ -50335,6 +50378,7 @@ impl App {
             reveal_active_ribbon_tab: false,
             reveal_active_sheet_tab: false,
             reset_ribbon_commands: false,
+            highlight_inputs: true,
             sheet_phonetics_open: false,
             document_picker_open: false,
             cell_palette: None,
@@ -73529,6 +73573,8 @@ impl App {
                 }
                 self.persist();
             }
+            Message::HighlightInputs(show) => self.highlight_inputs = show,
+            Message::FirstInputField => return self.first_input_field(),
             Message::SheetProtection(_) | Message::InputCells(_) | Message::HideCellFormulas(_) => {
                 if self.doc().read_only || self.on_chart_sheet() { return Task::none(); }
                 if let Some(task) = self.rejected_cell_input() { return task; }
@@ -77618,6 +77664,7 @@ impl App {
                         && self.selected_group.is_none())
                     .then(|| self.frame_source())
                     .flatten(),
+                    highlight_inputs: editable && self.highlight_inputs && sheet.cells_protected(),
                     resize_enabled: editable,
                     extra_areas: &self.extra_areas,
                     formula_picking: self.can_begin_formula_reference(),
@@ -79909,6 +79956,7 @@ struct Grid<'a> {
     extra_areas: &'a [PrintArea],
     formula_picking: bool,
     formula_outline: Option<PrintArea>,
+    highlight_inputs: bool,
     resize_enabled: bool,
     row_limit: u32,
     overflow_index: Option<std::rc::Rc<crate::cells::ViewportOverflowIndex>>,
@@ -83275,11 +83323,23 @@ impl canvas::Program<Message> for Grid<'_> {
             || self.selected_group.is_some();
         // Keep cell highlights beneath objects and put the active selection edges above them.
         let mut selection_overlay = canvas::Frame::new(renderer, bounds.size());
+        // This overlay is deliberately independent of worksheet fills, the
+        // raster cache and the draw commands used by print preview and PDF.
+        static INPUT_TINT: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
+        static INPUT_LINE: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
+        let input_tint = INPUT_TINT.get_or_init(|| image::Handle::from_rgba(1, 1, vec![25, 135, 230, 28]));
+        let input_line = INPUT_LINE.get_or_init(|| image::Handle::from_rgba(1, 1, vec![38, 127, 204, 190]));
         let mut paint_cell =
             |frame: &mut canvas::Frame,
              (row, col, last_row, last_column),
              [left, top, width, height]: [f32; 4],
              [real_top, real_bottom, real_left, real_right]: [bool; 4]| {
+                if self.highlight_inputs && self.sheet.input_field(row, col) {
+                    paint_selection(frame, [left, top, width, height], input_tint);
+                    if real_bottom && width > 6. && height > 5. {
+                        paint_selection(frame, [left + 2., top + height - 2., width - 4., 1.], input_line);
+                    }
+                }
                 let active = self.selected == (row, col);
                 let in_range = self.selected != self.end
                     && row <= z
@@ -83336,7 +83396,7 @@ impl canvas::Program<Message> for Grid<'_> {
             };
         for &(row, col, last_row, last_column) in &merges {
             let area = (row, col, last_row, last_column);
-            if self.selected != (row, col)
+            if !self.highlight_inputs && self.selected != (row, col)
                 && (self.selected == self.end
                     || row > z
                     || last_row < a
@@ -83443,10 +83503,14 @@ impl canvas::Program<Message> for Grid<'_> {
                     });
                 }
             }
-            if !(a..=z).contains(r) {
+            if !self.highlight_inputs && !(a..=z).contains(r) {
                 continue;
             }
-            for &(c, x, w) in cols.iter().filter(|&&(c, _, _)| (b..=d).contains(&c)) {
+            for &(c, x, w) in &cols {
+                let selected = (a..=z).contains(r) && (b..=d).contains(&c);
+                if !selected && !(self.highlight_inputs && self.sheet.input_field(*r, c)) {
+                    continue;
+                }
                 if merges.iter().any(|&(top, left, bottom, right)| {
                     (top..=bottom).contains(r) && (left..=right).contains(&c)
                 }) {

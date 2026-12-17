@@ -371,6 +371,30 @@ impl App {
 
     // Return true when protection owns Tab, even when no other input exists.
     // Never fall through to table expansion or a locked adjacent cell.
+    pub(super) fn first_input_field(&mut self) -> Task<Message> {
+        if self.doc().read_only || self.on_chart_sheet() { return Task::none(); }
+        if let Some(task) = self.rejected_cell_input() { return task; }
+        self.commit();
+        let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
+        let sheet = &sheets[self.sheet];
+        if !sheet.cells_protected() { return Task::none(); }
+        let (rows, columns) = self.doc().sheet_cell_limits();
+        let visible = self.filtered_sheet_rows(sheet);
+        // Start before A1, including when A1 itself is the only input field.
+        let Some(next) = unlocked_entry_target(
+            sheet, &[(1, 1, rows, columns)], (0, 0), (0, 1), visible.as_deref(),
+        ) else {
+            self.status = "入力できる表示セルがありません".into();
+            return Task::none();
+        };
+        self.grid_extend_mode = false;
+        self.select_cells(next, next);
+        self.reveal_grid_cell(next);
+        self.grid_quick_entry = true;
+        self.status = "Enter で縦方向、Tab で横方向の入力欄へ移動します".into();
+        self.focus_cell_input()
+    }
+
     pub(super) fn protected_entry(&mut self, direction: (i32, i32)) -> bool {
         let Content::Sheets(sheets) = &self.doc().content else { return false };
         let sheet = &sheets[self.sheet];
@@ -500,7 +524,7 @@ fn unlocked_entry_target(
     let row_visible = |r| filtered.is_none_or(|rows| rows.contains(&r))
         && !sheet.filtered_print_rows.contains(&r) && sheet.row_height(r) > 0.;
     let valid = |(r, c)| (r, c) != current && row_visible(r) && sheet.column_width(c) > 0.
-        && sheet.cell_style(r, c).is_some_and(|style| style.unlocked)
+        && sheet.input_field(r, c)
         && sheet.merged_area_at(r, c).is_none_or(|(a, b, _, _)| (a, b) == (r, c));
     let mut best = None;
     let mut offer = |pos| {
@@ -524,7 +548,7 @@ fn unlocked_entry_target(
         // At the same row (Tab) or column (Enter) the other coordinate
         // decides whether the field precedes the cursor. Check it separately.
         if (start..=end).contains(&pivot) && valid(pos(pivot)) { offer(pos(pivot)); }
-        for (lo, hi) in [(start, end.min(pivot - 1)), (start.max(pivot + 1), end)] {
+        for (lo, hi) in [(start, end.min(pivot.saturating_sub(1))), (start.max(pivot + 1), end)] {
             if lo > hi { continue; }
             let mut indices: Box<dyn DoubleEndedIterator<Item = u32> + '_> = if !column {
                 Box::new(lo..=hi)
