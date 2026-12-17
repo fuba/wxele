@@ -43,6 +43,53 @@ duplicate_and_edit() {
     wait "$app" || true
     app=
 }
+if [[ ${2:-} == print-names ]]; then
+    export XDG_STATE_HOME="$scratch/state-names"
+    source_book="$scratch/template.xlsx"
+    book="$scratch/monthly.xlsx"
+    python3 - "$source_book" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile("examples/見積書.xlsx") as src, zipfile.ZipFile(sys.argv[1], "x") as dst:
+    for path in src.namelist():
+        data = src.read(path)
+        if path == "xl/workbook.xml":
+            data = data.replace(b'localSheetId="0"', b'localSheetId=" 0 " hidden="1" comment="Area"')
+            data = data.replace(b"</definedNames>", """
+<definedName name="_xlnm.Print_Titles" localSheetId=" 0 " hidden="1" comment="表題">'見積書'!$1:$3</definedName>
+<definedName name="Quantity" localSheetId=" 0 ">'見積書'!$C$14</definedName>
+<definedName name="OriginalQuantity">'見積書'!$C$14</definedName>
+</definedNames>""".encode())
+        dst.writestr(path, data)
+PY
+    cp "$source_book" "$book"
+    duplicate_and_edit C14 4
+    "$binary" --inspect "$book" > "$scratch/model.json"
+    "$binary" --export-print "$book" "$scratch/print.pdf" | grep '^2 pages,'
+    python3 - "$book" "$scratch/model.json" <<'PY'
+import json, sys, xml.etree.ElementTree as ET, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    root = ET.fromstring(z.read("xl/workbook.xml"))
+names = root.findall(".//{*}definedName")
+entries = {(int(n.get("localSheetId", "-1")), n.get("name")): n for n in names}
+print({k:v.text for k,v in entries.items()})
+assert len(names) == len(entries) == 7
+assert entries[-1, "OriginalQuantity"].text == "'見積書'!$C$14"
+sheets = json.load(open(sys.argv[2]))["content"]["Sheets"]
+assert len(sheets) == 2
+for i, title in enumerate(["見積書", "見積書 (2)"]):
+    sheet = sheets[i]
+    assert sheet["name"] == title
+    assert sheet["cells"]["C14"]["value"] == ("4" if not i else "6")
+    for key, ref, comment in [("_xlnm.Print_Area","$A$1:$F$29","Area"),
+                              ("_xlnm.Print_Titles","$1:$3","表題"),
+                              ("Quantity","$C$14",None)]:
+        entry = entries[i,key]
+        assert entry.text == f"'{title}'!{ref}", entry.text
+        if comment:
+            assert entry.get("hidden") == "1" and entry.get("comment") == comment
+PY
+    exit 0
+fi
 for ext in xlsx xls; do
     export XDG_STATE_HOME="$scratch/state-$ext"
     source_book="examples/見積書.$ext"

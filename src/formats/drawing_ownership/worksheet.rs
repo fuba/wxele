@@ -389,7 +389,7 @@ pub(crate) fn duplicate_sheet(doc: &Document, index: usize) -> Result<Document> 
             .elements()
             .filter(|e| {
                 is_sheet_element(e, "definedName")
-                    && e.attr("localSheetId").and_then(|v| v.parse::<usize>().ok()) == Some(index)
+                    && e.attr("localSheetId").and_then(|v| v.trim().parse::<usize>().ok()) == Some(index)
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -446,6 +446,42 @@ fn sheet_clone_redirects_explicit_self_references_and_keeps_other_sheets() {
     assert_eq!(copy_name(sheets, "見積書"), "見積書 (3)");
     let long = copy_name(sheets, &"🚀".repeat(15));
     assert!(long.encode_utf16().count() <= 31);
+}
+
+#[test]
+fn duplicated_local_print_controls_follow_the_new_sheet() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    ss[0].name = "O'Brien 月報".into();
+    ss[0].ensure_cell(1, 5).input = "3".into();
+    ss[0].print.range = "A1:B3".into();
+    ss[0].print.repeat_rows = "1:1".into();
+    let mut package = xlsx::write(&doc).unwrap();
+    let mut root = package.get("xl/workbook.xml").unwrap();
+    let names = root.child_ns_mut("definedNames", NS).unwrap();
+    for entry in names.elements_mut() {
+        entry.set("localSheetId", " 0 ");
+        entry.set("hidden", "1");
+        if entry.attr("name") == Some("_xlnm.Print_Area") {
+            entry.children = vec![Node::Text("OFFSET($A$1,0,0,DetailCount,2)".into())];
+        }
+    }
+    names.push(names.value_child("definedName", "'O''Brien 月報'!$E$1")
+        .with("name", "DetailCount").with("localSheetId", " 0 "));
+    package.put("xl/workbook.xml", &root);
+    let mut copy = duplicate_sheet(&xlsx::read(package).unwrap(), 0).unwrap();
+    let Content::Sheets(ss) = &mut copy.content else { unreachable!() };
+    ss[1].ensure_cell(1, 5).set_user_input("7".into());
+    copy.recalculate();
+    let mut saved = xlsx::read(xlsx::write(&copy).unwrap()).unwrap();
+    saved.recalculate();
+    let Content::Sheets(ss) = &saved.content else { unreachable!() };
+    for (index, last) in [(0, 3), (1, 7)] {
+        let sheet = &ss[index];
+        assert_eq!(sheet.print.repeat_rows, "1:1");
+        let print = xlsx::print_regions(saved.package.as_deref(), index, sheet, ss).unwrap();
+        assert_eq!(print.areas, [PrintRegion::Cells((1, 1, last, 2))]);
+    }
 }
 
 #[test]
