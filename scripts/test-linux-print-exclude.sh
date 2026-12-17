@@ -45,7 +45,9 @@ keys() {
     sleep 0.35
 }
 printf '商品,数量,社内用\n鉛筆,12,PRIVATE\n手帳,24,OMIT\n' >"$scratch/source.csv"
-if [[ ${3:-} == last-column ]]; then
+if [[ ${3:-} == breaks ]]; then
+    printf 'AA,BB,CC,DD,EE\nA2,B2,C2,D2,E2\nA3,B3,C3,D3,E3\nA4,B4,C4,D4,E4\nA5,B5,C5,D5,E5\n' >"$scratch/source.csv"
+elif [[ ${3:-} == last-column ]]; then
     printf '月,一月,二月,,\n数量,12,24,,37\n社内用,PRIVATE,OMIT,,\n' >"$scratch/source.csv"
 elif [[ ${3:-} == both ]]; then
     printf '月,一月,二月,,,\n数量,12,24,,37,\n,,,,,\n,31,,,51,\n,,,,,PRIVATE\n' >"$scratch/source.csv"
@@ -58,6 +60,73 @@ click() {
     xdotool click 1
     sleep 0.6
 }
+if [[ ${3:-} == breaks ]]; then
+    replay=${4:-}
+    if [[ -n $replay ]]; then mkdir -- "$replay"; fi
+    # B2 and D4. Scroll the ribbon to the headings controls.
+    xdotool mousemove --window "$window" 730 75 sleep .5 keydown shift click --repeat 40 --delay 25 5 keyup shift sleep .7
+    click 167 301
+    xdotool keydown ctrl sleep .3 mousemove --window "$window" 340 352 sleep .3 click 1 sleep .4 keyup ctrl
+    click 625 114
+    click 965 114
+    book="$scratch/book.$BOOK_EXT"
+    snapshot() {
+        save_changed_workbook "$book"
+        if [[ -n $replay ]]; then cp -- "$book" "$replay/$1.$BOOK_EXT"; fi
+        "$binary" --export-print "$book" "$scratch/$1.pdf"
+        "$binary" --inspect "$book" >"$scratch/$1.json"
+    }
+    snapshot split
+    click 625 114
+    snapshot removed
+    keys ctrl+z
+    snapshot restored
+    click 625 59
+    click 965 59
+    snapshot titles
+    # Move both breaks to E5 so both title bands must repeat on the last page.
+    click 625 114
+    click 965 114
+    click 425 379
+    click 625 114
+    click 965 114
+    snapshot trailing
+    python3 -B - "$scratch" <<'PY'
+import json
+import runpy
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+read = runpy.run_path("scripts/compare-business-prints.py")["print_pages"]
+stages = ("split", "removed", "restored", "titles", "trailing")
+for stage in stages:
+    settings = json.loads((root / f"{stage}.json").read_text())["content"]["Sheets"][0]["print"]
+    repeated = stage in ("titles", "trailing")
+    assert settings["repeat_rows"] == ("2:2,4:4" if repeated else ""), stage
+    assert settings["repeat_columns"] == ("B:B,D:D" if repeated else ""), stage
+    breaks = [4] if stage == "trailing" else [1, 3]
+    assert settings["row_breaks"] == ([] if stage == "removed" else breaks), stage
+    assert settings["column_breaks"] == breaks, stage
+    # Derive each page from the source labels, independent of the layout engine.
+    bands = [[1, 2, 3, 4], [2, 4, 5]] if stage == "trailing" else [
+        [1], [2, 3], [2, 4, 5] if repeated else [4, 5]
+    ]
+    rows = [[1, 2, 3, 4, 5]] if stage == "removed" else bands
+    expected = []
+    for cols in bands:
+        for group in rows:
+            expected.append("".join(
+                letter + (letter if row == 1 else str(row))
+                for row in group for letter in ("ABCDE"[col - 1] for col in cols)
+            ))
+    pages = read(root / f"{stage}.pdf")
+    actual = ["".join(op for op in page if isinstance(op, str)) for page in pages]
+    assert actual == expected, (stage, actual, expected)
+    print(stage, len(pages), "pages verified")
+PY
+    exit 0
+fi
 if [[ ${3:-} == multi ]]; then
     # Optional fourth argument: a fresh directory for replaying the saved scopes.
     replay=${4:-}

@@ -376,6 +376,8 @@
 
 ## 0.3 の現状
 
+- 0e856350 の Linux ビルドで、仮想画面の「ページ レイアウト」から B2 と D4 に行・列の改ページをまとめて設定。行の解除、取り消し、選択を維持したまま見出しを設定、E5 の直前への区切り直しを検証。XLSX と XLS の各段階で保存して開き直し、9・3・9・9・4ページの各セルの内容と順序を PDF で照合。最後のページに2・4行目と B・D 列が出力されました。再現は `bash scripts/test-linux-print-exclude.sh 実行ファイル xlsx breaks 新規出力先`。旧形式は `xls` に替えます。Windows・macOS での同操作と実機印刷は未確認です。
+
 - 2026-12-17 c1859d27 の Windows・Linux x64 配布版で、同梱フォントと ja-JP を使い、PDF 63件の描画命令とプレビュー186枚が一致。うち2件は透過印影付き見積書の XLS と XLSX。両環境の仮想画面で C14 を 8 に変更し、取り消し・やり直し・保存後に税込 182,600 円、書式、結合、印影の位置と透過を確認した。再検証には Linux で `bash scripts/test-linux-stamped-estimate.sh <実行ファイル> <出力先> xls` を実行し、Windows で `python -B scripts/check-stamped-edit.py <実行ファイル> <元帳票> <新規出力先> --driver <isolated-windows.exe> --reference <Linux側のedited-xlsまたはedited-xlsx>` を使う。
 - Windows の隔離画面（1280×720、1460×940）で名簿のルビ追加と既存の読みの更新、取り消し・やり直し、並べ替え、XLSX 再読込後の読みと住所、印刷結果を確認。
 
