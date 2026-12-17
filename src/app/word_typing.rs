@@ -127,7 +127,7 @@ impl App {
         }
         let before = self.editor.text();
         let cursor = self.editor.cursor();
-        let style = self.word_insertion_style();
+        let mut style = self.word_insertion_style();
         let insertion = matches!(
             &action,
             text_editor::Action::Edit(
@@ -167,12 +167,14 @@ impl App {
             .word_text_selection()
             .map(|range| range.start)
             .or_else(|| offset(&before, cursor.position));
-        let split_heading = if paragraph_break && !soft_break && selected.is_none()
+        let split_paragraph = if paragraph_break && !soft_break && selected.is_none()
             && let Some(index) = self.document_paragraph_index()
             && let Content::Text(old) = &self.doc().content
-            && old[index].format.outline_level.is_some()
         {
-            Some((index, old.len()))
+            let format = &old[index].format;
+            let following = format.paragraph_style_id.as_deref()
+                .and_then(|id| formats::docx::paragraph_styles::following(self.doc(), id));
+            Some((index, old.len(), format.outline_level.is_some(), following))
         } else {
             None
         };
@@ -219,19 +221,30 @@ impl App {
         }
         // Enter at a heading boundary starts body text. A soft break or a
         // split between two nonempty fragments retains the heading level.
-        if let Some((index, count)) = split_heading
-            && let Content::Text(paragraphs) = &mut next.content
+        if let Some((index, count, heading, following)) = split_paragraph
+            && let Content::Text(paragraphs) = &next.content
             && paragraphs.len() == count + 1
         {
-            let body = if paragraphs[index + 1].text.is_empty() {
-                Some(index + 1)
-            } else if paragraphs[index].text.is_empty() {
-                Some(index)
-            } else {
-                None
-            };
-            if let Some(body) = body {
-                let format = &mut paragraphs[body].format;
+            let at_end = paragraphs[index + 1].text.is_empty();
+            let at_start = paragraphs[index].text.is_empty();
+            if at_end && let Some(id) = following {
+                let body = index + 1;
+                if let Err(error) = formats::docx::paragraph_styles::apply(
+                    &mut next, body..body + 1, &id, false,
+                ) {
+                    self.editor = text_editor::Content::with_text(&before);
+                    self.editor.move_to(cursor);
+                    self.status = error;
+                    return;
+                }
+                if let Content::Text(ps) = &next.content {
+                    style = ps[body].style.clone();
+                }
+            } else if heading && (at_start || at_end)
+                && let Content::Text(ps) = &mut next.content
+            {
+                let body = if at_end { index + 1 } else { index };
+                let format = &mut ps[body].format;
                 format.outline_level = None;
                 format.pagination.keep_next = false;
                 format.pagination.keep_lines = false;
@@ -1115,6 +1128,30 @@ mod tests {
                 _ => None,
             }).collect::<String>()).collect::<Vec<_>>();
             assert_eq!(printed, expected, "{height}");
+        }
+    }
+
+    #[test]
+    fn enter_after_named_heading_switches_typing_to_body() {
+        use text_editor::{Action, Edit, Motion};
+        let mut app = app("概要");
+        let choice = formats::docx::paragraph_styles::choices(app.doc()).unwrap()
+            .into_iter().find(|s| s.id == "Heading1").unwrap();
+        let _ = app.update(Message::WordParagraphStyle(choice));
+        action(&mut app, Action::Move(Motion::DocumentEnd));
+        action(&mut app, Action::Edit(Edit::Enter));
+        assert_eq!(app.doc().text(), "概要\n", "{}", app.status);
+        assert!(!app.word_insertion_style().bold);
+        action(&mut app, Action::Edit(Edit::Paste(Arc::new("本文".into()))));
+        let reopened = formats::docx::read(formats::docx::write(app.doc()).unwrap()).unwrap();
+        for doc in [app.doc(), &reopened] {
+            let Content::Text(ps) = &doc.content else { panic!() };
+            assert_eq!(ps[0].format.outline_level, Some(0));
+            assert_eq!(ps[1].format.paragraph_style_id.as_deref(), Some("Normal"));
+            assert_eq!(ps[1].format.outline_level, None);
+            assert_eq!(ps[1].text, "本文");
+            assert!(!ps[1].style.bold);
+            assert!(ps[1].style.size < ps[0].style.size);
         }
     }
 

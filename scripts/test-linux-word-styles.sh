@@ -36,6 +36,14 @@ click() {
 }
 click 460 68
 click 456 132
+click 700 350
+key ctrl+Home
+for i in {1..4}; do key Down; done
+key End
+key Return
+printf '追加の本文です。' | xclip -selection clipboard -silent 2>"$scratch/clipboard.log"
+sleep 0.2
+key ctrl+v
 source scripts/linux-save-check.sh
 save_changed_workbook "$book"
 "$1" --export-print "$book" "$out/notice.pdf"
@@ -50,7 +58,10 @@ def paragraphs(package):
 w = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 with ZipFile(sys.argv[1]) as saved, ZipFile('examples/案内状.docx') as original:
     ps = paragraphs(saved)
-    assert [''.join(p.itertext()) for p in ps] == [''.join(p.itertext()) for p in paragraphs(original)]
+    expected = [''.join(p.itertext()) for p in paragraphs(original)]
+    expected.insert(5, '追加の本文です。')
+    assert [''.join(p.itertext()) for p in ps] == expected
+    assert ps[5].find('./{*}pPr/{*}pStyle').get(w+'val') == 'Normal'
     assert ps[4].find('./{*}pPr/{*}pStyle').get(w+'val') == 'Heading1'
     rels = ET.fromstring(saved.read('word/_rels/document.xml.rels'))
     assert len([r for r in rels if r.get('Type').endswith('/styles')]) == 1
@@ -58,6 +69,10 @@ with ZipFile(sys.argv[1]) as saved, ZipFile('examples/案内状.docx') as origin
     assert {s.get(w+'styleId') for s in styles} == {'Normal','Heading1','Heading2','Heading3'}
     title = ''.join(ps[4].itertext())
 with open(sys.argv[2], 'rb') as pdf:
-    assert b'/Title <FEFF' + title.encode('utf-16-be').hex().upper().encode() + b'>' in pdf.read()
+    data = pdf.read()
+    def bookmark(text):
+        return b'/Title <FEFF' + text.encode('utf-16-be').hex().upper().encode() + b'>'
+    assert bookmark(title) in data
+    assert bookmark(expected[5]) not in data
 CHECK
 ISOLATED

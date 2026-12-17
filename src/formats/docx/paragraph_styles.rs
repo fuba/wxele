@@ -67,8 +67,7 @@ fn choices_from(root: &Element) -> Vec<Choice> {
     items
 }
 
-pub(crate) fn choices(doc: &Document) -> Result<Vec<Choice>> {
-    if legacy(doc) || doc.kind() != Kind::Document { return Ok(vec![]); }
+fn definitions(doc: &Document) -> Result<Option<Element>> {
     let empty = Package::default();
     let base = doc.package.as_deref().unwrap_or(&empty);
     // Consult only the relationship and style parts when drawing the ribbon.
@@ -77,13 +76,32 @@ pub(crate) fn choices(doc: &Document) -> Result<Vec<Choice>> {
     if let Some(rels) = get(RELS) { parts.parts.insert(RELS.into(), rels.clone()); }
     let path = super::super::docx_theme::related_part(&parts, "styles", PATH)?;
     if path.is_none() && get(PATH).is_none() {
-        return Ok(BUILTINS.iter().map(|&(id,label)| Choice {
-            id: id.into(), label: label.into(), default: id == "Normal",
-        }).collect());
+        return Ok(None);
     }
-    let path = path.as_deref().unwrap_or(PATH);
-    let data = get(path).ok_or("段落スタイル定義がありません")?;
-    Ok(choices_from(&super::super::xml::parse(data)?))
+    let data = get(path.as_deref().unwrap_or(PATH)).ok_or("段落スタイル定義がありません")?;
+    Ok(Some(super::super::xml::parse(data)?))
+}
+
+pub(crate) fn choices(doc: &Document) -> Result<Vec<Choice>> {
+    if legacy(doc) || doc.kind() != Kind::Document { return Ok(vec![]); }
+    if let Some(root) = definitions(doc)? {
+        return Ok(choices_from(&root));
+    }
+    Ok(BUILTINS.iter().map(|&(id, label)| Choice {
+        id: id.into(), label: label.into(), default: id == "Normal",
+    }).collect())
+}
+
+// A missing or dangling next style leaves the ordinary Enter behavior intact.
+pub(crate) fn following(doc: &Document, id: &str) -> Option<String> {
+    if legacy(doc) { return None; }
+    let root = definitions(doc).ok()??;
+    let current = root.elements().find(|s| {
+        s.namespace_uri() == Some(W) && s.local() == "style"
+            && s.attr("w:type") == Some("paragraph") && s.attr("w:styleId") == Some(id)
+    })?;
+    let target = current.child_ns("next", W)?.attr("w:val")?;
+    choices_from(&root).into_iter().find(|s| s.id == target).map(|s| s.id)
 }
 
 fn patch(p: &mut Element, id: &str, keep: bool) {
