@@ -5574,6 +5574,47 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn disjoint_phonetics_resolve_merges_once_and_preserve_the_gap() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].merges.push("A1:B1".into());
+        for (col, base, reading) in [(1, "山", "やま"), (2, "海", "うみ"), (3, "川", "かわ"), (4, "森", "もり")] {
+            let cell = ss[0].ensure_cell(1, col);
+            cell.input = base.into();
+            cell.original_input = Some(base.into());
+            cell.phonetic_text = Some(reading.into());
+            cell.show_phonetic = col == 1;
+        }
+        app.sync_cell();
+        app.select_cells((1, 4), (1, 4));
+        app.extra_areas = vec![(1, 2, 1, 2), (1, 1, 1, 1)];
+        let _ = app.update(Message::OpenGridContextMenu {
+            cell: (1, 1), point: Point::new(60., 35.),
+        });
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(app.selected_phonetic_items(&ss[0]).count(), 2);
+        assert_eq!(app.sheet_phonetic_visibility(&ss[0]), (true, false, true));
+        assert!(app.sheet_phonetic_ribbon_state(&ss[0]).3);
+        let _ = app.update(Message::SheetShowPhonetics(true));
+        let _ = app.update(Message::SheetPhoneticSizeDraft("4.5".into()));
+        let _ = app.update(Message::ApplySheetPhoneticSize);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        for col in 1..=4 {
+            let cell = ss[0].cell(1, col).unwrap();
+            assert_eq!(cell.show_phonetic, matches!(col, 1 | 4));
+            assert_eq!(cell.phonetic_font.as_ref().map(|f| f.size),
+                matches!(col, 1 | 4).then_some(4.5));
+        }
+        let _ = app.update(Message::Undo);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.selected_areas().len(), 3);
+        app.extra_areas = vec![(1, 2, 1_048_576, 2)];
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert!(!ss[0].cell(1, 4).unwrap().show_phonetic);
+        assert_eq!(app.selected_phonetic_items(&ss[0]).count(), 2);
+    }
+
+    #[test]
     fn mixed_phonetic_selection_toggles_and_undoes_as_one_edit() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -51630,32 +51671,44 @@ impl App {
         self.persist();
     }
 
+    // A selected part of a merged field formats the anchor, never the
+    // independent data that an imported sheet may store beneath the merge.
+    fn phonetic_selection(&self, sheet: &Sheet) -> Vec<PrintArea> {
+        let mut areas = self.selected_areas();
+        let mut anchors = std::collections::BTreeSet::new();
+        for &area in &areas {
+            anchors.extend(crate::cells::intersecting_merge_anchors(sheet, area));
+        }
+        areas.extend(anchors.into_iter().map(|(r, c)| (r, c, r, c)));
+        areas
+    }
+
     fn selected_phonetic_items<'a>(
         &self,
         sheet: &'a Sheet,
     ) -> impl Iterator<Item = ((u32, u32), &'a Cell)> {
-        let (top, left, bottom, right) = self.selected_range();
-        let anchors = crate::cells::intersecting_merge_anchors(sheet, (top, left, bottom, right));
-        let area = u64::from(bottom - top + 1) * u64::from(right - left + 1);
-        let small = area <= sheet.cells.len() as u64;
-        let explicit = (top..=bottom)
-            .take(if small { usize::MAX } else { 0 })
-            .flat_map(move |row| (left..=right).map(move |col| (row, col)));
-        let selected_anchors = anchors.iter().copied().collect::<Vec<_>>();
-        let lookups = explicit
-            .chain(selected_anchors.into_iter().filter(move |_| small))
-            .filter_map(move |position @ (row, col)| {
-                let cell = sheet.cell(row, col)?;
-                (cell.has_current_phonetic() && is_phonetic_anchor(sheet, position))
-                    .then_some((position, cell))
-            });
+        let areas = self.phonetic_selection(sheet);
+        // Probe only selected coordinates for small ranges. For whole rows
+        // and columns, walk stored readings once instead of expanding blanks.
+        let small = areas.iter().copied().map(print_cell_count).sum::<u64>()
+            <= sheet.cells.len() as u64;
+        let mut positions = std::collections::BTreeSet::new();
+        if small {
+            for &(a, b, z, d) in &areas {
+                positions.extend((a..=z).flat_map(|r| (b..=d).map(move |c| (r, c))));
+            }
+        }
+        let lookups = positions.into_iter().filter_map(move |position @ (row, col)| {
+            let cell = sheet.cell(row, col)?;
+            (cell.has_current_phonetic() && is_phonetic_anchor(sheet, position))
+                .then_some((position, cell))
+        });
         let visible = self.filtered_sheet_rows(sheet);
         lookups.chain(
             Self::sheet_phonetic_cells(sheet)
                 .take(if small { 0 } else { usize::MAX })
-                .filter(move |&(position @ (row, col), _)| {
-                    ((top..=bottom).contains(&row) && (left..=right).contains(&col))
-                        || anchors.contains(&position)
+                .filter(move |&((row, col), _)| {
+                    areas.iter().any(|&(a, b, z, d)| (a..=z).contains(&row) && (b..=d).contains(&col))
                 }),
         ).filter(move |(pos, _)| {
             phonetic_passes_filter(sheet, *pos, visible.as_deref())
@@ -51784,8 +51837,7 @@ impl App {
     }
 
     fn sheet_phonetic_ribbon_state(&self, sheet: &Sheet) -> (bool, bool, [bool; 2], bool) {
-        let (top, left, bottom, right) = self.selected_range();
-        let anchors = crate::cells::intersecting_merge_anchors(sheet, (top, left, bottom, right));
+        let areas = self.phonetic_selection(sheet);
         let filtered = self.filtered_sheet_rows(sheet);
         let navigation_range = self.sheet_phonetic_navigation_range(sheet, filtered.as_deref());
         let mut previous = self
@@ -51796,15 +51848,14 @@ impl App {
             .is_some();
         let (mut shown, mut hidden) = (false, false);
         for (position @ (row, col), cell) in Self::sheet_phonetic_cells(sheet) {
-            if ((top..=bottom).contains(&row) && (left..=right).contains(&col))
-                || anchors.contains(&position)
-            {
+            if areas.iter().any(|&(a, b, z, d)| (a..=z).contains(&row) && (b..=d).contains(&col)) {
                 if !phonetic_passes_filter(sheet, position, filtered.as_deref()) {
                     continue;
                 }
                 shown |= cell.show_phonetic;
                 hidden |= !cell.show_phonetic;
-            } else if let Some(visible) =
+            }
+            if let Some(visible) =
                 visible_phonetic_position(sheet, position, filtered.as_deref())
                 && let Some(forward) = phonetic_navigation_direction(visible, navigation_range)
             {
@@ -57003,7 +57054,9 @@ impl App {
                     || self.selected_shape.is_some()
                     || self.selected_group.is_some();
                 let actions = ui_runtime::grid_context_selection_actions(
-                    self.selected_range(),
+                    self.extra_areas.iter().copied().find(|&(a, b, z, d)| {
+                        (a..=z).contains(&cell.0) && (b..=d).contains(&cell.1)
+                    }).unwrap_or_else(|| self.selected_range()),
                     cell,
                     object_selected,
                     self.grid_inline_edit,

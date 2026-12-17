@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# With no external workbook, exercise a deterministic pair of readings.
+# With no external workbook, exercise contiguous and disjoint selections.
 if (( $# == 1 )); then
     scratch=$(mktemp -d)
     trap 'rm -rf -- "$scratch"' EXIT
@@ -10,7 +10,7 @@ import sys, zipfile
 rows = "".join(f'''<row r="{r}" ht="36" customHeight="1"><c r="A{r}" t="inlineStr" ph="1"><is>
 <t>{name}</t><rPh sb="0" eb="2"><t>{reading}</t></rPh>
 <phoneticPr fontId="0" type="Hiragana" alignment="center"/>
-</is></c></row>''' for r, name, reading in [(1, "山田", "やまだ"), (2, "花子", "はなこ")])
+</is></c></row>''' for r, name, reading in [(1, "山田", "やまだ"), (2, "花子", "はなこ"), (3, "鈴木", "すずき")])
 sheet = f"""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <sheetData>{rows}</sheetData></worksheet>"""
 with zipfile.ZipFile("examples/売上集計.xlsx") as source, zipfile.ZipFile(sys.argv[1], "w") as dest:
@@ -18,7 +18,7 @@ with zipfile.ZipFile("examples/売上集計.xlsx") as source, zipfile.ZipFile(sy
         dest.writestr(name, sheet if name == "xl/worksheets/wxele-sheet1.xml" else source.read(name))
 PY
     for layout in wide narrow narrow125 narrow150; do
-        bash "$0" "$1" "$scratch/readings.xlsx" "$layout" >"$scratch/result.json"
+        bash "$0" "$1" "$scratch/readings.xlsx" "$layout" disjoint >"$scratch/result.json"
         python3 - "$scratch/result.json" "$layout" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as result:
@@ -26,10 +26,10 @@ with open(sys.argv[1], encoding="utf-8") as result:
 sizes = []
 for doc in snapshots:
     cells = doc["content"]["Sheets"][0]["cells"]
-    pair = [cells["A1"], cells["A2"]]
-    assert [cell["phonetic_text"] for cell in pair] == ["やまだ", "はなこ"]
+    pair = [cells["A1"], cells["A2"], cells["A3"]]
+    assert [cell["phonetic_text"] for cell in pair] == ["やまだ", "はなこ", "すずき"]
     sizes.append([cell["phonetic_font"]["size"] for cell in pair])
-assert sizes == [[11, 4.5], [3.5, 3.5], [11, 4.5]], (sys.argv[2], sizes)
+assert sizes == [[11, 4.5, 11], [3.5, 3.5, 11], [11, 4.5, 11], [4, 4.5, 4], [11, 4.5, 11]], (sys.argv[2], sizes)
 print(sys.argv[2], sizes)
 PY
     done
@@ -124,4 +124,29 @@ xdotool key Return
 sleep 0.4
 printf ','
 save_and_inspect
+if [[ ${4:-} == disjoint ]]; then
+    move_pointer 100 237
+    xdotool click 1 sleep .45 keydown ctrl sleep .25
+    move_pointer 100 334
+    xdotool click 1 sleep .4 keyup ctrl
+    set_ruby_size 4
+    printf ','
+    save_and_inspect
+    "$binary" --export-print "$book" "$scratch/disjoint.pdf" >&2
+    python3 -B - "$scratch/disjoint.pdf" <<'PY' >&2
+import pathlib, runpy, sys
+commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
+readings = {}
+for op in commands(pathlib.Path(sys.argv[1])):
+    if isinstance(op, bytes) and op.endswith(b" Tf"):
+        size = float(op.split()[0])
+    elif isinstance(op, str):
+        readings[size] = readings.get(size, "") + op
+print("Printed readings", readings)
+assert "やまだ" in readings[4] and "すずき" in readings[4] and "はなこ" in readings[4.5]
+PY
+    xdotool key ctrl+z sleep .4
+    printf ','
+    save_and_inspect
+fi
 printf ']\n'
