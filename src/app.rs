@@ -846,6 +846,36 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn stored_excel_function_names_support_editor_search_replace_and_undo() {
+        let mut app = app();
+        let raw = "=_xlfn.IFNA(5,0)";
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].ensure_cell(2, 1).input = raw.into();
+        app.doc_mut().recalculate();
+        app.find = "=IFNA(5,0)".into();
+        app.search_whole_cell = true;
+        let _ = app.update(Message::FindNext);
+        assert_eq!(app.selected, (2, 1));
+        assert_eq!(app.cell_input, "=IFNA(5,0)");
+        let before = app.tabs[app.active].undo.len();
+        app.commit();
+        assert_eq!(app.tabs[app.active].undo.len(), before);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A2"].input, raw);
+        app.replacement = "=IFNA(7,0)".into();
+        let _ = app.update(Message::Replace);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A2"].value, "7");
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        assert_eq!(ss[0].cells["A2"].input, raw);
+        ss[0].extended_sheet_lock = true;
+        ss[0].ensure_cell(2, 1).style.formula_hidden = true;
+        app.select_cells((2, 1), (2, 1));
+        assert!(app.hidden_formula_in_editor());
+    }
+
+    #[test]
     fn protected_formula_search_is_limited_to_its_displayed_result() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
@@ -50597,7 +50627,7 @@ impl App {
                 sheet.cells_protected()
                     && sheet.cell(origin.selected.0, origin.selected.1).is_some_and(|cell| {
                         cell.style.formula_hidden && cell.input.starts_with('=')
-                            && cell.input == self.cell_input
+                            && cell.matches_editor(&self.cell_input, self.doc().date_system)
                     })
             }))
     }
@@ -59813,7 +59843,10 @@ impl App {
                                     continue;
                                 }
                                 let quoted = (whole || wildcards) && cell.input.starts_with('\'');
-                                let source = if quoted { &cell.input[1..] } else { &cell.input };
+                                let formula = crate::sheet_rename::references::editor_formula(&cell.input);
+                                let source = if quoted { &cell.input[1..] } else {
+                                    formula.as_deref().unwrap_or(&cell.input)
+                                };
                                 let Some((mut input, mut ranges)) =
                                     search.replace_with_ranges(source, &replacement)
                                 else {
@@ -75912,10 +75945,14 @@ impl App {
                     if self.search_skip_formulas && cell.input.starts_with('=') {
                         continue;
                     }
+                    let formula;
                     let source = if sheet.cells_protected() && cell.style.formula_hidden
                         && cell.input.starts_with('=')
                     {
                         cell.display.as_str()
+                    } else if cell.input.starts_with('=') {
+                        formula = crate::sheet_rename::references::editor_formula(&cell.input);
+                        formula.as_deref().unwrap_or(&cell.input)
                     } else if self.search_whole_cell || self.search_wildcards {
                         cell.input.strip_prefix('\'').unwrap_or(&cell.input)
                     } else {

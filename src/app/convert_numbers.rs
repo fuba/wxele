@@ -295,7 +295,8 @@ impl Cell {
     }
 
     pub(super) fn editor_input(&self, system: crate::date_format::DateSystem) -> String {
-        self.editable_date(system)
+        crate::sheet_rename::references::editor_formula(&self.input)
+            .or_else(|| self.editable_date(system))
             .unwrap_or_else(|| self.input.clone())
     }
 
@@ -305,6 +306,8 @@ impl Cell {
         system: crate::date_format::DateSystem,
     ) -> bool {
         self.has_user_input(text)
+            || (text.starts_with('=') && crate::sheet_rename::references::editor_formula(&self.input)
+                .as_deref() == Some(text))
             || (text.contains(['/', ':']) && self.editable_date(system).as_deref() == Some(text))
     }
 }

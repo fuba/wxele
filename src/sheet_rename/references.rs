@@ -371,6 +371,68 @@ fn tokens(s: &str) -> Result<Vec<Token>> {
     }
     Ok(out)
 }
+/// Convert Excel's storage spelling only at editor boundaries. Keep original
+/// offsets for quoted strings, sheet names, table fields and unsupported calls.
+pub(crate) fn editor_formula(value: &str) -> Option<String> {
+    if !value.starts_with('=') || !value.contains("_xlfn.") { return None; }
+    let ts = tokens(value).ok()?;
+    let raw = |i: usize| &value[ts[i].start..ts[i].end];
+    let mut out = String::new();
+    let mut copied = 0;
+    for (i, t) in ts.iter().enumerate() {
+        if t.start < copied || t.kind != Kind::Atom || !raw(i).starts_with('_') {
+            continue;
+        }
+        let mut end = t.end;
+        let replacement;
+        let text = if let Some(name) = raw(i).strip_prefix("_xlpm.") {
+            if !scopes::local(value, &ts, i).ok()? { continue; }
+            name
+        } else if let Some(name) = raw(i).strip_prefix("_xlfn.") {
+            if i + 1 >= ts.len() || raw(i + 1) != "(" { continue; }
+            let function = name.strip_prefix("_xlws.").unwrap_or(name);
+            if name.eq_ignore_ascii_case("ANCHORARRAY") {
+                let mut cell = i + 2;
+                if ts.get(cell + 1).is_some_and(|t| t.kind == Kind::Bang) { cell += 2; }
+                if cell + 1 >= ts.len() || raw(cell + 1) != ")"
+                    || crate::model::parse_address(raw(cell)).is_none()
+                {
+                    continue;
+                }
+                replacement = format!("{}#", &value[ts[i + 2].start..ts[cell].end]);
+                end = ts[cell + 1].end;
+                &replacement
+            } else if name.eq_ignore_ascii_case("LET") || name.eq_ignore_ascii_case("LAMBDA")
+                || ironcalc_base::xlsx_function_name(function)
+                    .is_some_and(|stored| stored.eq_ignore_ascii_case(raw(i)))
+            {
+                function
+            } else {
+                continue;
+            }
+        } else {
+            continue;
+        };
+        out.push_str(&value[copied..t.start]);
+        out.push_str(text);
+        copied = end;
+    }
+    if copied == 0 { return None; }
+    out.push_str(&value[copied..]);
+    Some(out)
+}
+
+#[test]
+fn editor_spelling_preserves_literals_scopes_and_unrecognized_extensions() {
+    let input = r#"=_xlfn.LET(_xlpm.金額,_xlfn.ANCHORARRAY('月 報'!$G2),_xlfn._xlws.FILTER(_xlpm.金額,A1:A3>0,"_xlfn.LET("))"#;
+    assert_eq!(editor_formula(input).unwrap(),
+        r#"=LET(金額,'月 報'!$G2#,FILTER(金額,A1:A3>0,"_xlfn.LET("))"#);
+    let other = r#"=_xlfn.UNKNOWN(_xlpm.x,表[_xlfn.XLOOKUP],'_xlfn.LET'!A1,"_xlfn.LET(")"#;
+    assert_eq!(editor_formula(other), None);
+    assert_eq!(editor_formula("=_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)(3)").unwrap(),
+        "=LAMBDA(x,x+1)(3)");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -34,7 +34,8 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
             '<c r="K1"><f>LARGE(A1:A2,_xlfn.SEQUENCE(1,A1-1))</f><v>4</v></c></row>'
             '<row r="2"><c r="A2"><v>4</v></c><c r="E2"><v>40</v></c>'
             '<c r="F2"><f t="shared" si="1"/><v>5000</v></c></row>'
-            '<row r="3"><c r="A3" t="e"><f>1/0</f><v>#DIV/0!</v></c></row>'
+            '<row r="3"><c r="A3" t="e"><f>1/0</f><v>#DIV/0!</v></c>'
+            '<c r="B3"><f>_xlfn.LET(_xlpm.qty,A1,_xlpm.qty*2)</f><v>4</v></c></row>'
             '<row r="4" hidden="1"><c r="A4"><v>100</v></c></row>'
             '<row r="5"><c r="A5"><f>SUBTOTAL(9,A1:A2)</f><v>6</v></c></row>')
     z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>')
@@ -45,6 +46,15 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1440 900
 sleep 1
+# Read the inline editor from the private X server. Edit the multiplier,
+# then verify the reopened formula carries the required XLSX prefixes.
+xdotool key --delay 170 ctrl+Home Right Down Down F2 ctrl+a ctrl+c
+sleep 0.4
+actual=$(timeout 3 xclip -selection clipboard -o)
+echo "Editor: $actual"
+test "$actual" = '=LET(qty,A1,qty*2)'
+xdotool key --delay 170 End Left BackSpace 3 Return
+sleep 0.5
 # Delete must leave the follower untouched. Styling the anchor is safe.
 xdotool key --delay 180 ctrl+Home Right Right Right Right Down Delete
 sleep 0.4
@@ -62,6 +72,8 @@ print({k: v["display"] for k, v in cells.items()})
 with zipfile.ZipFile(sys.argv[1]) as z:
     root = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
     row = {c.get("r"): c for c in root.findall(".//{*}c")}
+    assert row["B3"].findtext("{*}f") == "_xlfn.LET(_xlpm.qty,A1,_xlpm.qty*3)"
+    assert row["B3"].findtext("{*}v") == "9"
     assert row["B1"].find("{*}f").get("ca") == "1"
     assert row["B1"].findtext("{*}v") == "1250.00"
     assert row["D1"].get("t") == "str"
