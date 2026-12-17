@@ -8321,6 +8321,33 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn print_heading_shortcut_preserves_selection_and_drafts_without_editing() {
+        use crate::ui_abi::PrintGroup;
+        let mut app = app();
+        app.select_cells((2, 2), (2, 2));
+        app.add_grid_area((4, 4), (4, 4));
+        let _ = app.update(Message::RibbonTab("ページ レイアウト"));
+        let _ = app.update(Message::RepeatRows("1:2".into()));
+        let selection = app.selected_areas();
+        let history = app.tabs[0].undo.len();
+        for active in [true, false] {
+            let _ = app.update(Message::TogglePrintHeadings);
+            assert_eq!(app.ribbon_prioritize_print_titles, active);
+            let mut groups = ui_runtime::ribbon_print(
+                Kind::Spreadsheet, true, false, app.ribbon_prioritize_print_titles,
+            );
+            if active {
+                assert!(matches!(groups.next(), Some(PrintGroup::RowHeadings)));
+                assert!(matches!(groups.next(), Some(PrintGroup::ColumnHeadings)));
+            }
+            assert!(matches!(groups.next(), Some(PrintGroup::Output)));
+            assert_eq!(app.selected_areas(), selection);
+            assert_eq!(app.repeat_title_drafts[0], "1:2");
+            assert_eq!(app.tabs[0].undo.len(), history);
+        }
+    }
+
+    #[test]
     fn disjoint_print_titles_merge_each_axis_and_roundtrip() {
         let mut app = app();
         app.select_cells((6, 5), (5, 4));
@@ -46182,6 +46209,7 @@ pub enum Message {
     ToggleWarnings,
     ScrollRibbon(f32),
     RevealChartAxisLabels,
+    TogglePrintHeadings,
     ScrollRibbonWheel(mouse::ScrollDelta),
     ScrollRibbonTabWheel(mouse::ScrollDelta),
     ScrollRibbonTabs {
@@ -56545,6 +56573,18 @@ impl App {
                 return iced::advanced::widget::operate(ribbon::PageRibbonCommands::new(
                     direction,
                 ));
+            }
+            Message::TogglePrintHeadings => {
+                if self.ribbon_tab == "ページ レイアウト"
+                    && self.doc().kind() == Kind::Spreadsheet
+                    && !self.on_chart_sheet()
+                {
+                    self.ribbon_prioritize_print_titles = !self.ribbon_prioritize_print_titles;
+                    return widget::operation::scroll_to(
+                        ribbon::RIBBON_COMMANDS_SCROLL,
+                        scrollable::AbsoluteOffset { x: 0., y: 0. },
+                    );
+                }
             }
             Message::RevealChartAxisLabels => {
                 return iced::advanced::widget::operate(ribbon::RevealScrollableItem::new(

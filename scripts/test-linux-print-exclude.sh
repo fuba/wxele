@@ -24,6 +24,7 @@ exit 1
 PICKER
 chmod +x "$scratch/zenity"
 app=
+short=${5:-no}
 stop() {
     if [[ -n $app ]]; then
         kill "$app" 2>/dev/null || true
@@ -37,7 +38,11 @@ launch() {
     app=$!
     window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
     xdotool windowfocus --sync "$window"
-    xdotool windowsize --sync "$window" 1460 940
+    if [[ $short == yes ]]; then
+        xdotool windowsize --sync "$window" 1280 720
+    else
+        xdotool windowsize --sync "$window" 1460 940
+    fi
     sleep 1
 }
 keys() {
@@ -63,12 +68,12 @@ click() {
 if [[ ${3:-} == breaks ]]; then
     replay=${4:-}
     if [[ -n $replay ]]; then mkdir -- "$replay"; fi
-    # B2 and D4. Scroll the ribbon to the headings controls.
-    xdotool mousemove --window "$window" 730 75 sleep .5 keydown shift click --repeat 40 --delay 25 5 keyup shift sleep .7
+    # Select B2 and D4 before bringing the heading controls to the front.
     click 167 301
     xdotool keydown ctrl sleep .3 mousemove --window "$window" 340 352 sleep .3 click 1 sleep .4 keyup ctrl
-    click 625 114
-    click 965 114
+    click 151 119
+    click 284 114
+    click 624 114
     book="$scratch/book.$BOOK_EXT"
     snapshot() {
         save_changed_workbook "$book"
@@ -77,19 +82,22 @@ if [[ ${3:-} == breaks ]]; then
         "$binary" --inspect "$book" >"$scratch/$1.json"
     }
     snapshot split
-    click 625 114
+    click 284 114
     snapshot removed
     keys ctrl+z
     snapshot restored
-    click 625 59
-    click 965 59
+    # Switch back to print range and reopen headings without reselecting cells.
+    click 780 119
+    click 151 119
+    click 284 59
+    click 624 59
     snapshot titles
     # Move both breaks to E5 so both title bands must repeat on the last page.
-    click 625 114
-    click 965 114
+    click 284 114
+    click 624 114
     click 425 379
-    click 625 114
-    click 965 114
+    click 284 114
+    click 624 114
     snapshot trailing
     python3 -B - "$scratch" <<'PY'
 import json

@@ -12632,12 +12632,26 @@ impl App {
                                 text(&ui_runtime::print_field(PrintField::FirstPage).hint).size(9)
                             ]
                             .spacing(4).into(),
-                        PrintGroup::Output => row![
+                        PrintGroup::Output => {
+                            let output = row![
                                 print_command(PrintButton::Preview, Message::Preview),
                                 print_command(PrintButton::Print, Message::Print),
                                 print_command(PrintButton::Pdf, Message::Export)
-                            ]
-                            .spacing(2).into(),
+                            ].spacing(2);
+                            if self.doc().kind() == Kind::Spreadsheet && !self.on_chart_sheet() {
+                                let label = if self.ribbon_prioritize_print_titles {
+                                    "印刷範囲に戻る"
+                                } else {
+                                    "見出し・改ページ"
+                                };
+                                column![output, command(Sheet, label, Message::TogglePrintHeadings)]
+                                    .spacing(4)
+                                    .align_x(iced::Alignment::Center)
+                                    .into()
+                            } else {
+                                output.into()
+                            }
+                        },
                         PrintGroup::ChartSize => chart_print_size_buttons(
                             self.chart_sheet_print_size(),
                             editable,
