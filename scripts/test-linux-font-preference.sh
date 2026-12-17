@@ -30,7 +30,7 @@ launch() {
 launch normal
 test ! -f "$pref"
 toggle() {
-    xdotool mousemove --window "$window" 1055 65
+    xdotool mousemove --window "$window" 1302 65
     sleep 0.3
     xdotool click 1
     for attempt in {1..50}; do
@@ -50,7 +50,7 @@ launch restored
 for phase in normal portable restored; do
     perl -0777 -ne '
         @h=unpack("N25",$_); $offset=$h[0]+12*$h[19];
-        for $y (39..52) { print substr($_,$offset+$h[12]*$y+1050*4,112*4); }
+        for $y (39..52) { print substr($_,$offset+$h[12]*$y+1296*4,112*4); }
     ' "$scratch/$phase" >"$scratch/$phase.label"
 done
 test -s "$scratch/normal.label"

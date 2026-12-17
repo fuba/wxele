@@ -4801,6 +4801,10 @@ pub fn read(mut p: Package) -> Result<Document> {
                 protection.and_then(|node| node.attr(name)).map(str::trim),
                 Some("0" | "false")
             );
+            sheet.custom_protection = protection.is_some_and(|node| {
+                sheet.sheet_protection.is_none() || node.attr("password").is_some()
+                    || node.elements().next().is_some()
+            });
             sheet.allow_cell_formatting = permitted("formatCells");
             sheet.allow_row_formatting = permitted("formatRows");
             sheet.allow_column_formatting = permitted("formatColumns");
@@ -15335,6 +15339,14 @@ fn write_with_print_definitions(
             replace_ordered(&mut root, views);
         }
         if let Some(settings) = sheet.sheet_protection {
+            // A passwordless sheet can be unprotected after reopening it.
+            // Keep existing hashes, permissions and extension payloads intact.
+            if sheet.basic_protection_editable()
+                && let Some(original) = super::xls_protection::worksheet_settings(&root)
+                && original[3] == 0 && original != settings
+            {
+                root.remove_ns("sheetProtection", NS);
+            }
             super::xls_protection::add_worksheet_settings(&mut root, settings);
         }
         let old_data = root.child_ns("sheetData", NS).cloned();

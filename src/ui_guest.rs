@@ -6583,6 +6583,7 @@ pub extern "C" fn ribbon_view_groups(kind: u32, flags: u32) -> u64 {
         .into_iter()
         .chain([Scale])
         .chain(button)
+        .chain(ruby.then_some(SheetProtection))
         .chain((kind == 1).then_some(WordOutline))
         .chain([Workspace, DocumentFonts, Window])
         .chain(sheets.then_some(sheet_groups).into_iter().flatten())

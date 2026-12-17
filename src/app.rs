@@ -36543,6 +36543,73 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn create_protected_form_reopen_edit_inputs_and_remove_protection() {
+        for ext in ["xlsx", "xls"] {
+            let mut app = app();
+            let path = std::env::temp_dir().join(format!("wxele-form-{}.{ext}", new_chart_id()));
+            let verify = |doc: &Document, locked: bool| {
+                let Content::Sheets(sheets) = &doc.content else { panic!() };
+                let s = &sheets[0];
+                assert_eq!(s.cells_protected(), locked, "{ext}");
+                assert!(s.cells["A1"].style.unlocked);
+                assert!(s.cells["C1"].style.unlocked);
+                assert!(s.cells["A2"].style.formula_hidden);
+                assert!(s.check_cell_write(1, 1).is_ok());
+                assert_eq!(s.check_cell_write(1, 2).is_err(), locked);
+                assert_eq!(s.check_cell_write(2, 1).is_err(), locked);
+            };
+            app.add_grid_area((1, 3), (1, 3));
+            let _ = app.update(Message::InputCells(true));
+            app.select_cells((2, 1), (2, 1));
+            let _ = app.update(Message::HideCellFormulas(true));
+            let _ = app.update(Message::SheetProtection(true));
+            assert!(app.hidden_formula_in_editor());
+            verify(app.doc(), true);
+            let _ = app.update(Message::Undo);
+            verify(app.doc(), false);
+            let _ = app.update(Message::Redo);
+            verify(app.doc(), true);
+            formats::save(app.doc_mut(), &path).unwrap();
+            *app.doc_mut() = formats::open(&path).unwrap();
+            app.sync_cell();
+            verify(app.doc(), true);
+            let _ = app.update(Message::InputCells(true));
+            verify(app.doc(), true);
+            app.select_cells((1, 1), (1, 1));
+            app.cell_input = "17".into();
+            app.commit();
+            let _ = app.update(Message::SheetProtection(false));
+            verify(app.doc(), false);
+            formats::save(app.doc_mut(), &path).unwrap();
+            let saved = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            verify(&saved, false);
+            let Content::Sheets(ss) = saved.content else { panic!() };
+            assert_eq!(ss[0].cells["A1"].value, "17");
+        }
+    }
+
+    #[test]
+    fn existing_password_and_extended_permissions_cannot_be_reset_by_ribbon() {
+        for (password, extended) in [(1234, false), (0, true)] {
+            let mut app = app();
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+            ss[0].sheet_protection = Some([1, 1, 1, password]);
+            ss[0].extended_sheet_lock = extended;
+            ss[0].allow_cell_formatting = true;
+            for command in [Message::SheetProtection(false), Message::InputCells(true),
+                            Message::HideCellFormulas(true)] {
+                let _ = app.update(command);
+            }
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            assert_eq!(ss[0].sheet_protection, Some([1, 1, 1, password]));
+            assert!(!ss[0].cells["A1"].style.unlocked);
+            assert!(!ss[0].cells["A1"].style.formula_hidden);
+            assert!(app.tabs[app.active].undo.is_empty());
+        }
+    }
+
+    #[test]
     fn protected_tab_wraps_between_visible_inputs_and_respects_selection() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
@@ -46716,6 +46783,9 @@ pub enum Message {
     ApplySheetPhonetic,
     RemoveSheetPhonetic,
     SheetShowFormulas(bool),
+    SheetProtection(bool),
+    InputCells(bool),
+    HideCellFormulas(bool),
     SheetDefaultRowsHidden(bool),
     RevealSheet(String),
     Undo,
@@ -73411,6 +73481,39 @@ impl App {
                     self.preview = false;
                 }
                 self.persist();
+            }
+            Message::SheetProtection(_) | Message::InputCells(_) | Message::HideCellFormulas(_) => {
+                if self.doc().read_only || self.on_chart_sheet() { return Task::none(); }
+                if let Some(task) = self.rejected_cell_input() { return task; }
+                self.commit();
+                let index = self.sheet;
+                let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
+                let sheet = &sheets[index];
+                if let Message::SheetProtection(enable) = message {
+                    if !sheet.basic_protection_editable() {
+                        self.status = "パスワードや詳細設定があるシートの保護は変更できません".into();
+                        return Task::none();
+                    }
+                    if sheet.cells_protected() == enable { return Task::none(); }
+                    self.checkpoint_sheet_selection();
+                    if let Content::Sheets(sheets) = &mut self.doc_mut().content {
+                        sheets[index].sheet_protection = Some(if enable { [1, 1, 1, 0] } else { [0; 4] });
+                    }
+                    self.grid_inline_edit = false;
+                    self.recalculate_with_sheet_dimensions();
+                    self.refresh_automatic_row_heights(Some(index));
+                    self.sync_cell();
+                    self.persist();
+                    self.status = if enable {
+                        "シートを保護しました（パスワードなし）。入力欄だけ編集できます"
+                    } else { "シートの保護を解除しました" }.into();
+                } else if sheet.cells_protected() {
+                    self.status = "入力欄や数式の非表示を変更するには先にシート保護を解除してください".into();
+                } else if let Message::InputCells(value) = message {
+                    self.format_cells(|style| style.unlocked = value);
+                } else if let Message::HideCellFormulas(value) = message {
+                    self.format_cells(|style| style.formula_hidden = value);
+                }
             }
             Message::SetSheetVisibility(index, state) => {
                 self.commit();

@@ -16886,6 +16886,30 @@ impl App {
                     ));
                     let editable = !self.doc().read_only;
                     let sheet = &ss[self.sheet];
+                    if !self.on_chart_sheet() {
+                        let protected = sheet.cells_protected();
+                        let style = sheet.cell_style(self.selected.0, self.selected.1);
+                        let unlocked = style.is_some_and(|s| s.unlocked);
+                        let hidden = style.is_some_and(|s| s.formula_hidden);
+                        let change = editable && !protected;
+                        view_groups[G::SheetProtection as usize] = Some(group(
+                            "保護",
+                            row![
+                                hint(command_toggle_button(TextFormat, "入力欄",
+                                    change.then_some(Message::InputCells(!unlocked)), unlocked),
+                                    "選択範囲をシート保護中も編集できる入力欄にする"),
+                                hint(command_toggle_button(HideSheet, "数式を隠す",
+                                    change.then_some(Message::HideCellFormulas(!hidden)), hidden),
+                                    "シート保護中は計算結果だけを表示する"),
+                                hint(command_toggle_button(Sheet, if protected { "保護解除" } else { "シート保護" },
+                                    (editable && sheet.basic_protection_editable())
+                                        .then_some(Message::SheetProtection(!protected)), protected),
+                                    if !sheet.basic_protection_editable() { "既存のパスワードや詳細設定は変更できません" }
+                                    else if protected { "シート保護を解除する" }
+                                    else { "入力欄以外のセルを保護する（パスワードなし）" }),
+                            ].spacing(2),
+                        ));
+                    }
                     let selected = GridlineColor(sheet.gridline_color);
                     let [r, g, b] = selected.0.unwrap_or([210, 216, 224]);
                     let color: Element<'_, Message> = if editable {

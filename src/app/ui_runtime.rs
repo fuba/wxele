@@ -8157,11 +8157,11 @@ mod tests {
         );
         assert_eq!(
             groups(Kind::Spreadsheet, 0),
-            [&[Scale, RubyButton][..], &shell[1..], &sheet].concat()
+            [&[Scale, RubyButton, SheetProtection][..], &shell[1..], &sheet].concat()
         );
         assert_eq!(
             groups(Kind::Spreadsheet, RUBY_EDITOR_OPEN),
-            [&[RubyEditor][..], &shell, &sheet].concat()
+            [&[RubyEditor, Scale, SheetProtection][..], &shell[1..], &sheet].concat()
         );
     }
 

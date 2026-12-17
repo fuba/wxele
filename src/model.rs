@@ -2018,6 +2018,8 @@ pub struct Sheet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sheet_protection: Option<[u16; 4]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) custom_protection: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) extended_sheet_lock: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) allow_cell_formatting: bool,
@@ -2393,6 +2395,7 @@ impl Sheet {
             xls_hyperlinks: Vec::new(),
             formula_links: BTreeMap::new(),
             sheet_protection: None,
+            custom_protection: false,
             extended_sheet_lock: false,
             allow_cell_formatting: false,
             allow_row_formatting: false,
@@ -2467,6 +2470,11 @@ impl Sheet {
             .or_else(|| self.row_style_cells.get(&r))
             .or_else(|| self.column_style_cells.get(&c))
     }
+    pub(crate) fn basic_protection_editable(&self) -> bool {
+        !self.extended_sheet_lock && !self.custom_protection
+            && matches!(self.sheet_protection, None | Some([0, 0, 0, 0]) | Some([1, _, _, 0]))
+    }
+
     pub(crate) fn cells_protected(&self) -> bool {
         self.extended_sheet_lock || self.sheet_protection.is_some_and(|flags| flags[0] != 0)
     }
