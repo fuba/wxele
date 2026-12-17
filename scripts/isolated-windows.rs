@@ -126,7 +126,12 @@ fn sort_mode(mode: &str) -> bool {
     matches!(mode, "--saved-filter" | "--cleared-unique" | "--roster-short" | "--roster-tall")
 }
 
+fn chart_columns(mode: &str) -> bool {
+    matches!(mode, "--chart-headers" | "--chart-plain" | "--chart-raw")
+}
+
 fn private_mode(mode: &str) -> bool {
+    if chart_columns(mode) { return true; }
     if sort_mode(mode) || matches!(mode, "--word-history" | "--grid-links" | "--stamp") { return true; }
     resize_mode(mode) || merged_mode(mode) || matches!(mode, "--spill-four" | "--spill-two" | "--spill-price" | "--paste-formats" | "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
 }
@@ -650,7 +655,41 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         post(0x202, 0, pos);
         delay(600);
     };
-    let filled = if mode == "--grid-links" {
+    let filled = if chart_columns(mode) {
+        let start = if mode == "--chart-plain" { 250 } else { 230 };
+        let drag = |x: isize, end: isize, flags| {
+            let pos = |x: isize, y: isize| ((y * dpi / 96) << 16) | (x * dpi / 96);
+            post(0x200, flags, pos(x, start));
+            delay(250);
+            post(0x201, flags | 1, pos(x, start));
+            delay(300);
+            post(0x200, flags | 1, pos(end, 290));
+            delay(400);
+            post(0x202, flags, pos(end, 290));
+            delay(400);
+        };
+        drag(205, 267, 0);
+        if AttachThreadInput(GetCurrentThreadId(), tid, 1) == 0 { return false; }
+        let mut keys = [0u8; 256];
+        keys[0x11] = 128;
+        keys[0xa2] = 128;
+        let ready = SetKeyboardState(keys.as_ptr()) != 0;
+        if ready {
+            post(0x100, 0x11, 0x1d0001);
+            delay(250);
+            drag(76, 76, 8);
+        }
+        let cleared = SetKeyboardState([0; 256].as_ptr()) != 0;
+        post(0x101, 0x11, 0xc01d0001);
+        delay(350);
+        if AttachThreadInput(GetCurrentThreadId(), tid, 0) == 0 || !ready || !cleared {
+            return false;
+        }
+        click(940, 56);
+        if mode == "--chart-raw" { click(1140, 46); }
+        click(1010, 66);
+        true
+    } else if mode == "--grid-links" {
         // Resolve the brackets on the application's keyboard layout (JIS or US).
         let layout = GetKeyboardLayout(tid);
         let bracket = |ch: u8, shift| {
@@ -971,7 +1010,7 @@ fn main() -> io::Result<()> {
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--stamp|--roster-short|--roster-tall|--saved-filter|--cleared-unique|--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--grid-links|--word-history|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--chart-headers|--chart-plain|--chart-raw|--stamp|--roster-short|--roster-tall|--saved-filter|--cleared-unique|--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--grid-links|--word-history|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };
@@ -998,6 +1037,7 @@ fn main() -> io::Result<()> {
         };
         std::fs::copy(input, &copy)?;
         let tab = match args[4].as_str() {
+            mode if chart_columns(mode) => " --ribbon 挿入",
             "--sheet-wildcard" => " --ribbon 検索と置換",
             mode if sort_mode(mode) || mode == "--sales-filter-header" => " --ribbon データ",
             "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" => " --preview",

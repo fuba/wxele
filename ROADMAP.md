@@ -83,8 +83,9 @@
 
 ### 離れた列からグラフを作成
 
+- bf7e5e3b の Windows（隔離ウィンドウステーション、1460×940、125%）と Linux（Xvfb、1400×850、100%）で各3件を独立に作成・保存。シートの B 列を除外し、XLSX の参照とキャッシュ、印刷した凡例を検査。自動判定あり・解除・見出しを選択しない場合の順に PDF の描画命令が890・948・914件一致。再実行は Windows の `scripts/test-windows-isolated.py` に `--chart-columns-only` を指定し、Linux は下記の3モードを実施。`python3 -B scripts/chart_columns_fixture.py --compare Windows出力先 books` で比較できます。
 - Linux の仮想画面で `bash scripts/test-linux-chart-columns.sh 実行ファイル 新規出力先` を実行。C2:D4、A2:A4 の順に Ctrl で追加選択し、「選択範囲」→「グラフ」で保存。XLSX の項目参照、2系列の値参照とキャッシュ、再読込後の PDF の項目名・凡例を検査します。末尾に `headers` を追加すると1行目も選び、C1・D1 への参照と「売上」「利益」の凡例も検査します。 `raw` では自動判定をオフにし、先頭行を含む参照を確認します。
-- 7162c57a の配布版は1系列で失敗。dddf57c9 の Linux ビルドで2系列を確認。Windows・macOS での同操作は未検証です。
+- 7162c57a の配布版は1系列で失敗。dddf57c9 の Linux ビルドで2系列を確認。macOS での同操作は未検証です。
 
 ### 2026-12-17 の配布版検証
 

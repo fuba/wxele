@@ -17,6 +17,7 @@ import saved_filter_fixture
 import filtered_sort_fixture
 import grid_links_fixture
 import roster_fixture
+import chart_columns_fixture
 import protected_sheet
 import column_filter_fixture
 
@@ -255,13 +256,25 @@ def verify_table_charts(run, bundle, output):
 
 
 def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False, filtered_sort_only=False,
-         word_history_only=False, grid_links_only=False, roster_only=False):
+         word_history_only=False, grid_links_only=False, roster_only=False,
+         chart_columns_only=False):
     output.mkdir()
     def run(source, name, *flags):
         destination = output / name
         subprocess.run([driver, bundle, source, destination, *flags], check=True,
                        stdin=subprocess.DEVNULL, timeout=65)
         return destination
+
+    if chart_columns_only:
+        source = output / "columns.xlsx"
+        chart_columns_fixture.create(source)
+        for mode in ("headers", "raw", "plain"):
+            saved = run(source, mode, "--chart-" + mode) / "sales.xlsx"
+            pdf = saved.with_suffix(".pdf")
+            subprocess.run([bundle / "wxele.exe", "--portable-fonts", "--export-print", saved, pdf],
+                           check=True, stdin=subprocess.DEVNULL, timeout=60)
+            chart_columns_fixture.verify(saved, pdf, mode)
+        return
 
     failures = []
     check_errors = (AssertionError, ValueError, OSError, subprocess.SubprocessError)
@@ -501,6 +514,7 @@ if __name__ == "__main__":
     for arg in ("driver", "bundle", "fixtures", "output"):
         parser.add_argument(arg, type=Path)
     subset = parser.add_mutually_exclusive_group()
+    subset.add_argument("--chart-columns-only", action="store_true", help="Check Ctrl-drag chart sources and legends")
     subset.add_argument("--roster-only", action="store_true", help="Check phonetic sorting in both ribbon layouts")
     subset.add_argument("--grid-links-only", action="store_true", help="Check named links and F8 selection")
     subset.add_argument("--word-history-only", action="store_true", help="Only check Word undo and redo")
