@@ -11,6 +11,7 @@ binary=$1
 case $2 in
     row) select_axis=shift+space; moved=G32 ;;
     column) select_axis=ctrl+space; moved=H31 ;;
+    reference) ;;
     *) exit 2 ;;
 esac
 stop_app() {
@@ -51,6 +52,43 @@ for ext in xlsx xls; do
     else
         cp examples/見積書.xls "$book"
         button=1157
+    fi
+    if [[ $2 == reference ]]; then
+        open_book J30
+        printf 'Tokyo\nOsaka' | xclip -selection clipboard -silent 2>"$scratch/clipboard.log"
+        sleep .3
+        xdotool key ctrl+v sleep .8
+        save_changed_workbook "$book"
+        stop_app
+        open_book G30:G31
+        xdotool mousemove "$button" 55 click 1 sleep .55
+        xdotool mousemove 306 68 click 1 sleep .25 type --delay 75 '=$J$30:$J$31'
+        xdotool mousemove 574 56 click 1 sleep .5
+        choose_and_save 208 G30 Osaka
+        open_book J30:J31
+        xdotool key --delay 250 ctrl+x Right Right ctrl+v
+        sleep .8
+        save_changed_workbook "$book"
+        stop_app
+        open_book G30
+        xdotool key --delay 250 ctrl+x Down Down Down ctrl+v
+        sleep .8
+        save_changed_workbook "$book"
+        stop_app
+        open_book G33
+        choose_and_save 182 G33 Tokyo
+        open_book G31
+        choose_and_save 208 G31 Osaka
+        python3 -B - "$scratch/report.json" <<'CHECK'
+import json, sys
+cells = json.load(open(sys.argv[1]))['content']['Sheets'][0]['cells']
+values = {k: cells.get(k, {}).get('value') or '' for k in
+          ('G30', 'G31', 'G33', 'J30', 'J31', 'L30', 'L31')}
+assert values == {'G30': '', 'G31': 'Osaka', 'G33': 'Tokyo', 'J30': '', 'J31': '',
+                  'L30': 'Tokyo', 'L31': 'Osaka'}, values
+CHECK
+        echo "$ext moved candidate range and dropdown independently"
+        continue
     fi
     open_book G30:G31
     xdotool mousemove "$button" 55 click 1 sleep .55

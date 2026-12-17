@@ -185,18 +185,120 @@ fn append(doc: &mut Document, index: usize, additions: Vec<Element>) -> Result<(
     Ok(())
 }
 
-// Call only after checking both sheets for fixed, reference-free rules.
+pub(super) fn reference(node: &Element) -> Option<String> {
+    if node.elements().next().is_some() { return None; }
+    let value = node.text();
+    let text = value.trim();
+    let raw = text.strip_prefix('=').unwrap_or(text).trim();
+    range(raw)?;
+    Some(raw.to_owned())
+}
+
+fn referenced(rule: &Element) -> bool {
+    ["formula1", "formula2"].iter().any(|key| rule.child(key).and_then(reference).is_some())
+}
+
+// Evaluate the extrema of the references used by a rectangle of validated
+// cells. All cells in one rule must follow the same translation. The anchor
+// of a moved rule is evaluated at its old location, before the cut.
+struct Transfer {
+    source: PrintArea,
+    delta: (i64, i64),
+    limits: (u32, u32),
+    across: bool,
+}
+
+impl Transfer {
+    fn rewrite(
+        &self, rule: &mut Element, old: PrintArea, pieces: &[PrintArea], moved: bool,
+    ) -> Result<bool> {
+        let mut changed = false;
+        for key in ["formula1", "formula2"] {
+            let Some(field) = rule.child_mut(key) else { continue };
+            let Some(raw) = reference(field) else { continue };
+            let mut endpoints = Vec::new();
+            for part in raw.split(':') {
+                let (r, c) = parse_address(part).ok_or("入力規則の参照が不正です")?;
+                let fixed_col = part.starts_with('$');
+                let fixed_row = part.trim_start_matches('$').contains('$');
+                endpoints.push((r, c, fixed_row, fixed_col));
+            }
+            let mut follows = None;
+            let mut first = Vec::new();
+            for &(a,b,z,d) in pieces {
+                let mut bounds = (u32::MAX, u32::MAX, 0, 0);
+                for (i, &(r,c,fr,fc)) in endpoints.iter().enumerate() {
+                    let row = i64::from(r) + if fr { 0 } else {
+                        i64::from(a) - i64::from(old.0) - if moved { self.delta.0 } else { 0 }
+                    };
+                    let col = i64::from(c) + if fc { 0 } else {
+                        i64::from(b) - i64::from(old.1) - if moved { self.delta.1 } else { 0 }
+                    };
+                    let end_row = row + if fr { 0 } else { i64::from(z-a) };
+                    let end_col = col + if fc { 0 } else { i64::from(d-b) };
+                    if row < 1 || col < 1 || end_row > i64::from(self.limits.0)
+                        || end_col > i64::from(self.limits.1)
+                    {
+                        return Err("入力規則の参照がシートの範囲外になります".into());
+                    }
+                    if first.len() == i { first.push((row, col, fr, fc)); }
+                    bounds.0 = bounds.0.min(row as u32);
+                    bounds.1 = bounds.1.min(col as u32);
+                    bounds.2 = bounds.2.max(end_row as u32);
+                    bounds.3 = bounds.3.max(end_col as u32);
+                }
+                let inside = contains(self.source, bounds);
+                if (!inside && overlaps(self.source, bounds))
+                    || follows.is_some_and(|v| v != inside)
+                {
+                    return Err("入力規則の参照先を一部だけ移動できません。候補範囲全体を選択してください".into());
+                }
+                if self.across && inside != moved {
+                    return Err("入力規則と参照先を別々のシートに移動できません".into());
+                }
+                follows = Some(inside);
+            }
+            let mut output = Vec::new();
+            for (mut row, mut col, fr, fc) in first {
+                if follows == Some(true) {
+                    row += self.delta.0;
+                    col += self.delta.1;
+                }
+                if !(1..=i64::from(self.limits.0)).contains(&row)
+                    || !(1..=i64::from(self.limits.1)).contains(&col)
+                {
+                    return Err("移動後の入力規則がシートの範囲外になります".into());
+                }
+                output.push(format!("{}{}{}{}", if fc { "$" } else { "" },
+                    column_heading(col as u32, false), if fr { "$" } else { "" }, row));
+            }
+            let mut text = output.join(":");
+            if !text.eq_ignore_ascii_case(&raw) {
+                if field.text().trim().starts_with('=') { text.insert(0, '='); }
+                field.children = vec![Node::Text(text)];
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+}
+
 // Compute occupancy before editing so overlapping moves see the entire
 // source as vacant, regardless of the order of rules in the file.
-pub(super) fn move_fixed(
+pub(super) fn move_rules(
     doc: &mut Document, from: usize, to: usize, source: PrintArea, at: (u32, u32),
 ) -> Result<()> {
     let ss = sheets(doc)?;
     let origin = &ss[from];
     let Some(mut group) = read(doc, origin)? else { return Ok(()) };
     let mut occupied = Vec::new();
+    let transfer = Transfer {
+        source, limits: doc.sheet_cell_limits(), across: from != to,
+        delta: (i64::from(at.0) - i64::from(source.0), i64::from(at.1) - i64::from(source.1)),
+    };
     let mut touched = false;
     for rule in group.elements() {
+        touched |= referenced(rule);
         for area in areas(rule)? {
             touched |= overlaps(area, source);
             if from == to {
@@ -205,9 +307,7 @@ pub(super) fn move_fixed(
         }
     }
     if !touched { return Ok(()); }
-    if origin.cells_protected() || ss[to].cells_protected() {
-        return Err("保護中のシートでは入力規則を移動できません".into());
-    }
+    let mut modified = false;
     if from != to && let Some(target) = read(doc, &ss[to])? {
         for rule in target.elements() {
             occupied.extend(areas(rule)?);
@@ -233,26 +333,40 @@ pub(super) fn move_fixed(
             }
             let refs = |rects: Vec<_>| compact(rects).into_iter()
                 .map(rect_text).collect::<Vec<_>>().join(" ");
-            if from == to {
+            modified |= remaining != old;
+            let has_refs = referenced(rule);
+            if from == to && !has_refs {
                 remaining.extend(moved);
             } else if !moved.is_empty() {
                 let mut copy = rule.clone();
                 copy.attrs.retain(|(key, _)| !key.contains(':') && key != "xmlns");
+                let moved = compact(moved);
+                transfer.rewrite(&mut copy, old[0], &moved, true)?;
                 copy.set("sqref", &refs(moved));
                 additions.push(copy);
             }
             if remaining.is_empty() { continue; }
+            let remaining = if remaining == old { remaining } else { compact(remaining) };
+            let changed = transfer.rewrite(rule, old[0], &remaining, false)?;
+            modified |= changed;
+            if remaining != old {
+                rule.set("sqref", &remaining.iter().copied().map(rect_text).collect::<Vec<_>>().join(" "));
+            }
             if legacy {
                 let data = &origin.xls_validation[ordinal];
-                raw.push(if remaining == old { data.clone() } else {
-                    formats::xls_validation::retarget(data, old.len(), &compact(remaining))
+                raw.push(if changed || (has_refs && remaining != old) {
+                    formats::xls_validation::encode(rule).ok_or("旧 XLS の入力規則の参照を保持できません")?
+                } else if remaining == old { data.clone() } else {
+                    formats::xls_validation::retarget(data, old.len(), &remaining)
                         .ok_or("移動後の入力規則が旧 XLS の上限を超えます")?
                 });
-            } else if remaining != old {
-                rule.set("sqref", &refs(remaining));
             }
         }
         group.children.push(item);
+    }
+    if !modified { return Ok(()); }
+    if origin.cells_protected() || (!additions.is_empty() && ss[to].cells_protected()) {
+        return Err("保護中のシートでは入力規則を移動できません".into());
     }
     if legacy {
         let mut header = origin.xls_validation[0].clone();

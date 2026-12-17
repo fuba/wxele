@@ -6,23 +6,25 @@ fn check_validation_move(
     validations: &formats::Element,
 ) -> Result<()> {
     for rule in validations.elements() {
-        let fixed_number = |node: &formats::Element| {
+        let bound = |node: &formats::Element| {
+            if validation::reference(node).is_some() { return true; }
             node.text().trim().parse::<f64>().is_ok_and(f64::is_finite)
         };
-        let independent = match rule.attr("type") {
+        let supported = match rule.attr("type") {
             Some("list") => rule.child("formula1").is_some_and(|formula| {
+                if validation::reference(formula).is_some() { return true; }
                 let text = formula.text();
                 text.trim().strip_prefix('"').and_then(|s| s.strip_suffix('"'))
                     .is_some_and(|items| !items.replace("\"\"", "").contains('"'))
             }),
             Some("whole" | "decimal" | "textLength" | "date" | "time") => {
-                rule.child("formula1").is_some_and(fixed_number)
-                    && rule.child("formula2").is_none_or(fixed_number)
+                rule.child("formula1").is_some_and(bound)
+                    && rule.child("formula2").is_none_or(bound)
             }
             _ => false,
         };
         let sqref = rule.attr("sqref").unwrap_or_default();
-        if !independent || sqref.trim().is_empty() || sqref.split_whitespace().any(|part|
+        if !supported || sqref.trim().is_empty() || sqref.split_whitespace().any(|part|
             range(part).is_none())
         {
             return Err("入力規則の移動や参照変更が必要なため、切り取りの代わりにコピーしてください".into());
@@ -341,7 +343,7 @@ pub fn move_range_between(
     }
     move_dynamic_print_settings(doc, &mut next, ss, &formulas)?;
     move_chart_references(&mut next, &formulas)?;
-    validation::move_fixed(&mut next, from, to, source, at)?;
+    validation::move_rules(&mut next, from, to, source, at)?;
     next.dirty = true;
     *doc = next;
     Ok(destination)

@@ -277,6 +277,53 @@ mod tests {
     }
 
     #[test]
+    fn cut_tracks_validation_sources_and_keeps_relative_offsets_per_piece() {
+        use crate::sheet_clipboard::{move_range, move_range_between};
+        for ext in ["xls", "xlsx"] {
+            let path = std::env::temp_dir().join(format!("wxele-dv-ref-{}.{ext}", new_chart_id()));
+            let mut doc = Document::new(Kind::Spreadsheet);
+            let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+            ss.push(Sheet::new("転記先"));
+            for row in 1..=3 {
+                ss[0].ensure_cell(row,7).set_user_input(format!("地域{row}"));
+                ss[0].ensure_cell(row,8).set_user_input(row.to_string());
+            }
+            doc.recalculate();
+            formats::save(&mut doc, &path).unwrap();
+            let mut doc = formats::open(&path).unwrap();
+            for (kind, first, last, area) in [
+                (0, "=$G1:$H1", "", (1,1,3,1)),
+                (1, "1", "$H1", (1,2,3,2)),
+                (0, "=$G$1:$G$3", "", (1,3,3,3)),
+            ] {
+                doc = Draft { kind, first: first.into(), last: last.into() }
+                    .edit(&doc, 0, &[area], false).unwrap();
+            }
+            assert!(move_range(&mut doc, 0, (1,7,1,7), (9,7)).is_err());
+            assert!(move_range_between(&mut doc, 0, 1, (1,3,3,3), (1,3)).is_err());
+            move_range(&mut doc, 0, (1,1,1,2), (6,4)).unwrap();
+            move_range(&mut doc, 0, (1,7,3,8), (4,10)).unwrap();
+            move_range(&mut doc, 0, (9,1,9,1), (10,1)).unwrap();
+            formats::save(&mut doc, &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let mut app = App::from_tabs(
+                vec![Tab::new(doc)], 0, String::new(), PathBuf::new(),
+                Some(PathBuf::from("isolated-dv-ref.png")),
+            );
+            for (r,c,n) in [(6,4,1), (2,1,2), (3,1,3)] {
+                app.select_cells((r,c), (r,c));
+                assert_eq!(app.list_choices().unwrap(), [format!("地域{n}"), n.to_string()]);
+                assert!(app.check_list_value(0,r,c+1,&n.to_string()).is_ok());
+                assert!(app.check_list_value(0,r,c+1,&(n+1).to_string()).is_err());
+            }
+            app.select_cells((2,3), (2,3));
+            assert_eq!(app.list_choices().unwrap(), ["地域1", "地域2", "地域3"]);
+            assert!(app.check_list_value(0,1,1,"別").is_ok());
+        }
+    }
+
+    #[test]
     fn cut_moves_partial_rules_across_overlaps_and_sheets() {
         for ext in ["xls", "xlsx"] {
             let path = std::env::temp_dir().join(format!("wxele-dv-transfer-{}.{ext}", new_chart_id()));
