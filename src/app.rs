@@ -1115,6 +1115,54 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn validation_checks_calendar_and_clock_bounds_in_both_epochs() {
+        for system in [crate::date_format::DateSystem::Excel1900, crate::date_format::DateSystem::Excel1904] {
+            let mut app = app();
+            app.tabs[0].doc.date_system = system;
+            let mut package = formats::xlsx::write(app.doc()).unwrap();
+            let (_, part) = package.parts.iter_mut()
+                .find(|(key, _)| key.starts_with("xl/worksheets/") && key.ends_with(".xml"))
+                .unwrap();
+            *part = std::str::from_utf8(part).unwrap().replace("</worksheet>", r#"<dataValidations count="2">
+                <dataValidation type="date" sqref="B1" showErrorMessage="1">
+                    <formula1>DATE(2024,2,1)</formula1><formula2>date(2024, 2, 29)</formula2></dataValidation>
+                <dataValidation type="time" sqref="C1" showErrorMessage="1">
+                    <formula1>TIME(9,0,0)</formula1><formula2>0.75</formula2></dataValidation>
+                </dataValidations></worksheet>"#).into_bytes();
+            app.tabs[0].doc = formats::xlsx::read(package).unwrap();
+            assert_eq!(app.doc().date_system, system);
+            for (col, valid, invalid, addr) in [
+                (2, "2024/2/29", "2024/3/1", "B1"),
+                (3, "09:00", "08:59", "C1"),
+            ] {
+                app.select_cells((1, col), (1, col));
+                app.cell_input = valid.into();
+                app.commit();
+                let count = app.tabs[0].undo.len();
+                assert_eq!(count, (col - 1) as usize, "{}", app.status);
+                app.cell_input = invalid.into();
+                app.commit();
+                assert!(app.status.contains(addr), "{}", app.status);
+                assert_eq!(app.tabs[0].undo.len(), count);
+            }
+            app.select_cells((1, 2), (1, 2));
+            app.paste_sheet("1\t0.5", None);
+            assert!(app.status.contains("B1"), "{}", app.status);
+            assert_eq!(app.tabs[0].undo.len(), 2);
+            app.paste_sheet("2024/2/1\t18:01", None);
+            assert!(app.status.contains("C1"), "{}", app.status);
+            assert_eq!(app.tabs[0].undo.len(), 2);
+            app.paste_sheet("2024/2/1\t18:00", None);
+            assert_eq!(app.tabs[0].undo.len(), 3, "{}", app.status);
+            app.select_cells((1, 3), (1, 3));
+            app.cell_input = "=TIME(20,0,0)".into();
+            app.commit();
+            assert!(app.status.contains("時刻"), "{}", app.status);
+            assert_eq!(app.tabs[0].undo.len(), 3);
+        }
+    }
+
+    #[test]
     fn numeric_validation_checks_direct_and_atomic_paste() {
         let mut app = app();
         let mut package = formats::xlsx::write(app.doc()).unwrap();

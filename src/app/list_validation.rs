@@ -52,6 +52,7 @@ fn read(doc: &Document, index: usize, package: &formats::Package, part: &str) ->
                 node.attr("operator").unwrap_or("between"),
                 &source,
                 node.child("formula2").map(|n| n.text()),
+                doc.date_system,
             ) else {
                 continue;
             };
@@ -99,6 +100,8 @@ fn read(doc: &Document, index: usize, package: &formats::Package, part: &str) ->
                 .unwrap_or(match kind {
                     "whole" => "指定条件に合う整数を入力してください",
                     "decimal" => "指定条件に合う数値を入力してください",
+                    "date" => "指定条件に合う日付を入力してください",
+                    "time" => "指定条件に合う時刻を入力してください",
                     "textLength" => "文字数が指定条件に合いません",
                     _ => "リストの候補から選択してください",
                 })
@@ -405,11 +408,14 @@ struct Limit {
     second: Option<Bound>,
 }
 impl Limit {
-    fn parse(kind: &str, op: &str, a: &str, b: Option<String>) -> Option<Self> {
-        if !matches!(kind, "whole" | "decimal" | "textLength") {
+    fn parse(
+        kind: &str, op: &str, a: &str, b: Option<String>,
+        system: crate::date_format::DateSystem,
+    ) -> Option<Self> {
+        if !matches!(kind, "whole" | "decimal" | "textLength" | "date" | "time") {
             return None;
         }
-        let bound = Bound::parse;
+        let bound = |s: &str| Bound::parse(s, system);
         let second = match op {
             "between" | "notBetween" => Some(bound(&b?)?),
             "equal" | "notEqual" | "greaterThan" | "greaterThanOrEqual" | "lessThan"
@@ -472,10 +478,28 @@ enum Bound {
     Cell(Option<String>, String),
 }
 impl Bound {
-    fn parse(s: &str) -> Option<Self> {
+    fn parse(s: &str, system: crate::date_format::DateSystem) -> Option<Self> {
         let s = s.trim().trim_start_matches('=').trim();
         if let Ok(n) = s.parse::<f64>() {
             return n.is_finite().then_some(Self::Number(n));
+        }
+        // Excel stores date/time bounds as serials or as formulas. Only fold
+        // literal constructors here. Leave dynamic or invalid bounds unresolved.
+        if !s.contains('!') && let Some((name, args)) = s.split_once('(') {
+            let mut args = args.strip_suffix(')')?.split(',');
+            let mut next = || args.next()?.trim().parse::<u32>().ok();
+            let (a, b, c) = (next()?, next()?, next()?);
+            if args.next().is_some() {
+                return None;
+            }
+            if name.trim().eq_ignore_ascii_case("DATE") && (1900..=9999).contains(&a) {
+                let date = chrono::NaiveDate::from_ymd_opt(a as i32, b, c)?;
+                return system.serial(date).map(Self::Number);
+            }
+            if name.trim().eq_ignore_ascii_case("TIME") && a < 24 && b < 60 && c < 60 {
+                return Some(Self::Number(f64::from(a * 3600 + b * 60 + c) / 86400.));
+            }
+            return None;
         }
         let (sheet, addr) = match split_sheet_reference(s) {
             Some((name, addr)) => (Some(name.to_string()), addr),
