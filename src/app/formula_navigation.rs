@@ -172,26 +172,34 @@ fn destinations(doc: &Document, active: usize, cell: (u32, u32), reverse: bool)
     let visible = |sheet: &Sheet| sheet.visibility.visible() && sheet.chart_sheet_print.is_none();
     if !reverse {
         let source = current.cell(cell.0, cell.1);
-        if !source.is_some_and(|entry| entry.input.starts_with('=')) {
-            let location = crate::formats::internal_cell_link(doc, current, cell)?;
+        let formula = source.filter(|entry| entry.input.starts_with('='));
+        if current.cells_protected() && formula.is_some_and(|entry| entry.style.formula_hidden) {
+            return None;
+        }
+        let location = if formula.is_some() {
+            current.formula_links.get(&cell).cloned()
+        } else {
+            crate::formats::internal_cell_link(doc, current, cell)
+        };
+        let mut seen = std::collections::HashSet::new();
+        if let Some(location) = location {
             let raw = location.strip_prefix('#').unwrap_or(&location);
             let qualified = split_sheet_reference(raw);
             let (scope, reference) = qualified.as_ref().map_or((None, raw), |(sheet, addr)| {
                 (Some(sheet.as_str()), *addr)
             });
-            let (sheet, area) = if let Some(area) = doc.selection_bounds(reference) {
-                (scope.unwrap_or(&current.name).to_owned(), area)
-            } else {
-                links.named(active, scope, reference)?
+            let target = match doc.selection_bounds(reference) {
+                Some(area) => Some((scope.unwrap_or(&current.name).to_owned(), area)),
+                None => links.named(active, scope, reference),
             };
-            let index = sheets.iter().position(|s| visible(s) && sheet_names_match(&sheet, &s.name))?;
-            return Some(vec![(index, area)]);
+            if let Some((sheet, area)) = target
+                && let Some(index) = sheets.iter().position(|s| visible(s) && sheet_names_match(&sheet, &s.name))
+            {
+                seen.insert((index, area));
+                targets.push((index, area));
+            }
         }
-        let formula = source?;
-        if current.cells_protected() && formula.style.formula_hidden {
-            return None;
-        }
-        let mut seen = std::collections::HashSet::new();
+        let Some(formula) = formula else { return Some(targets) };
         visit(&mut links, active, cell, &formula.input, |name, area| {
             let index = match name {
                 None => Some(active),

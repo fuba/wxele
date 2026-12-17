@@ -1886,6 +1886,9 @@ pub(crate) struct XlsHyperlink {
 pub struct Sheet {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) xls_hyperlinks: Vec<XlsHyperlink>,
+    /// Dynamic destinations are results, never persisted worksheet relationships.
+    #[serde(skip)]
+    pub(crate) formula_links: BTreeMap<(u32, u32), String>,
     /// Session-only search filter, independent of the workbook autoFilter.
     #[serde(skip)]
     pub(crate) view_filter: (String, bool),
@@ -2388,6 +2391,7 @@ impl Sheet {
             conditional_rules: vec![],
             unsupported_xls_conditional: false,
             xls_hyperlinks: Vec::new(),
+            formula_links: BTreeMap::new(),
             sheet_protection: None,
             extended_sheet_lock: false,
             allow_cell_formatting: false,
@@ -8216,6 +8220,7 @@ impl Document {
             .then(|| std::sync::Arc::new(self.workbook_normal_font.clone().unwrap_or_default()));
         for sheet in sheets.iter_mut().filter(|_| input.is_none()) {
             sheet.date_system = self.date_system;
+            sheet.formula_links.clear();
             sheet.normal_font.clone_from(&normal_font);
             sheet.filtered_print_rows.clear();
             sheet.saved_filter_bodies.clear();
@@ -8513,6 +8518,15 @@ impl Document {
             );
         }
         for (i, sheet) in sheets.iter_mut().enumerate() {
+            if let Ok(links) = calc.get_links_list(i as u32) {
+                for entry in links {
+                    if entry.dynamic
+                        && let ironcalc_base::types::Link::Internal { location, .. } = entry.link
+                    {
+                        sheet.formula_links.insert((entry.row as u32, entry.column as u32), location);
+                    }
+                }
+            }
             // The calculation engine owns spill placement and collision checks.
             // Keep follower inputs empty so editing the source can resize the result.
             let previous_spills = std::mem::take(&mut sheet.spill_ranges);

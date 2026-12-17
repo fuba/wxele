@@ -38455,6 +38455,40 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn hyperlink_formula_tracks_recalculated_row_and_preserves_precedents() {
+        use crate::formats::xlsx;
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets.push(Sheet::new("月 報"));
+        sheets[0].ensure_cell(1, 1).input = r##"=HYPERLINK("#'月 報'!D"&B1,"明細")"##.into();
+        sheets[0].ensure_cell(1, 2).input = "7".into();
+        app.doc_mut().recalculate();
+        let package = xlsx::write(app.doc()).unwrap();
+        app.tabs[app.active].doc = xlsx::read(package).unwrap();
+        for row in [7, 21] {
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+            sheets[0].ensure_cell(1, 2).input = row.to_string();
+            app.doc_mut().recalculate();
+            app.sync_cell();
+            let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+            assert_eq!(sheets[0].cell(1, 1).unwrap().display, "明細");
+            app.select_cells((1, 1), (1, 1));
+            let _ = app.follow_cell_reference(false);
+            assert_eq!((app.sheet, app.selected), (1, (row, 4)));
+            let _ = app.step_reference(Some(1));
+            assert_eq!((app.sheet, app.selected), (0, (1, 2)));
+            let _ = app.step_reference(None);
+            assert_eq!(app.selected, (1, 1));
+        }
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].ensure_cell(1, 1).input = r#"=HYPERLINK("https://example.org/#A5","外部")"#.into();
+        app.doc_mut().recalculate();
+        let _ = app.follow_cell_reference(false);
+        assert_eq!((app.sheet, app.selected), (0, (1, 1)));
+        assert!(app.reference_trail.is_none());
+    }
+
+    #[test]
     fn internal_link_shortcut_visits_detail_range_and_returns_to_blank_source() {
         use crate::formats::{Element, xlsx};
         let mut app = app();

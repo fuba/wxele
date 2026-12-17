@@ -25,6 +25,10 @@ duplicate_and_edit() {
     xdotool type --delay 100 "$1"
     xdotool key Return
     sleep 0.4
+    if [[ $1 == B14 ]]; then
+        xdotool key ctrl+bracketleft
+        sleep 0.5
+    fi
     xdotool key ctrl+c
     sleep 0.4
     test "$(timeout 3 xclip -selection clipboard -o | tr -d ,)" = "$2"
@@ -59,10 +63,29 @@ with zipfile.ZipFile("examples/見積書.xlsx") as src, zipfile.ZipFile(sys.argv
 <definedName name="Quantity" localSheetId=" 0 ">'見積書'!$C$14</definedName>
 <definedName name="OriginalQuantity">'見積書'!$C$14</definedName>
 </definedNames>""".encode())
+        if path == "xl/worksheets/wxele-sheet1.xml":
+            start = data.index(b'<c r="B14"')
+            end = data.index(b'</c>', start) + 4
+            data = data[:start] + """<c r="B14" s="14" t="str"><f>HYPERLINK("#'見積書'!C14","数量へ")</f><v>数量へ</v></c>""".encode() + data[end:]
         dst.writestr(path, data)
 PY
+    # The printed label should match a plain text cell with the same style.
+    python3 - "$source_book" "$scratch/label.xlsx" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as src, zipfile.ZipFile(sys.argv[2], "x") as dst:
+    for path in src.namelist():
+        data = src.read(path)
+        if path == "xl/worksheets/wxele-sheet1.xml":
+            start = data.index(b'<c r="B14"')
+            end = data.index(b'</c>', start) + 4
+            data = data[:start] + '<c r="B14" s="14" t="inlineStr"><is><t>数量へ</t></is></c>'.encode() + data[end:]
+        dst.writestr(path, data)
+PY
+    "$binary" --render "$source_book" "$scratch/link.png" --print-layout
+    "$binary" --render "$scratch/label.xlsx" "$scratch/label.png" --print-layout
+    cmp "$scratch/link.png" "$scratch/label.png"
     cp "$source_book" "$book"
-    duplicate_and_edit C14 4
+    duplicate_and_edit B14 4
     "$binary" --inspect "$book" > "$scratch/model.json"
     "$binary" --export-print "$book" "$scratch/print.pdf" | grep '^2 pages,'
     python3 - "$book" "$scratch/model.json" <<'PY'
@@ -79,6 +102,9 @@ assert len(sheets) == 2
 for i, title in enumerate(["見積書", "見積書 (2)"]):
     sheet = sheets[i]
     assert sheet["name"] == title
+    link = sheet["cells"]["B14"]
+    assert link["input"] == f"""=HYPERLINK("#'{title}'!C14","数量へ")""", link["input"]
+    assert link["display"] == "数量へ", link
     assert sheet["cells"]["C14"]["value"] == ("4" if not i else "6")
     for key, ref, comment in [("_xlnm.Print_Area","$A$1:$F$29","Area"),
                               ("_xlnm.Print_Titles","$1:$3","表題"),

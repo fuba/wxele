@@ -125,6 +125,19 @@ impl References {
         let mut i = 0;
         while i < ts.len() {
             let t = &ts[i];
+            // Only the opening literal of HYPERLINK's location argument is
+            // a destination. Preserve labels, external URLs and computed suffixes.
+            if !self.is_deleting() && i >= 2 && t.kind == Kind::Opaque
+                && ts[i - 2].kind == Kind::Atom
+                && ts[i - 2].text.eq_ignore_ascii_case("HYPERLINK")
+                && &value[ts[i - 1].start..ts[i - 1].end] == "("
+                && let Some(raw) = t.text.strip_prefix('#')
+                && let Some((sheet, suffix)) = crate::model::split_sheet_reference(raw)
+                && self.is_old(&sheet)
+            {
+                let target = format!("#{}!{suffix}", quote(&self.new)).replace('"', r#""""#);
+                replacements.push((t.start, t.end, format!(r#""{target}""#)));
+            }
             let external = i > 0
                 && ts[i - 1].kind == Kind::Opaque
                 && ts[i - 1].end == t.start
@@ -361,6 +374,19 @@ fn tokens(s: &str) -> Result<Vec<Token>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hyperlink_rename_changes_only_the_local_destination() {
+        let r = References::new(["旧 月".into()].into_iter(), "旧 月", "新'月");
+        assert_eq!(
+            r.formula(r##"=hyperlink( "#'旧 月'!D"&B1,"#'旧 月'!A1")"##).unwrap(),
+            r##"=hyperlink( "#'新''月'!D"&B1,"#'旧 月'!A1")"##,
+        );
+        for input in [r##"=HYPERLINK("https://example.org/#'旧 月'!D2")"##,
+                      r##"=HYPERLINK("#'[book]旧 月'!D2")"##, r##"=IF(A1,"#'旧 月'!D2","")"##] {
+            assert_eq!(r.formula(input).unwrap(), input);
+        }
+    }
+
     #[test]
     fn lexical_references_preserve_literals_external_books_and_structured_fields() {
         let r = References::new(
