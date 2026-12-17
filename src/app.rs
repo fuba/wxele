@@ -1128,7 +1128,7 @@ mod format_editor_tests {
         }
         let mut header = vec![0; 18];
         header[10..14].fill(255);
-        header[14] = 3;
+        header[14] = 5;
         let mut list = vec![0x17, 5, 1];
         for unit in "東京\0大阪".encode_utf16() { list.extend(unit.to_le_bytes()); }
         let mut app = app();
@@ -1136,7 +1136,14 @@ mod format_editor_tests {
         ss[0] = Sheet::new("明細");
         ss[0].xls_validation = vec![header, dv(0x83, 1, &list, &[]),
             dv(1, 2, &[0x1e,1,0], &[0x1e,9,0]),
-            dv(3, 3, &[0x25,0,0,1,0,0,0,0,0], &[])];
+            dv(3, 3, &[0x25,0,0,1,0,0,0,0,0], &[]),
+            // E1:E5 lists $G1:$H1. F1:F5 uses the value two columns to the right.
+            dv(3, 4, &[0x2d,0,0,0,0,6,128,7,128], &[]),
+            dv(1 | (7 << 20), 5, &[0x4c,0,0,2,192], &[])];
+        for (row, label, limit) in [(1,"午前","3"), (2,"午後","8")] {
+            ss[0].ensure_cell(row,7).set_user_input(label.into());
+            ss[0].ensure_cell(row,8).set_user_input(limit.into());
+        }
         ss[0].ensure_cell(1,1).set_user_input("納品先".into());
         app.tabs[0].doc.recalculate();
         let base = std::env::temp_dir().join(format!("wxele-dv-{}", std::process::id()));
@@ -1147,6 +1154,12 @@ mod format_editor_tests {
             app.sync_cell();
             app.select_cells((1,4), (1,4));
             assert_eq!(app.list_choices().unwrap(), ["納品先"]);
+            app.select_cells((1,5), (1,5));
+            assert_eq!(app.list_choices().unwrap(), ["午前","3"]);
+            app.select_cells((2,5), (2,5));
+            assert_eq!(app.list_choices().unwrap(), ["午後","8"]);
+            assert!(app.check_list_value(0,1,6,"7").is_err());
+            assert!(app.check_list_value(0,2,6,"7").is_ok());
             app.select_cells((1,2), (1,2));
             assert_eq!(app.list_choices().unwrap(), ["東京","大阪"]);
             assert!(app.check_list_value(0,1,2,"京都").is_err());

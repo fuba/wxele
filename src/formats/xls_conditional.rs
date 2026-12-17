@@ -158,6 +158,12 @@ fn offset_fits(areas: &[PrintArea], row_delta: i32, col_delta: i32) -> bool {
 }
 
 fn read_operand(bytes: &[u8], areas: &[PrintArea]) -> Option<String> {
+    read_operand_at(bytes, areas, conditional_range_anchor(areas.iter().copied())?)
+}
+
+pub(super) fn read_operand_at(
+    bytes: &[u8], areas: &[PrintArea], (top, left): (u32, u32),
+) -> Option<String> {
     if let [
         opcode @ (0x24 | 0x2c | 0x44 | 0x4c),
         row_low,
@@ -168,7 +174,6 @@ fn read_operand(bytes: &[u8], areas: &[PrintArea]) -> Option<String> {
     ] = bytes
         && rest.iter().all(|&token| token == 0x15)
     {
-        let (top, left) = conditional_range_anchor(areas.iter().copied())?;
         let raw_row = u16::from_le_bytes([*row_low, *row_high]);
         let raw_col = u16::from_le_bytes([*col_low, *col_high]);
         let row_relative = raw_col & 0x8000 != 0;
@@ -206,11 +211,17 @@ fn read_operand(bytes: &[u8], areas: &[PrintArea]) -> Option<String> {
 }
 
 fn write_reference(text: &str, areas: &[PrintArea], out: &mut Vec<u8>) -> Result<bool> {
+    let anchor = conditional_range_anchor(areas.iter().copied())
+        .ok_or("条件付き書式の適用範囲がありません")?;
+    write_reference_at(text, areas, anchor, out)
+}
+
+pub(super) fn write_reference_at(
+    text: &str, areas: &[PrintArea], (top, left): (u32, u32), out: &mut Vec<u8>,
+) -> Result<bool> {
     let Some((row, col, row_relative, col_relative)) = parse_reference(text) else {
         return Ok(false);
     };
-    let (top, left) = conditional_range_anchor(areas.iter().copied())
-        .ok_or("条件付き書式の適用範囲がありません")?;
     let row_delta = if row_relative {
         i32::from(row) - (top as i32 - 1)
     } else {

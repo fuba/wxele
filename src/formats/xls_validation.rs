@@ -35,56 +35,58 @@ fn string(input: &mut &[u8], n: usize) -> Option<String> {
     }
 }
 
-fn absolute(row: u16, col: u16) -> Option<String> {
-    if col > 255 { return None; }
-    Some(format!("${}${}", column_heading(u32::from(col) + 1, false), u32::from(row) + 1))
-}
-
-fn reference(text: &str) -> Option<Vec<u8>> {
-    let (a,c,z,d) = range(text)?;
-    if z > 65536 || d > 256 { return None; }
-    let (a,c,z,d) = ((a-1) as u16,(c-1) as u16,(z-1) as u16,(d-1) as u16);
-    let mut result = Vec::new();
-    if text.eq_ignore_ascii_case(&absolute(a,c)?) {
-        result.push(0x24);
-        result.extend(a.to_le_bytes());
-        result.extend(c.to_le_bytes());
-    } else if text.eq_ignore_ascii_case(&format!("{}:{}", absolute(a,c)?, absolute(z,d)?)) {
-        result.push(0x25);
-        for n in [a,z,c,d] { result.extend(n.to_le_bytes()); }
-    } else {
-        return None;
+// DV offsets follow the first cell of the first range, even when a
+// later range starts above it. Check every range before writing an offset.
+fn reference(text: &str, areas: &[PrintArea], list: bool) -> Option<Vec<u8>> {
+    let &(row, col, _, _) = areas.first()?;
+    let cell = |value: &str| {
+        let mut bytes = Vec::new();
+        super::xls_conditional::write_reference_at(value, areas, (row, col), &mut bytes)
+            .ok()?.then_some(bytes)
+    };
+    if let Some((first, last)) = text.split_once(':') {
+        if !list { return None; }
+        let a = cell(first)?;
+        let b = cell(last)?;
+        let opcode = if a[0] == 0x4c || b[0] == 0x4c { 0x2d } else { 0x25 };
+        return Some(vec![opcode, a[1], a[2], b[1], b[2], a[3], a[4], b[3], b[4]]);
     }
-    Some(result)
+    let mut bytes = cell(text)?;
+    if list { bytes[0] -= 0x20; }
+    Some(bytes)
 }
 
-fn operand(input: &mut &[u8], list: bool) -> Option<String> {
+fn formula_tokens<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
     let n = usize::from(word(input)?);
     word(input)?;
     let (tokens, rest) = input.split_at_checked(n)?;
     *input = rest;
+    Some(tokens)
+}
+
+fn operand(tokens: &[u8], literal: bool, areas: &[PrintArea]) -> Option<String> {
+    let &(row, col, _, _) = areas.first()?;
+    let read = |bytes: &[u8]| super::xls_conditional::read_operand_at(bytes, areas, (row, col));
     match tokens {
         [] => Some(String::new()),
-        [0x17, len, mut_bytes @ ..] if list => {
+        [0x17, len, mut_bytes @ ..] if literal => {
             let mut data = mut_bytes;
             let items = string(&mut data, usize::from(*len))?;
             if !data.is_empty() || items.contains(',') { return None; }
             Some(format!("\"{}\"", items.replace('"', "\"\"").replace('\0', ",")))
         }
-        [0x24 | 0x44 | 0x64, bytes @ ..] if !list && bytes.len() == 4 => {
-            let mut data = bytes;
-            absolute(word(&mut data)?, word(&mut data)?)
+        [op, a, b, c, d] if !literal && matches!(op, 0x24|0x44|0x64|0x2c|0x4c|0x6c) => {
+            read(&[0x24 | (op & 8), *a, *b, *c, *d])
         }
-        [0x25 | 0x45 | 0x65, bytes @ ..] if !list && bytes.len() == 8 => {
-            let mut data = bytes;
-            let (a,z) = (word(&mut data)?, word(&mut data)?);
-            Some(format!("{}:{}", absolute(a, word(&mut data)?)?, absolute(z, word(&mut data)?)?))
+        [op, a, b, z, y, c, d, e, f]
+            if !literal && matches!(op, 0x25|0x45|0x65|0x2d|0x4d|0x6d) =>
+        {
+            let cell = 0x24 | (op & 8);
+            let first = read(&[cell, *a, *b, *c, *d])?;
+            let last = read(&[cell, *z, *y, *e, *f])?;
+            Some(format!("{first}:{last}"))
         }
-        [0x1e, lo, hi] if !list => Some(u16::from_le_bytes([*lo, *hi]).to_string()),
-        [0x1f, bytes @ ..] if !list => {
-            let x = f64::from_le_bytes(bytes.try_into().ok()?);
-            x.is_finite().then(|| x.to_string())
-        }
+        [0x1e | 0x1f, ..] if !literal => read(tokens),
         _ => None,
     }
 }
@@ -114,25 +116,27 @@ fn decode(mut data: &[u8], parent: &Element) -> Option<Element> {
             rule.set(key, &text);
         }
     }
-    for key in ["formula1","formula2"] {
-        let value = operand(&mut data, literal)?;
-        if kind == "list" && !literal && !value.is_empty() && !value.starts_with('$') { return None; }
-        if !value.is_empty() {
-            let mut formula = rule.new_child(key);
-            formula.children.push(Node::Text(value));
-            rule.push(formula);
-        }
-    }
+    let formulas = [formula_tokens(&mut data)?, formula_tokens(&mut data)?];
     let count = word(&mut data)?;
     if !(1..=432).contains(&count) { return None; }
     let mut areas = Vec::new();
+    let mut ranges = Vec::new();
     for _ in 0..count {
         let (a,z,c,d) = (word(&mut data)?,word(&mut data)?,word(&mut data)?,word(&mut data)?);
         if a > z || c > d || d > 255 { return None; }
         let addr = |r: u16, col: u16| address(u32::from(r)+1, u32::from(col)+1);
+        ranges.push((u32::from(a)+1, u32::from(c)+1, u32::from(z)+1, u32::from(d)+1));
         areas.push(format!("{}:{}", addr(a,c), addr(z,d)));
     }
     rule.set("sqref", &areas.join(" "));
+    for (key, tokens) in ["formula1", "formula2"].into_iter().zip(formulas) {
+        let value = operand(tokens, literal, &ranges)?;
+        if value.is_empty() { continue; }
+        if kind == "list" && !literal && range(&value).is_none() { return None; }
+        let mut formula = rule.new_child(key);
+        formula.children.push(Node::Text(value));
+        rule.push(formula);
+    }
     data.is_empty().then_some(rule)
 }
 
@@ -192,13 +196,15 @@ fn encode(rule: &Element) -> Option<Vec<u8>> {
         data.push(1);
         data.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
     }
+    let areas = rule.attr("sqref")?.split_whitespace().map(range).collect::<Option<Vec<_>>>()?;
+    if !(1..=432).contains(&areas.len()) { return None; }
     for key in ["formula1","formula2"] {
         let value = rule.child(key).map(Element::text).unwrap_or_default();
         let value = value.trim().trim_start_matches('=').trim();
         let mut tokens = Vec::new();
         if !value.is_empty() {
-            if value.starts_with('$') {
-                tokens = reference(value)?;
+            if range(value).is_some() {
+                tokens = reference(value, &areas, kind == 3)?;
             } else if literal {
                 let text = value.strip_prefix('"')?.strip_suffix('"')?
                     .replace("\"\"", "\"").replace(',', "\0");
@@ -215,12 +221,8 @@ fn encode(rule: &Element) -> Option<Vec<u8>> {
         data.extend((tokens.len() as u32).to_le_bytes());
         data.extend(tokens);
     }
-    let areas = rule.attr("sqref")?.split_whitespace();
-    let count = areas.clone().count();
-    if !(1..=432).contains(&count) { return None; }
-    data.extend((count as u16).to_le_bytes());
-    for area in areas {
-        let (a,c,z,d) = range(area)?;
+    data.extend((areas.len() as u16).to_le_bytes());
+    for (a,c,z,d) in areas {
         if z > 65536 || d > 256 { return None; }
         for x in [a,z,c,d] { data.extend(((x-1) as u16).to_le_bytes()); }
     }
@@ -260,4 +262,22 @@ pub(super) fn import(doc: &mut Document) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn relative_operands_keep_the_first_anchor_and_check_every_destination() {
+    let areas = [(9, 5, 13, 5), (3, 2, 4, 3)];
+    for (text, bytes) in [
+        ("D8", vec![0x4c, 255, 255, 255, 255]),
+        ("$D8", vec![0x4c, 255, 255, 3, 128]),
+        ("D$8", vec![0x4c, 7, 0, 255, 127]),
+        ("$D$8", vec![0x44, 7, 0, 3, 0]),
+        ("D8:$H$12", vec![0x2d, 255, 255, 11, 0, 255, 255, 7, 0]),
+    ] {
+        assert_eq!(reference(text, &areas, text.contains(':')).unwrap(), bytes);
+        assert_eq!(operand(&bytes, false, &areas).as_deref(), Some(text));
+    }
+    assert!(reference("C9", &areas, false).is_none());
+    assert!(operand(&[0x4c, 0, 0, 254, 255], false, &areas).is_none());
+    assert_eq!(operand(&[0x1e, 5, 0, 0x13], false, &areas).as_deref(), Some("-5"));
 }
