@@ -3425,7 +3425,7 @@ pub(crate) fn paste_range_is_visible(
     visible.range(area.0..=area.2).count() == (area.2 - area.0 + 1) as usize
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ClipboardCell {
     rich_text: Vec<CellTextRun>,
     runs: Vec<PhoneticRun>,
@@ -3441,7 +3441,7 @@ struct ClipboardCell {
     text: Option<ClipboardText>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum ClipboardComplexFill {
     Pattern {
         code: u32,
@@ -3492,6 +3492,7 @@ impl ClipboardComplexFill {
     }
 }
 
+#[derive(Clone)]
 struct ClipboardAlignment {
     horizontal: String,
     vertical: String,
@@ -3676,12 +3677,14 @@ impl ClipboardRubyFont {
     }
 }
 
+#[derive(Clone)]
 struct ClipboardNumber {
     raw: String,
     format: String,
     system: crate::date_format::DateSystem,
 }
 
+#[derive(Clone)]
 struct ClipboardText {
     raw: String,
     format: Option<String>,
@@ -4429,7 +4432,7 @@ pub(crate) fn paste_text_with_html(
     html: Option<&str>,
     visible_rows: Option<&std::collections::BTreeSet<u32>>,
 ) -> Result<PrintArea> {
-    paste_external_cells(doc, index, at, text, html, visible_rows, |_, _, _| None)
+    paste_external_cells(doc, index, at, text, html, visible_rows, None, |_, _, _| None)
 }
 
 // Only infer types for unannotated text supplied by the user. Internal
@@ -4441,6 +4444,7 @@ pub(crate) fn paste_external_cells(
     text: &str,
     html: Option<&str>,
     visible_rows: Option<&std::collections::BTreeSet<u32>>,
+    visible_block: Option<PrintArea>,
     mut infer: impl FnMut(u32, u32, &str) -> Option<(String, String)>,
 ) -> Result<PrintArea> {
     let rows = parse_text(text)?;
@@ -4450,7 +4454,7 @@ pub(crate) fn paste_external_cells(
     let ss = sheets(doc)?;
     let dest = ss.get(index).ok_or("シートがありません")?;
     let merges = merge_ranges(dest)?;
-    if rows.len() == 1
+    if visible_block.is_none() && rows.len() == 1
         && rows[0].len() == 1
         && let Some(m) = merges
             .iter()
@@ -4459,31 +4463,42 @@ pub(crate) fn paste_external_cells(
         at = (m.0, m.1);
     }
     let limits = doc.sheet_cell_limits();
-    let right =
-        at.1.checked_add(rows[0].len() as u32 - 1)
-            .ok_or("貼り付け範囲が範囲外です")?;
-    validate((at.0, at.1, at.0, right), limits)?;
-    let destination_rows: Vec<_> = if let Some(visible) = visible_rows {
-        visible_paste_rows(visible, at.0, limits.0, rows.len())?
+    let height = rows.len();
+    let width = rows[0].len();
+    let (destination_rows, columns) = if let Some(block) = visible_block {
+        visible_destinations(dest, block, limits, visible_rows, height as u32, width as u32)?
     } else {
-        let bottom =
-            at.0.checked_add(rows.len() as u32 - 1)
-                .ok_or("貼り付け範囲が範囲外です")?;
-        validate((at.0, at.1, bottom, right), limits)?;
-        (at.0..=bottom).collect()
+        let right = at.1.checked_add(width as u32 - 1).ok_or("貼り付け範囲が範囲外です")?;
+        validate((at.0, at.1, at.0, right), limits)?;
+        let targets = if let Some(visible) = visible_rows {
+            visible_paste_rows(visible, at.0, limits.0, height)?
+        } else {
+            let bottom = at.0.checked_add(height as u32 - 1).ok_or("貼り付け範囲が範囲外です")?;
+            validate((at.0, at.1, bottom, right), limits)?;
+            (at.0..=bottom).collect()
+        };
+        (targets, (at.1..=right).collect())
     };
-    let area = (at.0, at.1, *destination_rows.last().unwrap(), right);
+    let copies = (destination_rows.len() / height) * (columns.len() / width);
+    if copies > 1 {
+        let bytes = text.len().saturating_add(if imported.is_some() { html.map_or(0, str::len) } else { 0 });
+        let mut budget = MAX_PASTE_INPUT;
+        charge_paste_input(&mut budget, bytes.saturating_mul(copies))?;
+    }
+    let area = (destination_rows[0], columns[0], *destination_rows.last().unwrap(), *columns.last().unwrap());
     if dest.cells_protected() {
         for &row in &destination_rows {
-            for col in at.1..=right {
+            for &col in &columns {
                 dest.check_cell_write(row, col)?;
             }
         }
     }
     let mut replaced_merges = Vec::new();
-    if rows.len() > 1 || rows[0].len() > 1 {
+    if destination_rows.len() > 1 || columns.len() > 1 {
         for (index, &(top, left, bottom, merge_right)) in merges.iter().enumerate() {
-            if at.1 > merge_right || left > right {
+            let x = columns.partition_point(|&col| col < left);
+            let y = columns.partition_point(|&col| col <= merge_right);
+            if x == y {
                 continue;
             }
             let start = destination_rows.partition_point(|&row| row < top);
@@ -4494,7 +4509,7 @@ pub(crate) fn paste_external_cells(
             if imported.is_none() {
                 return Err("複数セルのテキストは結合セルのない範囲に貼り付けてください".into());
             }
-            if left < at.1 || merge_right > right || end - start != (bottom - top + 1) as usize {
+            if y - x != (merge_right - left + 1) as usize || end - start != (bottom - top + 1) as usize {
                 return Err("貼り付け先の結合セル全体を選択してください".into());
             }
             replaced_merges.push(index);
@@ -4514,17 +4529,17 @@ pub(crate) fn paste_external_cells(
             );
         }
         for &(top, left, bottom, right) in &table.merges {
-            let first = destination_rows[top];
-            let last = destination_rows[bottom];
-            if last - first != (bottom - top) as u32 {
-                return Err("結合セルは連続した表示行に貼り付けてください".into());
+            for ys in destination_rows.chunks_exact(height) {
+                for xs in columns.chunks_exact(width) {
+                    if ys[bottom] - ys[top] != (bottom - top) as u32 {
+                        return Err("結合セルは連続した表示行に貼り付けてください".into());
+                    }
+                    if xs[right] - xs[left] != (right - left) as u32 {
+                        return Err("結合セルは連続した表示列に貼り付けてください".into());
+                    }
+                    new_merges.push(rect_text((ys[top], xs[left], ys[bottom], xs[right])));
+                }
             }
-            new_merges.push(rect_text((
-                first,
-                at.1 + left as u32,
-                last,
-                at.1 + right as u32,
-            )));
         }
     }
     let mut legacy_compiler = doc
@@ -4543,9 +4558,11 @@ pub(crate) fn paste_external_cells(
         keep
     });
     sheet.merges.extend(new_merges);
-    for (offset, (row, values)) in destination_rows.into_iter().zip(rows).enumerate() {
-        for (dc, value) in values.into_iter().enumerate() {
-            let col = at.1 + dc as u32;
+    for (dy, row) in destination_rows.into_iter().enumerate() {
+        let offset = dy % height;
+        for (dx, &col) in columns.iter().enumerate() {
+            let dc = dx % width;
+            let value = rows[offset][dc].clone();
             let cell = sheet.ensure_cell(row, col);
             if cell.phonetic_text.is_some() {
                 cell.clear_phonetic();
@@ -4566,7 +4583,11 @@ pub(crate) fn paste_external_cells(
             } = imported
                 .as_mut()
                 .map_or_else(ClipboardCell::default, |table| {
-                    std::mem::take(&mut table.cells[offset][dc])
+                    if copies == 1 {
+                        std::mem::take(&mut table.cells[offset][dc])
+                    } else {
+                        table.cells[offset][dc].clone()
+                    }
                 });
             if let Some(appearance) = appearance {
                 cell.style.font = appearance.font;
@@ -4666,6 +4687,45 @@ pub(crate) fn paste_external_cells(
     *doc = next;
     Ok(area)
 }
+#[test]
+fn external_visible_table_repeats_ruby_and_rejects_a_split_merge_atomically() {
+    let mut source = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut source.content else { unreachable!() };
+    let c = ss[0].ensure_cell(1,1);
+    c.input = "東京".into();
+    c.original_input = Some(c.input.clone());
+    c.style.bold = true;
+    c.phonetic_text = Some("とうきょう".into());
+    c.show_phonetic = true;
+    ss[0].ensure_cell(1,2).input = "42".into();
+    source.recalculate();
+    let mut dest = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut dest.content else { unreachable!() };
+    ss[0].hidden_columns.insert(2);
+    ss[0].hidden_rows.insert(2);
+    ss[0].ensure_cell(1,2).input = "hidden".into();
+    ss[0].merges.push("A2:C2".into());
+    let paste = |doc: &mut Document, source: &Document| {
+        let copy = CopyBuffer::copy(source, 0, (1,1,1,2)).unwrap();
+        paste_external_cells(doc, 0, (1,1), copy.text(), Some(&copy.html("other")),
+            None, Some((1,1,3,3)), |_,_,_| None)
+    };
+    paste(&mut dest, &source).unwrap();
+    let Content::Sheets(ss) = &dest.content else { unreachable!() };
+    assert_eq!(ss[0].merges, ["A2:C2"]);
+    assert_eq!(ss[0].cells["B1"].input, "hidden");
+    for key in ["A1", "A3"] {
+        assert!(ss[0].cells[key].style.bold);
+        assert_eq!(ss[0].cells[key].phonetic_text.as_deref(), Some("とうきょう"));
+    }
+    assert_eq!(ss[0].cells["C3"].value, "42");
+    let Content::Sheets(ss) = &mut source.content else { unreachable!() };
+    ss[0].merges.push("A1:B1".into());
+    let before = serde_json::to_vec(&dest).unwrap();
+    assert!(paste(&mut dest, &source).unwrap_err().contains("連続した表示列"));
+    assert_eq!(serde_json::to_vec(&dest).unwrap(), before);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

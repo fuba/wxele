@@ -5,7 +5,8 @@ set -euo pipefail
 unset WAYLAND_DISPLAY
 scratch=$(mktemp -d)
 app=
-trap 'if [[ -n "$app" ]]; then kill "$app" 2>/dev/null || true; wait "$app" || true; fi; rm -rf -- "$scratch"' EXIT
+source_app=
+trap 'if [[ -n "$source_app" ]]; then kill "$source_app" 2>/dev/null || true; wait "$source_app" || true; fi; if [[ -n "$app" ]]; then kill "$app" 2>/dev/null || true; wait "$app" || true; fi; rm -rf -- "$scratch"' EXIT
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 # Optional third argument: a new directory for cross-platform replay.
 replay=${3:-}
@@ -53,8 +54,21 @@ xdotool windowsize --sync "$window" 960 600
 sleep 1
 if [[ ${2:-} == visible-formulas || ${2:-} == visible-full ]]; then
     # A3:C5 and D3:F5 both omit their middle column and row.
+    if [[ ${WXELE_OTHER_PROCESS:-0} == 1 ]]; then
+        cp "$book" "$scratch/source.xlsx"
+        XDG_CONFIG_HOME="$scratch/other-config" XDG_STATE_HOME="$scratch/other-state" \
+            "$1" --open "$scratch/source.xlsx" &
+        source_app=$!
+        source_window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$source_app")
+        xdotool windowfocus --sync "$source_window"
+        sleep 1
+    fi
     xdotool key --delay 180 ctrl+Home Down Down shift+Right shift+Down alt+semicolon
     xdotool sleep .4 key ctrl+b sleep .5 key ctrl+c sleep .6
+    if [[ -n $source_app ]]; then
+        xdotool windowfocus --sync "$window"
+        sleep .5
+    fi
     xdotool key --delay 180 ctrl+Home Right Right Down Down shift+Right shift+Down alt+semicolon
     if [[ $2 == visible-full ]]; then
         xdotool sleep .5 key ctrl+v
@@ -65,7 +79,7 @@ if [[ ${2:-} == visible-formulas || ${2:-} == visible-full ]]; then
     "$1" --inspect "$book" > "$scratch/formulas"
     xdotool key ctrl+z sleep .6 key ctrl+s sleep 1
     "$1" --inspect "$book" > "$scratch/undo"
-    python3 - "$scratch" "$2" <<'PY'
+    python3 - "$scratch" "$2" "${WXELE_OTHER_PROCESS:-0}" <<'PY'
 import json, sys
 def cells(stage):
     return json.load(open(sys.argv[1] + "/" + stage))["content"]["Sheets"][0]["cells"]
@@ -74,7 +88,9 @@ def inputs(stage):
 original = dict(A3="100", B3="8", C3="10", A4="777", C4="888", D4="123",
                 A5="23", B5="999", C5="=A5*2", E5="456")
 print(inputs("formulas"))
-assert inputs("formulas") == dict(original, D3="100", F3="10", D5="23", F5="=D5*2")
+# A separate process receives the formatted result, not the live expression.
+expected = "46" if sys.argv[3] == "1" else "=D5*2"
+assert inputs("formulas") == dict(original, D3="100", F3="10", D5="23", F5=expected)
 assert cells("formulas")["F5"]["value"] == "46"
 assert inputs("undo") == original
 for cell in ("D3", "F3", "D5", "F5"):
@@ -93,12 +109,17 @@ if [[ ${2:-} == corners || ${2:-} == visible ]]; then
             xdotool sleep .5 key alt+semicolon
         fi
         sleep .6
-        # Pasting a 2x2 matrix into four visible cells is one edit. A normal
-        # paste at each anchor would overwrite the hidden row and column.
-        printf '東京\t大阪\n京都\t神戸' | xclip -selection clipboard -in
+        # Incompatible dimensions must never spill into the hidden gaps.
+        printf '1\t2\t3' | xclip -selection clipboard -in
         xdotool sleep .4 key ctrl+v sleep .8 key ctrl+s sleep .9
         "$1" --inspect "$book" > "$scratch/blocked"
-        xdotool key ctrl+shift+v sleep .8 key ctrl+s sleep .9
+        printf '2024/2/29\t大阪\n京都\t=A3+1' | xclip -selection clipboard -in
+        xdotool sleep .4 key ctrl+v sleep .8 key ctrl+s sleep .9
+        "$1" --inspect "$book" > "$scratch/normal"
+        xdotool key ctrl+z sleep .7 key ctrl+s sleep 1
+        "$1" --inspect "$book" > "$scratch/normal-undo"
+        printf '東京\t大阪\n京都\t神戸' | xclip -selection clipboard -in
+        xdotool sleep .4 key ctrl+shift+v sleep .8 key ctrl+s sleep .9
         "$1" --inspect "$book" > "$scratch/values"
         xdotool key ctrl+z sleep .7 key ctrl+s sleep 1
         "$1" --inspect "$book" > "$scratch/undo"
@@ -108,7 +129,14 @@ def inputs(stage):
     cells = json.load(open(sys.argv[1] + "/" + stage))["content"]["Sheets"][0]["cells"]
     return {k:c["input"] for k,c in cells.items() if c["input"]}
 original = dict(A3="100", B3="8", C3="10", A4="777", C4="888", A5="23", B5="999", C5="=A5*2")
-print("Normal paste", inputs("blocked"))
+from datetime import date
+serial = (date(2024,2,29) - date(1899,12,30)).days
+print("Normal paste", inputs("normal"))
+assert inputs("normal") == dict(original, A3=str(serial), C3="大阪", A5="京都", C5="=A3+1")
+cells = json.load(open(sys.argv[1] + "/normal"))["content"]["Sheets"][0]["cells"]
+assert cells["A3"]["display"] == "2024/02/29", cells["A3"]
+assert cells["C5"]["value"] == str(serial + 1)
+assert inputs("normal-undo") == original
 print("Visible values", inputs("values"))
 assert inputs("blocked") == original == inputs("undo")
 assert inputs("values") == dict(original, A3="東京", C3="大阪", A5="京都", C5="神戸")

@@ -12957,8 +12957,8 @@ mod format_editor_tests {
         let _ = app.update(Message::SelectVisibleCells);
         assert_eq!(app.visible_paste_block(), Some((4,3,6,5)));
         let selection = app.selected_areas();
-        app.paste_sheet("a\tb\nc\td", None);
-        assert!(app.status.contains("非表示"), "{}", app.status);
+        app.paste_sheet("a\tb\tc", None);
+        assert!(app.status.contains("倍数"), "{}", app.status);
         assert!(app.tabs[0].undo.is_empty());
         for action in [Message::PasteCellValues, Message::PasteVisibleValues] {
             let _ = app.update(action);
@@ -51346,6 +51346,11 @@ impl App {
         } else {
             Vec::new()
         };
+        let visible_block = if copied.is_some_and(|(_, _, buffer)| buffer.cut) {
+            None
+        } else {
+            self.visible_paste_block()
+        };
         let mut external = |next: &mut Document, active, filtered: Option<&std::collections::BTreeSet<u32>>| {
             crate::sheet_clipboard::paste_external_cells(
                 next,
@@ -51354,6 +51359,7 @@ impl App {
                 text,
                 html,
                 filtered,
+                visible_block,
                 |row, col, value| {
                     let entry = self.entry_date(self.sheet, row, col, value)?;
                     if !entry.0.starts_with('\'') {
@@ -51365,8 +51371,6 @@ impl App {
         };
         let mut destinations = Vec::new();
         let result = if multi {
-            let visible_block = copied.filter(|(_, _, buffer)| !buffer.cut)
-                .and_then(|_| self.visible_paste_block());
             let staged = self.stage_paste_areas(
                 &mut next, visible_block,
                 |next, selection, active, filtered| {
