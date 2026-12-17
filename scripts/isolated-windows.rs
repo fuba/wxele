@@ -146,7 +146,7 @@ fn private_mode(mode: &str) -> bool {
     if validation_mode(mode) { return true; }
     if matches!(mode, "--form-entry" | "--form-author") { return true; }
     if visible_paste(mode) || chart_columns(mode) || print_breaks(mode) || mode == "--filtered-cut" { return true; }
-    if sort_mode(mode) || matches!(mode, "--word-history" | "--grid-links" | "--stamp") { return true; }
+    if sort_mode(mode) || matches!(mode, "--word-history" | "--word-styles" | "--grid-links" | "--stamp") { return true; }
     resize_mode(mode) || merged_mode(mode) || matches!(mode, "--spill-four" | "--spill-two" | "--spill-price" | "--paste-formats" | "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
 }
 
@@ -861,6 +861,20 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         press(0x28, 0x150);
         press(0x77, 0x42);
         ctrl(0x55, 0x16)
+    } else if mode == "--word-styles" {
+        click(700, 350);
+        if !ctrl(0x24, 0x147) { return false; }
+        for _ in 0..4 { press(0x28, 0x150); }
+        click(460, 68);
+        click(456, 132);
+        click(700, 350);
+        if !ctrl(0x24, 0x147) { return false; }
+        for _ in 0..4 { press(0x28, 0x150); }
+        press(0x23, 0x14f);
+        press(0x0d, 0x1c);
+        press(0x32, 0x03);
+        press(0x33, 0x04);
+        true
     } else if mode == "--word-history" {
         click(700, 350);
         if !ctrl(0x24, 0x147) { return false; }
@@ -1161,7 +1175,7 @@ fn main() -> io::Result<()> {
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--breaks-short|--breaks-tall|--titles-short|--titles-tall|--chart-headers|--chart-plain|--chart-raw|--stamp|--roster-short|--roster-tall|--saved-filter|--cleared-unique|--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--grid-links|--word-history|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--breaks-short|--breaks-tall|--titles-short|--titles-tall|--chart-headers|--chart-plain|--chart-raw|--stamp|--roster-short|--roster-tall|--saved-filter|--cleared-unique|--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--grid-links|--word-styles|--word-history|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };
@@ -1175,7 +1189,7 @@ fn main() -> io::Result<()> {
     env::set_var("ICED_BACKEND", "tiny-skia");
     let image = out.join("view.png");
     let mut command = if editing {
-        let copy = if args[4] == "--word-history" {
+        let copy = if matches!(args[4].as_str(), "--word-history" | "--word-styles") {
             let ext = input.extension().filter(|ext| *ext == "docx" || *ext == "doc")
                 .ok_or_else(|| io::Error::other("Expected Word document"))?;
             out.join("notice").with_extension(ext)
@@ -1191,6 +1205,7 @@ fn main() -> io::Result<()> {
             mode if print_breaks(mode) => r#" --ribbon "ページ レイアウト""#,
             mode if chart_columns(mode) => " --ribbon 挿入",
             "--form-entry" | "--form-author" => " --ribbon 表示",
+            "--word-styles" => " --ribbon 段落の書式",
             "--sheet-wildcard" => " --ribbon 検索と置換",
             mode if validation_mode(mode) || sort_mode(mode) || mode == "--sales-filter-header" => " --ribbon データ",
             "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" => " --preview",

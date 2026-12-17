@@ -257,13 +257,40 @@ def verify_table_charts(run, bundle, output):
 
 def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False, filtered_sort_only=False,
          word_history_only=False, grid_links_only=False, roster_only=False,
-         chart_columns_only=False, print_breaks_only=False, filtered_cut_only=False, visible_paste_only=False, forms_only=False, validation_only=False):
+         chart_columns_only=False, print_breaks_only=False, filtered_cut_only=False, visible_paste_only=False, forms_only=False, validation_only=False, word_styles_only=False):
     output.mkdir()
     def run(source, name, *flags):
         destination = output / name
         subprocess.run([driver, bundle, source, destination, *flags], check=True,
                        stdin=subprocess.DEVNULL, timeout=65)
         return destination
+
+    if word_styles_only:
+        source = bundle / "examples" / "案内状.docx"
+        saved = run(source, "word-styles", "--word-styles") / "notice.docx"
+
+        def paragraphs(path):
+            with zipfile.ZipFile(path) as archive:
+                return ET.fromstring(archive.read("word/document.xml")).findall("./{*}body/{*}p")
+
+        expected = ["".join(p.itertext()) for p in paragraphs(source)]
+        expected.insert(5, "23")
+        ps = paragraphs(saved)
+        actual = ["".join(p.itertext()) for p in ps]
+        assert actual == expected, actual[:7]
+        val = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val"
+        for i, style in [(4, "Heading1"), (5, "Normal")]:
+            prop = ps[i].find("./{*}pPr/{*}pStyle")
+            assert prop is not None and prop.get(val) == style, ET.tostring(ps[i])
+        pdf = saved.with_suffix(".pdf")
+        subprocess.run([bundle / "wxele.exe", "--portable-fonts", "--export-print", saved, pdf],
+                       check=True, stdin=subprocess.DEVNULL, timeout=60)
+        data = pdf.read_bytes()
+        for i in (4, 5):
+            bookmark = b"/Title <FEFF" + actual[i].encode("utf-16-be").hex().upper().encode() + b">"
+            assert (bookmark in data) == (i == 4), actual[i]
+        print("DOCX: named heading, following body style and PDF bookmark verified")
+        return
 
     if validation_only:
         binary = bundle / "wxele.exe"
@@ -635,6 +662,7 @@ if __name__ == "__main__":
     subset.add_argument("--validation-only", action="store_true", help="Create and partially clear dropdown rules")
     subset.add_argument("--forms-only", action="store_true", help="Create protected estimates and fill a protected form")
     subset.add_argument("--grid-links-only", action="store_true", help="Check named links and F8 selection")
+    subset.add_argument("--word-styles-only", action="store_true", help="Check heading and following style")
     subset.add_argument("--word-history-only", action="store_true", help="Only check Word undo and redo")
     subset.add_argument("--visible-paste-only", action="store_true", help="Replay visible selection pastes")
     subset.add_argument("--filtered-cut-only", action="store_true", help="Cut across hidden records")
