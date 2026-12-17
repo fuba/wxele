@@ -135,7 +135,12 @@ pub(super) fn apply(
         }
         additions.push(rule);
     }
+    append(doc, index, additions)
+}
+
+fn append(doc: &mut Document, index: usize, additions: Vec<Element>) -> Result<()> {
     if additions.is_empty() { return Ok(()); }
+    let sheet = &sheets(doc)?[index];
     if doc.is_legacy_xls() && doc.package.is_none() {
         let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
         let dest = &mut ss[index];
@@ -178,4 +183,95 @@ pub(super) fn apply(
         package.put(&part, &root);
     }
     Ok(())
+}
+
+// Call only after checking both sheets for fixed, reference-free rules.
+// Compute occupancy before editing so overlapping moves see the entire
+// source as vacant, regardless of the order of rules in the file.
+pub(super) fn move_fixed(
+    doc: &mut Document, from: usize, to: usize, source: PrintArea, at: (u32, u32),
+) -> Result<()> {
+    let ss = sheets(doc)?;
+    let origin = &ss[from];
+    let Some(mut group) = read(doc, origin)? else { return Ok(()) };
+    let mut occupied = Vec::new();
+    let mut touched = false;
+    for rule in group.elements() {
+        for area in areas(rule)? {
+            touched |= overlaps(area, source);
+            if from == to {
+                occupied.extend(uncovered_print_areas(area, &[source]));
+            }
+        }
+    }
+    if !touched { return Ok(()); }
+    if origin.cells_protected() || ss[to].cells_protected() {
+        return Err("保護中のシートでは入力規則を移動できません".into());
+    }
+    if from != to && let Some(target) = read(doc, &ss[to])? {
+        for rule in target.elements() {
+            occupied.extend(areas(rule)?);
+        }
+    }
+    let legacy = doc.is_legacy_xls() && doc.package.is_none();
+    let mut raw = Vec::new();
+    let mut additions = Vec::new();
+    let mut ordinal = 0;
+    for mut item in std::mem::take(&mut group.children) {
+        if let Node::Element(rule) = &mut item {
+            ordinal += 1;
+            let old = areas(rule)?;
+            let mut remaining = Vec::new();
+            let mut moved = Vec::new();
+            for &area in &old {
+                remaining.extend(uncovered_print_areas(area, &[source]));
+                if let Some((r,c,z,d)) = rules::intersect(area, source) {
+                    let projected = (at.0 + r - source.0, at.1 + c - source.1,
+                                     at.0 + z - source.0, at.1 + d - source.1);
+                    moved.extend(uncovered_print_areas(projected, &occupied));
+                }
+            }
+            let refs = |rects: Vec<_>| compact(rects).into_iter()
+                .map(rect_text).collect::<Vec<_>>().join(" ");
+            if from == to {
+                remaining.extend(moved);
+            } else if !moved.is_empty() {
+                let mut copy = rule.clone();
+                copy.attrs.retain(|(key, _)| !key.contains(':') && key != "xmlns");
+                copy.set("sqref", &refs(moved));
+                additions.push(copy);
+            }
+            if remaining.is_empty() { continue; }
+            if legacy {
+                let data = &origin.xls_validation[ordinal];
+                raw.push(if remaining == old { data.clone() } else {
+                    formats::xls_validation::retarget(data, old.len(), &compact(remaining))
+                        .ok_or("移動後の入力規則が旧 XLS の上限を超えます")?
+                });
+            } else if remaining != old {
+                rule.set("sqref", &refs(remaining));
+            }
+        }
+        group.children.push(item);
+    }
+    if legacy {
+        let mut header = origin.xls_validation[0].clone();
+        header[14..].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+        let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+        if !raw.is_empty() { raw.insert(0, header); }
+        ss[from].xls_validation = raw;
+    } else {
+        let part = origin.source_part.clone().ok_or("シートがありません")?;
+        let package = Arc::make_mut(doc.package.as_mut().ok_or("ブックがありません")?);
+        let mut root = package.get(&part)?;
+        let count = group.elements().count();
+        if count == 0 {
+            root.remove("dataValidations");
+        } else {
+            group.set("count", &count.to_string());
+            formats::xlsx::replace_ordered(&mut root, group);
+        }
+        package.put(&part, &root);
+    }
+    append(doc, to, additions)
 }

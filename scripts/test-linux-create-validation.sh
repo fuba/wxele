@@ -99,6 +99,14 @@ CHECK
     stop_app
     open_book G35
     choose_and_save 208 G35 Osaka
-    echo "$ext list created, partially cleared, copied and reused after $2 insertion and deletion"
+    # A cut must transfer the dropdown, not just its displayed value.
+    open_book G35
+    xdotool key --delay 250 ctrl+x Down Down ctrl+v
+    sleep .8
+    save_changed_workbook "$book"
+    stop_app
+    open_book G37
+    choose_and_save 182 G37 Tokyo
+    echo "$ext list created, partially cleared, copied, moved and reused after $2 insertion and deletion"
 done
 ISOLATED

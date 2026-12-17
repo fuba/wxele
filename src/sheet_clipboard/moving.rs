@@ -3,7 +3,7 @@ use super::*;
 // A fixed destination rule stays in place. The app validates transferred
 // values before committing the move, just as it does for an ordinary paste.
 fn check_validation_move(
-    validations: &formats::Element, on_source: bool, source: PrintArea,
+    validations: &formats::Element,
 ) -> Result<()> {
     for rule in validations.elements() {
         let fixed_number = |node: &formats::Element| {
@@ -23,7 +23,7 @@ fn check_validation_move(
         };
         let sqref = rule.attr("sqref").unwrap_or_default();
         if !independent || sqref.trim().is_empty() || sqref.split_whitespace().any(|part|
-            range(part).is_none_or(|rect| on_source && overlaps(rect, source)))
+            range(part).is_none())
         {
             return Err("入力規則の移動や参照変更が必要なため、切り取りの代わりにコピーしてください".into());
         }
@@ -99,7 +99,7 @@ pub fn move_range_between(
         };
         if doc.package.is_none() && !sheet.xls_validation.is_empty() {
             let rules = formats::xls_validation::rules(sheet, &formats::Element::new("worksheet"))?;
-            check_validation_move(&rules, std::ptr::eq(original, sheet), source)?;
+            check_validation_move(&rules)?;
         }
         if sheet.conditional_rules.iter().any(|rule| {
             !inside_filter || touches_move(&rule.range) || !rule.formulas.is_empty()
@@ -150,7 +150,7 @@ pub fn move_range_between(
                 }
             }
             if let Some(validations) = xml.child("dataValidations") {
-                check_validation_move(validations, std::ptr::eq(original, sheet), source)?;
+                check_validation_move(validations)?;
             }
         }
     }
@@ -341,6 +341,7 @@ pub fn move_range_between(
     }
     move_dynamic_print_settings(doc, &mut next, ss, &formulas)?;
     move_chart_references(&mut next, &formulas)?;
+    validation::move_fixed(&mut next, from, to, source, at)?;
     next.dirty = true;
     *doc = next;
     Ok(destination)

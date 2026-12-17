@@ -277,6 +277,45 @@ mod tests {
     }
 
     #[test]
+    fn cut_moves_partial_rules_across_overlaps_and_sheets() {
+        for ext in ["xls", "xlsx"] {
+            let path = std::env::temp_dir().join(format!("wxele-dv-transfer-{}.{ext}", new_chart_id()));
+            let mut doc = Document::new(Kind::Spreadsheet);
+            let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+            ss.push(Sheet::new("転記先"));
+            ss[0].ensure_cell(2, 1).set_user_input("確認".into());
+            doc.recalculate();
+            formats::save(&mut doc, &path).unwrap();
+            let mut doc = formats::open(&path).unwrap();
+            let list = Draft { first: "確認、確定".into(), ..Draft::default() };
+            doc = list.edit(&doc, 0, &[(1,1,5,1)], false).unwrap();
+            let limit = Draft { kind: 1, first: "1".into(), last: "10".into() };
+            doc = limit.edit(&doc, 1, &[(3,2,3,2)], false).unwrap();
+            crate::sheet_clipboard::move_range(&mut doc, 0, (2,1,3,1), (3,1)).unwrap();
+            crate::sheet_clipboard::move_range_between(&mut doc, 0, 1, (3,1,5,1), (2,2)).unwrap();
+            formats::save(&mut doc, &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let app = App::from_tabs(
+                vec![Tab::new(doc)], 0, String::new(), PathBuf::new(),
+                Some(PathBuf::from("isolated-dv-transfer.png")),
+            );
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            assert_eq!(ss[1].cells["B2"].input, "確認");
+            assert!(app.check_list_value(0,1,1,"別").is_err());
+            for row in 2..=5 {
+                assert!(app.check_list_value(0,row,1,"別").is_ok(), "{ext} A{row}");
+            }
+            for row in [2,4] {
+                assert!(app.check_list_value(1,row,2,"確認").is_ok());
+                assert!(app.check_list_value(1,row,2,"別").is_err(), "{ext} B{row}");
+            }
+            assert!(app.check_list_value(1,3,2,"9").is_ok());
+            assert!(app.check_list_value(1,3,2,"11").is_err());
+        }
+    }
+
+    #[test]
     fn cut_into_fixed_limits_can_retry_after_rejection_and_undo() {
         for ext in ["xls","xlsx"] {
             let path = std::env::temp_dir().join(format!("wxele-dv-cut-{}.{ext}", new_chart_id()));
