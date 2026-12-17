@@ -6282,6 +6282,50 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn disjoint_structure_edits_shift_formulas_and_print_ranges_once() {
+        use crate::sheet_edit::Axis;
+        for axis in [Axis::Row, Axis::Column] {
+            let mut app = app();
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+            ss[0].print.range = "A1:F6".into();
+            for n in 1..=5 {
+                ss[0].ensure_cell(n, n).set_user_input(n.to_string());
+            }
+            ss[0].ensure_cell(6, 6).set_user_input("=E5+1".into());
+            app.doc_mut().recalculate();
+            app.sync_cell();
+            let _ = app.update(Message::GridSelectDimension(axis, 4));
+            let _ = app.update(Message::GridAddDimension(axis, 2));
+            let _ = app.update(Message::GridFinishDimensionDrag(None));
+            let selected = app.selected_areas();
+            let edit = |delete| match axis {
+                Axis::Row => Message::EditRows(delete),
+                Axis::Column => Message::EditColumns(delete),
+            };
+            let _ = app.update(edit(true));
+            assert_eq!(app.tabs[0].undo.len(), 1, "{}", app.status);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            let (result, formula, range, middle) = match axis {
+                Axis::Row => ("F4", "=E3+1", "A1:F4", "C2"),
+                Axis::Column => ("D6", "=C5+1", "A1:D6", "B3"),
+            };
+            assert_eq!(ss[0].cells[middle].input, "3");
+            assert_eq!(ss[0].cells[result].input, formula);
+            assert_eq!(ss[0].print.range, range);
+            let _ = app.update(Message::Undo);
+            assert_eq!(app.selected_areas(), selected);
+            let _ = app.update(edit(false));
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            let (result, formula, range) = match axis {
+                Axis::Row => ("F8", "=E7+1", "A1:F8"),
+                Axis::Column => ("H6", "=G5+1", "A1:H6"),
+            };
+            assert_eq!(ss[0].cells[result].input, formula);
+            assert_eq!(ss[0].print.range, range);
+        }
+    }
+
+    #[test]
     fn undoing_row_edits_restores_the_edited_sheet_and_range() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -47012,6 +47056,7 @@ struct Snapshot {
     word_body_cursor: Option<text_editor::Cursor>,
     word_input_style: Option<Box<Style>>,
     restore_sheet_selection: bool,
+    sheet_extra_areas: Vec<PrintArea>,
     restore_sheet_tab_view: bool,
     sheet_view_offset: Option<(u32, u32)>,
     edited_cell: Option<(u32, u32)>,
@@ -47122,6 +47167,7 @@ impl Tab {
             word_body_cursor: None,
             word_input_style: None,
             restore_sheet_selection: false,
+            sheet_extra_areas: Vec::new(),
             restore_sheet_tab_view: false,
             sheet_view_offset: None,
             edited_cell: None,
@@ -50892,6 +50938,7 @@ impl App {
         {
             snapshot.active_sheet = Some(self.sheet);
             snapshot.restore_sheet_selection = true;
+            snapshot.sheet_extra_areas.clone_from(&self.extra_areas);
             snapshot.sheet_view_offset = Some((self.row_offset, self.col_offset));
         }
     }
@@ -56923,7 +56970,11 @@ impl App {
                     return task;
                 }
                 let (rows, columns) = self.doc().sheet_cell_limits();
-                let (top, left, bottom, right) = self.selected_range();
+                let (top, left, bottom, right) = self.extra_areas.iter().copied()
+                    .find(|&(a, b, z, d)| match axis {
+                        Axis::Row => b == 1 && d == columns && (a..=z).contains(&index),
+                        Axis::Column => a == 1 && z == rows && (b..=d).contains(&index),
+                    }).unwrap_or_else(|| self.selected_range());
                 let (point_in_range, partial) = match axis {
                     Axis::Row => ((index, 1), left != 1 || right != columns),
                     Axis::Column => ((1, index), top != 1 || bottom != rows),
@@ -58412,6 +58463,9 @@ impl App {
                     }
                     if s.restore_sheet_selection {
                         current.restore_sheet_selection = true;
+                        if s.active_sheet == Some(self.sheet) {
+                            current.sheet_extra_areas.clone_from(&self.extra_areas);
+                        }
                         current.active_sheet = s.active_sheet;
                         current.edited_cell = s.edited_cell;
                         current.sheet_view_offset = if s.active_sheet == Some(self.sheet) {
@@ -58538,6 +58592,10 @@ impl App {
                         }
                     }
                     self.sync_cell();
+                    if s.restore_sheet_selection && s.active_sheet == Some(self.sheet) {
+                        self.extra_areas = s.sheet_extra_areas;
+                        self.selection_summary_cache.replace(None);
+                    }
                     if let Content::Sheets(ss) = &self.doc().content
                         && let Some(sheet) = ss.get(self.sheet)
                     {
@@ -60044,6 +60102,12 @@ impl App {
                 self.persist();
             }
             Message::EditRows(_) | Message::EditColumns(_) | Message::InsertWithFormulas(_) => {
+                if self.doc().read_only || self.on_chart_sheet() {
+                    return Task::none();
+                }
+                if let Some(task) = self.rejected_cell_input() {
+                    return task;
+                }
                 self.commit();
                 use crate::sheet_edit::{Action, Axis};
                 let (axis, action) = match message {
@@ -60057,18 +60121,29 @@ impl App {
                     crate::sheet_edit::Axis::Row => (a, z - a + 1),
                     crate::sheet_edit::Axis::Column => (b, d - b + 1),
                 };
+                let (rows, columns) = self.doc().sheet_cell_limits();
+                let multi = !self.extra_areas.is_empty();
+                if multi && self.selected_areas().iter().any(|&(top, left, bottom, right)| {
+                    match axis {
+                        Axis::Row => left != 1 || right != columns || (top == 1 && bottom == rows),
+                        Axis::Column => top != 1 || bottom != rows || (left == 1 && right == columns),
+                    }
+                }) {
+                    self.status = "行全体だけ、または列全体だけを選択してください".into();
+                    return Task::none();
+                }
+                let spans = self.dimension_spans(axis, at, at + count - 1);
                 let mut next = self.doc().clone();
-                match crate::sheet_edit::apply(
-                    &mut next,
-                    self.sheet,
-                    axis,
-                    action,
-                    at,
-                    count,
-                ) {
+                // Later positions are still in the original coordinate system
+                // when we process from the bottom or right edge inward.
+                let result = spans.iter().rev().try_for_each(|&(lo, hi)| {
+                    crate::sheet_edit::apply(&mut next, self.sheet, axis, action, lo, hi - lo + 1)
+                });
+                match result {
                     Ok(()) => {
+                        let start = spans[0].0;
                         if matches!((axis, action), (Axis::Row, Action::InsertFormulas | Action::Delete)) {
-                            estimate::resize_details(self.doc(), &mut next, self.sheet, at);
+                            estimate::resize_details(self.doc(), &mut next, self.sheet, start);
                         }
                         self.checkpoint_sheet_selection();
                         self.tabs[self.active].doc = next;
@@ -60082,6 +60157,11 @@ impl App {
                             "画像の書式" | "図形の書式" | "グラフの書式" | "グラフの系列"
                         ) {
                             self.show_ribbon_tab("セルの書式");
+                        }
+                        if multi {
+                            self.selected = formula_heading_cell(axis, start);
+                            self.end = self.selected;
+                            self.reveal_grid_cell(self.selected);
                         }
                         self.sync_cell();
                         self.persist();

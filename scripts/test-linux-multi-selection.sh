@@ -169,6 +169,28 @@ assert not after.get("B4", {}).get("input")
 print("Disjoint paste and undo passed", mode)
 PY
 done
+# Delete A and C, undo once, and insert before the restored selection.
+xdotool key Escape sleep .4 mousemove --window "$window" 80 143 sleep .3 click 1 sleep .4
+xdotool keydown ctrl sleep .3 mousemove --window "$window" 205 143 sleep .3 click 1 sleep .4 keyup ctrl
+for stage in deleted original inserted reverted; do
+    case $stage in
+        deleted) xdotool key ctrl+minus ;;
+        inserted) xdotool key ctrl+shift+equal ;;
+        *) xdotool key ctrl+z ;;
+    esac
+    xdotool sleep .7 key ctrl+s sleep 1
+    "$1" --inspect "$book" >"$scratch/$stage"
+done
+python3 - "$scratch" <<'PY'
+import json, sys
+def inputs(stage):
+    cells = json.load(open(sys.argv[1] + "/" + stage))["content"]["Sheets"][0]["cells"]
+    return {key: cell["input"] for key, cell in cells.items() if cell["input"]}
+assert inputs("deleted") == {"A3":"8", "B3":"100", "C3":"10"}, inputs("deleted")
+assert inputs("original") == inputs("reverted") == inputs("filled")
+assert inputs("inserted") == {"B3":"=E3+1", "C3":"8", "E3":"=G3+1", "F3":"100", "G3":"10"}, inputs("inserted")
+print("Disjoint delete, undo, insert and formula updates passed")
+PY
 # Independently fit A and C, then hide and restore both in one operation.
 xdotool key Escape sleep .4 mousemove --window "$window" 80 143 sleep .3 click 1 sleep .4
 xdotool keydown ctrl sleep .3 mousemove --window "$window" 205 143 sleep .3 click 1 sleep .4 keyup ctrl
