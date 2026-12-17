@@ -14443,6 +14443,22 @@ mod format_editor_tests {
             fill_grid.fill_target(fill_bounds, empty, (1, 1, 1, 1)).0,
             Some((2, 1, 2, 1)),
         );
+        let (_, x, w) = fill_grid.columns(fill_bounds.width)[0];
+        let (_, y, h) = fill_grid.visible_rows(fill_bounds.height)[0];
+        let (_, x2, w2) = fill_grid.columns(fill_bounds.width)[1];
+        let (_, y2, h2) = fill_grid.visible_rows(fill_bounds.height)[1];
+        for offset in [-1., 0., 1., 2.] {
+            for (press, release, expected) in [
+                (Point::new(x + w / 2., y + h + offset),
+                 Point::new(x2 + w2 / 2., y + h + offset + 2.), (1, 2, 1, 2)),
+                (Point::new(x - offset, y + h / 2.),
+                 Point::new(x - offset - 2., y2 + h2 / 2.), (2, 1, 2, 1)),
+            ] {
+                let grab = fill_grid.frame_grab(fill_bounds, press).unwrap();
+                assert_eq!(fill_grid.range_drag_target(fill_bounds, release, (1,1,1,1), Some(grab)).0,
+                    Some(expected), "{press:?} -> {release:?}");
+            }
+        }
         let mut fill_state = GridState::default();
         let handle = fill_grid.fill_handle(fill_bounds).unwrap();
         let mut short_sheet = sheets[0].clone();
@@ -80320,7 +80336,9 @@ impl Grid<'_> {
             self.sheet.right_to_left,
         );
         let (y, rows) = ui_runtime::grid_drag_edge(point.y, body.y, body.y + body.height, false);
-        let Some(cell) = self.drag_cell_at(Point::new(x, y), bounds) else {
+        let hit = Point::new(x, y);
+        let hit = grab.map_or(hit, |grab| grab.hit_point(hit, point));
+        let Some(cell) = self.drag_cell_at(hit, bounds) else {
             return (None, (rows, columns));
         };
         let (rows, columns) = self.scroll_past_frozen_cells(body, point, cell, (rows, columns));

@@ -4,8 +4,19 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) struct Grab {
     point: Point,
+    inside: Point,
     row: u32,
     column: u32,
+}
+
+impl Grab {
+    // Keep the stationary axis inside the grabbed cell even on the outside
+    // of its stroke. Resolve screen coordinates again after auto-scroll.
+    pub(super) fn hit_point(self, mut hit: Point, pointer: Point) -> Point {
+        if (pointer.x - self.point.x).abs() < 4. { hit.x = self.inside.x; }
+        if (pointer.y - self.point.y).abs() < 4. { hit.y = self.inside.y; }
+        hit
+    }
 }
 
 impl Grid<'_> {
@@ -19,20 +30,24 @@ impl Grid<'_> {
         let rtl = self.sheet.right_to_left;
         // Only actual selection edges are handles, never viewport clipping edges.
         let edge = |items: Vec<(u32, f32, f32)>, lo, hi, pos: f32, reversed| {
-            items.into_iter().find_map(|(index, start, size)| {
-                if index < lo || index > hi || pos < start - 1. || pos >= start + size + 1. {
+            items.into_iter().filter_map(|(index, start, size)| {
+                if index < lo || index > hi || pos < start - 2. || pos > start + size + 2. {
                     return None;
                 }
                 let leading = if reversed { start + size } else { start };
                 let trailing = if reversed { start } else { start + size };
                 let on_edge = (index == lo && (pos - leading).abs() <= 2.)
                     || (index == hi && (pos - trailing).abs() <= 2.);
-                Some((index, on_edge))
-            })
+                let middle = start + size * 0.5;
+                let radius = (size * 0.5 - 1.).max(0.);
+                let inside = pos.clamp(middle - radius, middle + radius);
+                let distance = (start - pos).max(pos - start - size).max(0.);
+                Some((index, on_edge, inside, distance))
+            }).min_by(|a, b| a.3.total_cmp(&b.3).then_with(|| b.0.cmp(&a.0)))
         };
-        let (row, y) = edge(self.visible_rows(bounds.height), top, bottom, point.y, false)?;
-        let (column, x) = edge(self.columns(bounds.width), left, right, point.x, rtl)?;
-        (x || y).then_some(Grab { point, row: row - top, column: column - left })
+        let (row, y, iy, _) = edge(self.visible_rows(bounds.height), top, bottom, point.y, false)?;
+        let (column, x, ix, _) = edge(self.columns(bounds.width), left, right, point.x, rtl)?;
+        (x || y).then_some(Grab { point, inside: Point::new(ix, iy), row: row - top, column: column - left })
     }
 
     pub(super) fn frame_target(&self, source: PrintArea, grab: Grab, cell: (u32,u32), point: Point)

@@ -463,7 +463,8 @@ PY
 fi
 drag "$x" "$y" "$((x+160))" "$y" cancel
 save "$1" cancelled
-drag "$x" "$y" "$((x+160))" "$y"
+# A three-pixel wobble over the bottom stroke must not shift the range down.
+drag "$((x-30))" "$((hy-1))" "$((x+162))" "$((hy+2))"
 save "$1" moved
 xdotool keydown ctrl
 sleep 0.3
