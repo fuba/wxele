@@ -106,32 +106,10 @@ import sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
-read = runpy.run_path("scripts/compare-business-prints.py")["print_pages"]
-stages = ("split", "removed", "restored", "titles", "trailing")
-for stage in stages:
+checks = runpy.run_path("scripts/compare-business-prints.py")
+for stage in checks["BREAK_STAGES"]:
     settings = json.loads((root / f"{stage}.json").read_text())["content"]["Sheets"][0]["print"]
-    repeated = stage in ("titles", "trailing")
-    assert settings["repeat_rows"] == ("2:2,4:4" if repeated else ""), stage
-    assert settings["repeat_columns"] == ("B:B,D:D" if repeated else ""), stage
-    breaks = [4] if stage == "trailing" else [1, 3]
-    assert settings["row_breaks"] == ([] if stage == "removed" else breaks), stage
-    assert settings["column_breaks"] == breaks, stage
-    # Derive each page from the source labels, independent of the layout engine.
-    bands = [[1, 2, 3, 4], [2, 4, 5]] if stage == "trailing" else [
-        [1], [2, 3], [2, 4, 5] if repeated else [4, 5]
-    ]
-    rows = [[1, 2, 3, 4, 5]] if stage == "removed" else bands
-    expected = []
-    for cols in bands:
-        for group in rows:
-            expected.append("".join(
-                letter + (letter if row == 1 else str(row))
-                for row in group for letter in ("ABCDE"[col - 1] for col in cols)
-            ))
-    pages = read(root / f"{stage}.pdf")
-    actual = ["".join(op for op in page if isinstance(op, str)) for page in pages]
-    assert actual == expected, (stage, actual, expected)
-    print(stage, len(pages), "pages verified")
+    checks["verify_break_pages"](settings, root / f"{stage}.pdf", stage)
 PY
     exit 0
 fi

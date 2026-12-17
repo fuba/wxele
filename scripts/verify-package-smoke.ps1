@@ -9,6 +9,7 @@ param(
     [string]$MultiSelectionDirectory,
     [switch]$MultiSelectionEdits,
     [switch]$ChartColumns,
+    [switch]$PrintBreaks,
     [string]$InvoiceDirectory,
     [switch]$RankedSales,
     [switch]$PhoneticSamples,
@@ -157,6 +158,18 @@ if ($SelectionScales -or $SelectionTitles) {
                 Range = if ($sample -eq 'selection.xls') { 'A1:J131' } else { 'E1:G102' }
                 Scale = if ($mode -eq 'titles') { 'actual' } else { $mode }
                 Titles = $mode -eq 'titles'
+            }
+        }
+    }
+}
+if ($PrintBreaks) {
+    if (!$MultiSelectionDirectory) { throw 'Specify -MultiSelectionDirectory for print breaks.' }
+    foreach ($extension in 'xls', 'xlsx') {
+        foreach ($stage in 'split', 'removed', 'restored', 'titles', 'trailing') {
+            $selectionCases["break-$stage.$extension"] = @{
+                File = "$stage.$extension"
+                Directory = Join-Path $MultiSelectionDirectory "break-$extension"
+                SavedScope = $true
             }
         }
     }

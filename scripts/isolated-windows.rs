@@ -130,8 +130,12 @@ fn chart_columns(mode: &str) -> bool {
     matches!(mode, "--chart-headers" | "--chart-plain" | "--chart-raw")
 }
 
+fn print_breaks(mode: &str) -> bool {
+    matches!(mode, "--breaks-short" | "--breaks-tall" | "--titles-short" | "--titles-tall")
+}
+
 fn private_mode(mode: &str) -> bool {
-    if chart_columns(mode) { return true; }
+    if chart_columns(mode) || print_breaks(mode) { return true; }
     if sort_mode(mode) || matches!(mode, "--word-history" | "--grid-links" | "--stamp") { return true; }
     resize_mode(mode) || merged_mode(mode) || matches!(mode, "--spill-four" | "--spill-two" | "--spill-price" | "--paste-formats" | "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
 }
@@ -207,7 +211,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         GetWindowThreadProcessId(w, &mut owner);
         let mut frame = [0; 4];
         let (width, height) = match mode {
-            "--roster-short" => (1280, 720),
+            "--roster-short" | "--breaks-short" | "--titles-short" => (1280, 720),
             "--roster-tall" => (1460, 940),
             _ if sort_mode(mode) => (1280, 850),
             _ if freeze || private_mode(mode) => (1460, 940),
@@ -655,7 +659,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         post(0x202, 0, pos);
         delay(600);
     };
-    let filled = if chart_columns(mode) {
+    let filled = if chart_columns(mode) || print_breaks(mode) {
         let start = if mode == "--chart-plain" { 250 } else { 230 };
         let drag = |x: isize, end: isize, flags| {
             let pos = |x: isize, y: isize| ((y * dpi / 96) << 16) | (x * dpi / 96);
@@ -668,7 +672,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             post(0x202, flags, pos(end, 290));
             delay(400);
         };
-        drag(205, 267, 0);
+        if print_breaks(mode) { click(167, 301); } else { drag(205, 267, 0); }
         if AttachThreadInput(GetCurrentThreadId(), tid, 1) == 0 { return false; }
         let mut keys = [0u8; 256];
         keys[0x11] = 128;
@@ -677,7 +681,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         if ready {
             post(0x100, 0x11, 0x1d0001);
             delay(250);
-            drag(76, 76, 8);
+            if print_breaks(mode) { click(340, 352); } else { drag(76, 76, 8); }
         }
         let cleared = SetKeyboardState([0; 256].as_ptr()) != 0;
         post(0x101, 0x11, 0xc01d0001);
@@ -685,9 +689,28 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         if AttachThreadInput(GetCurrentThreadId(), tid, 0) == 0 || !ready || !cleared {
             return false;
         }
-        click(940, 56);
-        if mode == "--chart-raw" { click(1140, 46); }
-        click(1010, 66);
+        if print_breaks(mode) {
+            // Start from the Linux "removed" fixture (column breaks only).
+            click(151, 119);
+            click(284, 114);
+            click(624, 114);
+            if !ctrl(0x5a, 0x2c) { return false; }
+            click(780, 119);
+            click(151, 119);
+            click(284, 59);
+            click(624, 59);
+            if mode.starts_with("--breaks-") {
+                click(284, 114);
+                click(624, 114);
+                click(425, 379);
+                click(284, 114);
+                click(624, 114);
+            }
+        } else {
+            click(940, 56);
+            if mode == "--chart-raw" { click(1140, 46); }
+            click(1010, 66);
+        }
         true
     } else if mode == "--grid-links" {
         // Resolve the brackets on the application's keyboard layout (JIS or US).
@@ -1010,7 +1033,7 @@ fn main() -> io::Result<()> {
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--chart-headers|--chart-plain|--chart-raw|--stamp|--roster-short|--roster-tall|--saved-filter|--cleared-unique|--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--grid-links|--word-history|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--breaks-short|--breaks-tall|--titles-short|--titles-tall|--chart-headers|--chart-plain|--chart-raw|--stamp|--roster-short|--roster-tall|--saved-filter|--cleared-unique|--merged-entry|--merged-formula|--spill-four|--spill-two|--spill-price|--resize-both|--resize-width|--resize-original|--resize-redo-width|--resize-redo-both|--paste-formats|--layout|--layout-undo|--widths|--heights|--widths-heading|--heights-heading|--fill-hold|--freeze-short|--freeze-hold|--freeze-dynamic|--freeze-print|--sheet-freeze|--sheet-wildcard|--grid-links|--word-history|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };
@@ -1028,7 +1051,7 @@ fn main() -> io::Result<()> {
             let ext = input.extension().filter(|ext| *ext == "docx" || *ext == "doc")
                 .ok_or_else(|| io::Error::other("Expected Word document"))?;
             out.join("notice").with_extension(ext)
-        } else if matches!(args[4].as_str(), "--estimate" | "--stamp") || merged_mode(&args[4]) {
+        } else if print_breaks(&args[4]) || matches!(args[4].as_str(), "--estimate" | "--stamp") || merged_mode(&args[4]) {
             let ext = input.extension().filter(|ext| *ext == "xlsx" || *ext == "xls")
                 .ok_or_else(|| io::Error::other("Expected an XLS or XLSX estimate"))?;
             out.join("estimate").with_extension(ext)
@@ -1037,6 +1060,7 @@ fn main() -> io::Result<()> {
         };
         std::fs::copy(input, &copy)?;
         let tab = match args[4].as_str() {
+            mode if print_breaks(mode) => r#" --ribbon "ページ レイアウト""#,
             mode if chart_columns(mode) => " --ribbon 挿入",
             "--sheet-wildcard" => " --ribbon 検索と置換",
             mode if sort_mode(mode) || mode == "--sales-filter-header" => " --ribbon データ",

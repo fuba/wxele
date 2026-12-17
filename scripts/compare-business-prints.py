@@ -465,6 +465,40 @@ def print_pages(path):
     return result
 
 
+BREAK_STAGES = ("split", "removed", "restored", "titles", "trailing")
+
+
+def break_pages(stage):
+    repeated = stage in ("titles", "trailing")
+    # Derive each page from the source labels, independent of the layout engine.
+    bands = [[1, 2, 3, 4], [2, 4, 5]] if stage == "trailing" else [
+        [1], [2, 3], [2, 4, 5] if repeated else [4, 5]
+    ]
+    rows = [[1, 2, 3, 4, 5]] if stage == "removed" else bands
+    expected = []
+    for cols in bands:
+        for group in rows:
+            expected.append("".join(
+                letter + (letter if row == 1 else str(row))
+                for row in group for letter in ("ABCDE"[col - 1] for col in cols)
+            ))
+    return expected
+
+
+def verify_break_pages(settings, pdf, stage):
+    repeated = stage in ("titles", "trailing")
+    assert settings["repeat_rows"] == ("2:2,4:4" if repeated else ""), stage
+    assert settings["repeat_columns"] == ("B:B,D:D" if repeated else ""), stage
+    breaks = [4] if stage == "trailing" else [1, 3]
+    assert settings["row_breaks"] == ([] if stage == "removed" else breaks), stage
+    assert settings["column_breaks"] == breaks, stage
+    pages = print_pages(pdf)
+    actual = ["".join(op for op in page if isinstance(op, str)) for page in pages]
+    expected = break_pages(stage)
+    assert actual == expected, (stage, actual, expected)
+    print(stage, len(pages), "pages verified")
+
+
 def check_invoice(name, path):
     pages = ["".join(op for op in page if isinstance(op, str)) for page in print_pages(path)]
     if name.endswith("-calculated.xlsx"):
@@ -505,6 +539,9 @@ def main():
     parser.add_argument("--invoices", action="store_true")
     parser.add_argument("--edited-workbooks", action="store_true")
     parser.add_argument("--selection-scales", action="store_true")
+    parser.add_argument("--windows-break-edits", type=Path,
+                        help="Also compare the independent --print-breaks-only Windows saves")
+    parser.add_argument("--print-breaks", action="store_true")
     parser.add_argument("--chart-columns", action="store_true")
     parser.add_argument("--multi-selection", action="store_true")
     parser.add_argument("--multi-selection-edits", action="store_true")
@@ -535,6 +572,10 @@ def main():
     layout_docs = ("returned-docx.docx", "returned-doc.docx")
     sized = ("sized-docx.xlsx", "sized-doc.xlsx")
     selections = {}
+    if args.print_breaks or args.windows_break_edits:
+        for ext in ("xls", "xlsx"):
+            for stage in BREAK_STAGES:
+                selections[f"break-{stage}.{ext}"] = break_pages(stage)
     if args.chart_columns:
         cells = "地域売上利益東京9991214台北2123서울3133"
         for mode in ("headers", "raw", "plain"):
@@ -617,6 +658,14 @@ def main():
             index = next((n for n, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), min(len(a),len(b)))
             failures.append(f"{name}: command {index} differs: {a[index:index+1]} vs {b[index:index+1]}")
             continue
+        if args.windows_break_edits and name.startswith(("break-titles.", "break-trailing.")):
+            stage, ext = name.removeprefix("break-").split(".")
+            for size in ("short", "tall"):
+                folder = args.windows_break_edits / f"{stage}-{size}-{ext}"
+                if list(commands(folder / "estimate.pdf")) != a:
+                    failures.append(f"{folder}: Windows ribbon output differs")
+                else:
+                    print(f"{folder.name}: independent Windows edit matches")
         if args.ime_edits and name in formats and not has_ime_edit(name, a):
             failures.append(f"{name}: missing printed IME edit")
         if name in selections:

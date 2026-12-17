@@ -257,13 +257,31 @@ def verify_table_charts(run, bundle, output):
 
 def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False, filtered_sort_only=False,
          word_history_only=False, grid_links_only=False, roster_only=False,
-         chart_columns_only=False):
+         chart_columns_only=False, print_breaks_only=False):
     output.mkdir()
     def run(source, name, *flags):
         destination = output / name
         subprocess.run([driver, bundle, source, destination, *flags], check=True,
                        stdin=subprocess.DEVNULL, timeout=65)
         return destination
+
+    if print_breaks_only:
+        checks = runpy.run_path(str(Path(__file__).with_name("compare-business-prints.py")))
+        binary = bundle / "wxele.exe"
+        for ext in ("xlsx", "xls"):
+            source = fixtures / f"break-{ext}" / f"removed.{ext}"
+            for size in ("short", "tall"):
+                for mode, stage in (("titles", "titles"), ("breaks", "trailing")):
+                    folder = run(source, f"{stage}-{size}-{ext}", f"--{mode}-{size}")
+                    saved = folder / f"estimate.{ext}"
+                    data = subprocess.check_output([binary, "--portable-fonts", "--inspect", saved],
+                                                   stdin=subprocess.DEVNULL, timeout=60)
+                    settings = json.loads(data)["content"]["Sheets"][0]["print"]
+                    pdf = saved.with_suffix(".pdf")
+                    subprocess.run([binary, "--portable-fonts", "--export-print", saved, pdf, "--locale", "ja-JP"],
+                                   check=True, stdin=subprocess.DEVNULL, timeout=60)
+                    checks["verify_break_pages"](settings, pdf, stage)
+        return
 
     if chart_columns_only:
         source = output / "columns.xlsx"
@@ -514,6 +532,7 @@ if __name__ == "__main__":
     for arg in ("driver", "bundle", "fixtures", "output"):
         parser.add_argument(arg, type=Path)
     subset = parser.add_mutually_exclusive_group()
+    subset.add_argument("--print-breaks-only", action="store_true", help="Use Linux break-xls and break-xlsx fixtures")
     subset.add_argument("--chart-columns-only", action="store_true", help="Check Ctrl-drag chart sources and legends")
     subset.add_argument("--roster-only", action="store_true", help="Check phonetic sorting in both ribbon layouts")
     subset.add_argument("--grid-links-only", action="store_true", help="Check named links and F8 selection")

@@ -89,6 +89,9 @@
 
 ### 2026-12-17 の配布版検証
 
+- e699975b の Windows・Linux x64 配布版で PDF 89件の描画命令と印刷プレビュー PNG 281枚が一致。Linux 仮想画面で XLS・XLSX の改ページと繰り返し見出しを5段階で設定し、各保存結果を両版で検査。さらに Windows の隔離環境（125%、1280×720 と 1460×940）で行改ページを解除した状態から、設定・取り消し・リボン切り替え・見出し指定を行い、区切り直し前後の8件も Linux と印刷命令が一致。macOS と実機印刷は対象外です。
+- 再現には 0.3 の `breaks` の出力先を `books/break-xlsx` と `books/break-xls` にし、下記配布版検査に `-PrintBreaks` と `--print-breaks` を追加。Windows の `scripts/test-windows-isolated.py` では入力フォルダーに `books` を指定して `--print-breaks-only` で実行し、比較時に `--windows-break-edits Windows操作の出力先` を追加します。
+
 - bf7e5e3b の Windows・Linux x64 配布版で同梱フォントを使い、PDF 79件の描画命令とプレビュー PNG 213枚が一致。Linux の仮想画面で作成した離れた列の棒グラフ3件を含みます。両版で系列数、項目・値の範囲、見出しセルと系列名を検査し、印刷した項目名・凡例・ページ区切りも照合しました。Windows の GUI 操作、実機プリンター、macOS の検証は含みません。
 - 再現時は `headers`、`raw`、`plain` の各モードで上記スクリプトの出力先をそれぞれ `books/chart-headers`、`books/chart-raw`、`books/chart-plain` にします。下記の複数範囲の検証に `verify-package-smoke.ps1 -ChartColumns` と `compare-business-prints.py --chart-columns` を追加します。
 
