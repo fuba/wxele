@@ -505,6 +505,7 @@ def main():
     parser.add_argument("--invoices", action="store_true")
     parser.add_argument("--edited-workbooks", action="store_true")
     parser.add_argument("--selection-scales", action="store_true")
+    parser.add_argument("--chart-columns", action="store_true")
     parser.add_argument("--multi-selection", action="store_true")
     parser.add_argument("--multi-selection-edits", action="store_true")
     parser.add_argument("--selection-titles", action="store_true")
@@ -534,6 +535,13 @@ def main():
     layout_docs = ("returned-docx.docx", "returned-doc.docx")
     sized = ("sized-docx.xlsx", "sized-doc.xlsx")
     selections = {}
+    if args.chart_columns:
+        cells = "地域売上利益東京9991214台北2123서울3133"
+        for mode in ("headers", "raw", "plain"):
+            categories = "地域東京台北서울" if mode == "raw" else "東京台北서울"
+            legend = "売上利益" if mode == "headers" else "系列1系列2"
+            chart = f"051015202530{categories}{legend}グラフ"
+            selections[f"chart-{mode}.xlsx"] = [cells + chart, chart]
     if args.multi_selection or args.multi_selection_edits:
         # A3:E3 after copy, delete, Ctrl+Enter, column resize and row resize.
         selections["multi-result.xlsx"] = ["10081010010"]

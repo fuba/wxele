@@ -8,6 +8,7 @@ param(
     [string]$EditedWorkbooks,
     [string]$MultiSelectionDirectory,
     [switch]$MultiSelectionEdits,
+    [switch]$ChartColumns,
     [string]$InvoiceDirectory,
     [switch]$RankedSales,
     [switch]$PhoneticSamples,
@@ -160,6 +161,16 @@ if ($SelectionScales -or $SelectionTitles) {
         }
     }
 }
+if ($ChartColumns) {
+    if (!$MultiSelectionDirectory) { throw 'Specify -MultiSelectionDirectory for chart columns.' }
+    foreach ($mode in 'headers', 'plain', 'raw') {
+        $selectionCases["chart-$mode.xlsx"] = @{
+            File = 'saved-result.xlsx'
+            Directory = Join-Path $MultiSelectionDirectory "chart-$mode"
+            ChartMode = $mode
+        }
+    }
+}
 if ($MultiSelectionEdits -and !$MultiSelectionDirectory) {
     throw 'Specify -MultiSelectionDirectory for multi-selection edits.'
 }
@@ -252,7 +263,23 @@ foreach ($name in $selectionCases.Keys) {
     $directory = $case.Directory ?? $EditedWorkbooks
     $source = (Get-Item -LiteralPath (Join-Path $directory $case.File)).FullName
     $before = (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash
-    if ($case.Directory -and !$case.SavedScope) {
+    if ($case.ChartMode) {
+        $book = Invoke-PackagedWxele @('--inspect', $source) | ConvertFrom-Json -AsHashtable
+        $charts = $book.content.Sheets[0].charts
+        if ($charts.Count -ne 1 -or $charts[0].series.Count -ne 2) {
+            throw "Expected a single chart with two series in $name"
+        }
+        $first = if ($case.ChartMode -eq 'raw') { 1 } else { 2 }
+        foreach ($index in 0, 1) {
+            $series = $charts[0].series[$index]
+            $column = @('C', 'D')[$index]
+            $title = if ($case.ChartMode -eq 'headers') { @('売上', '利益')[$index] } else { "系列$($index + 1)" }
+            $cell = if ($case.ChartMode -eq 'headers') { "${column}1" } else { '' }
+            if ($series.range -cne "A${first}:${column}4" -or $series.name -cne $title -or [string]$series.name_cell -cne $cell) {
+                throw "Unexpected series $index in $name"
+            }
+        }
+    } elseif ($case.Directory -and !$case.SavedScope) {
         $book = Invoke-PackagedWxele @('--inspect', $source) | ConvertFrom-Json -AsHashtable
         $sheet = $book.content.Sheets[0]
         $cells = $sheet.cells
