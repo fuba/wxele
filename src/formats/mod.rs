@@ -75,6 +75,7 @@ mod xls_formula;
 pub(crate) use xls_formula::Compiler as XlsFormulaCompiler;
 mod xls_merges;
 mod xls_links;
+pub(crate) use xls_links::internal_cell_link;
 mod xls_notes;
 mod xls_number_formats;
 mod xls_print;

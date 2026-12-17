@@ -38455,6 +38455,35 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn internal_link_shortcut_visits_detail_range_and_returns_to_blank_source() {
+        use crate::formats::{Element, xlsx};
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets.push(Sheet::new("月'報"));
+        let mut package = xlsx::write(app.doc()).unwrap();
+        let part = "xl/worksheets/wxele-sheet1.xml";
+        let mut root = package.get(part).unwrap();
+        let mut links = Element::new("hyperlinks");
+        links.push(Element::new("hyperlink").with("ref", "A2:B3")
+            .with("location", "'月''報'!$C$4:$D$8"));
+        links.push(Element::new("hyperlink").with("ref", "C3")
+            .with("location", "A9").with("r:id", "rId99"));
+        root.push(links);
+        package.put(part, &root);
+        app.tabs[app.active].doc = xlsx::read(package).unwrap();
+        app.sync_cell();
+        let jump = || Message::Key(keyboard::Key::Character("[".into()), keyboard::Modifiers::COMMAND);
+        app.select_cells((3, 2), (3, 2));
+        let _ = app.update(jump());
+        assert_eq!((app.sheet, app.selected_range()), (1, (4, 3, 8, 4)));
+        let _ = app.step_reference(None);
+        assert_eq!((app.sheet, app.selected), (0, (3, 2)));
+        app.select_cells((3, 3), (3, 3));
+        let _ = app.update(jump());
+        assert_eq!((app.sheet, app.selected), (0, (3, 3)));
+    }
+
+    #[test]
     fn reference_trail_cycles_unique_links_across_sheets_and_restores_anchor() {
         use keyboard::{Key, Modifiers};
         let mut app = app();

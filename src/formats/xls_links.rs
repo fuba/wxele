@@ -229,6 +229,26 @@ fn string(input: &mut &[u8]) -> Option<String> {
     terminated(input.split_off(..bytes)?)
 }
 
+// Read the current package only on demand. A relationship may point to a
+// different workbook whose fragment happens to match a local sheet.
+pub(crate) fn internal_cell_link(
+    doc: &crate::model::Document, sheet: &Sheet, cell: (u32, u32),
+) -> Option<String> {
+    let contains = |(r, c, z, d)| (r..=z).contains(&cell.0) && (c..=d).contains(&cell.1);
+    if let Some(source) = sheet.xls_hyperlinks.iter().find(|link| contains(link.area)) {
+        let fields = decode(source)?;
+        return if fields.target.is_none() { fields.location } else { None };
+    }
+    let root = doc.package.as_ref()?.get(sheet.source_part.as_deref()?).ok()?;
+    let ns = root.namespace_uri()?;
+    let link = root.child_ns("hyperlinks", ns)?.elements().find(|link| {
+        link.local() == "hyperlink" && link.namespace_uri() == Some(ns)
+            && link.attr("ref").and_then(|s| doc.selection_bounds(s)).is_some_and(contains)
+    })?;
+    if link.attr("r:id").is_some() { return None; }
+    Some(crate::header_footer::decode_xml_text(link.attr("location")?).to_string())
+}
+
 fn decode(link: &XlsHyperlink) -> Option<Fields> {
     let mut full = Vec::new();
     let mut input = if link.continuation.is_empty() {
@@ -392,6 +412,9 @@ mod conversion {
         append(&mut body, "mailto:sales@example.org");
         sheet.xls_hyperlinks.push(link(3, 0x103, &body));
 
+        let crate::model::Content::Sheets(sheets) = &doc.content else { unreachable!() };
+        assert_eq!(internal_cell_link(&doc, &sheets[0], (1, 1)).as_deref(), Some("'Sheet1'!C7"));
+        assert_eq!(internal_cell_link(&doc, &sheets[0], (2, 2)), None);
         let path = std::env::temp_dir().join(format!("wxele-links-{}.xls", new_chart_id()));
         let output = path.with_extension("xlsx");
         formats::save(&mut doc, &path).unwrap();
