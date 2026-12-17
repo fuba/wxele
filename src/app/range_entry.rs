@@ -371,31 +371,33 @@ impl App {
 
     // Return true when protection owns Tab, even when no other input exists.
     // Never fall through to table expansion or a locked adjacent cell.
-    pub(super) fn protected_tab(&mut self, backwards: bool) -> bool {
+    pub(super) fn protected_entry(&mut self, direction: (i32, i32)) -> bool {
         let Content::Sheets(sheets) = &self.doc().content else { return false };
         let sheet = &sheets[self.sheet];
-        if !sheet.cells_protected() {
-            return false;
-        }
+        if !sheet.cells_protected() { return false; }
         let selected = self.entry_area.unwrap_or_else(|| self.selected_range());
         let (r, c) = self.selected;
-        let within = (selected.0 != selected.2 || selected.1 != selected.3)
+        let multiple = !self.extra_areas.is_empty();
+        let within = !multiple && (selected.0 != selected.2 || selected.1 != selected.3)
             && sheet.merged_area_at(r, c) != Some(selected);
         let limits = self.doc().sheet_cell_limits();
-        let bounds = if within { selected } else { (1, 1, limits.0, limits.1) };
-        let visible = self.filtered_sheet_rows(sheet);
-        let Some(next) = unlocked_tab_target(sheet, bounds, self.selected, backwards, visible.as_deref()) else {
-            self.status = "ほかに入力できる表示セルがありません".into();
-            self.sync_cell();
-            self.entry_area = within.then_some(selected);
-            return true;
+        let areas = if multiple {
+            self.selected_areas()
+        } else if within {
+            vec![selected]
+        } else {
+            vec![(1, 1, limits.0, limits.1)]
         };
-        self.reveal_grid_cell(next);
-        self.selected = next;
-        if !within {
-            self.end = next;
+        let visible = self.filtered_sheet_rows(sheet);
+        if let Some(next) = unlocked_entry_target(sheet, &areas, self.selected, direction, visible.as_deref()) {
+            self.reveal_grid_cell(next);
+            self.selected = next;
+        } else {
+            self.status = "ほかに入力できる表示セルがありません".into();
         }
+        if !within { self.end = self.selected; }
         self.sync_cell();
+        if multiple { self.extra_areas = areas; }
         self.entry_area = within.then_some(selected);
         true
     }
@@ -480,73 +482,97 @@ impl App {
     }
 }
 
-fn unlocked_tab_target(
+// Enter sorts by column then row, Tab by row then column. Rank candidates
+// relative to the cursor so overlapping selections never duplicate a stop.
+fn unlocked_entry_target(
     sheet: &Sheet,
-    (top, left, bottom, right): PrintArea,
-    (row, col): (u32, u32),
-    backwards: bool,
+    areas: &[PrintArea],
+    current: (u32, u32),
+    (dy, dx): (i32, i32),
     filtered: Option<&std::collections::BTreeSet<u32>>,
 ) -> Option<(u32, u32)> {
-    use std::collections::BTreeMap;
-    if !(top..=bottom).contains(&row) || !(left..=right).contains(&col) {
-        return None;
-    }
-    let shown = |r: u32| filtered.is_none_or(|set| set.contains(&r))
-        && !sheet.filtered_print_rows.contains(&r) && sheet.row_height(r) > 0.;
-    let mut inputs = BTreeMap::<u32, Vec<u32>>::new();
-    for (address, cell) in &sheet.cells {
-        if cell.style.unlocked && let Some((r, c)) = parse_address(address)
-            && (top..=bottom).contains(&r) && (left..=right).contains(&c)
-        {
-            inputs.entry(r).or_default().push(c);
-        }
-    }
-    for (&r, style) in sheet.row_styles.range(top..=bottom) {
-        if style.unlocked {
-            inputs.entry(r).or_default();
-        }
-    }
-    let columns: Vec<_> = sheet.column_styles.range(left..=right)
-        .filter_map(|(&c, style)| (style.unlocked && sheet.column_width(c) > 0.).then_some(c))
-        .collect();
-    let next_in_row = |r: u32, lo: u32, hi: u32| {
-        if lo > hi || !shown(r) {
-            return None;
-        }
-        let valid = |&c: &u32| sheet.column_width(c) > 0.
-            && sheet.cell_style(r, c).is_some_and(|style| style.unlocked)
-            && sheet.merged_area_at(r, c).is_none_or(|(a, b, _, _)| (a, b) == (r, c));
-        let mut range = lo..=hi;
-        let target = if sheet.row_styles.get(&r).is_some_and(|style| style.unlocked) {
-            if backwards { range.rfind(valid) } else { range.find(valid) }
-        } else {
-            let candidates = inputs.get(&r).into_iter().flatten().chain(&columns)
-                .copied().filter(|c| range.contains(c)).filter(valid);
-            if backwards { candidates.max() } else { candidates.min() }
-        };
-        target.map(|c| (r, c))
+    let backwards = dy < 0 || dx < 0;
+    let order = |(r, c)| {
+        let (a, b) = if dy != 0 { (c, r) } else { (r, c) };
+        if backwards { (u32::MAX - a, u32::MAX - b) } else { (a, b) }
     };
-    for wrap in [false, true] {
-        let (a, b) = if backwards == wrap { (row, bottom) } else { (top, row) };
-        let mut rows: Box<dyn DoubleEndedIterator<Item = u32> + '_> = if columns.is_empty() {
-            Box::new(inputs.range(a..=b).map(|(&r, _)| r))
-        } else if let Some(set) = filtered {
-            Box::new(set.range(a..=b).copied())
-        } else if sheet.has_sparse_visible_rows() {
-            Box::new(sheet.heights.range(a..=b).map(|(&r, _)| r))
-        } else {
-            Box::new(a..=b)
-        };
-        let visit = |r| {
-            if r != row { next_in_row(r, left, right) }
-            else if backwards == wrap { next_in_row(r, col + 1, right) }
-            else { next_in_row(r, left, col - 1) }
-        };
-        if let Some(cell) = if backwards { rows.rev().find_map(visit) } else { rows.find_map(visit) } {
-            return Some(cell);
+    let rank = |pos| (order(pos) < order(current), order(pos));
+    let row_visible = |r| filtered.is_none_or(|rows| rows.contains(&r))
+        && !sheet.filtered_print_rows.contains(&r) && sheet.row_height(r) > 0.;
+    let valid = |(r, c)| (r, c) != current && row_visible(r) && sheet.column_width(c) > 0.
+        && sheet.cell_style(r, c).is_some_and(|style| style.unlocked)
+        && sheet.merged_area_at(r, c).is_none_or(|(a, b, _, _)| (a, b) == (r, c));
+    let mut best = None;
+    let mut offer = |pos| {
+        if best.is_none_or(|old| rank(pos) < rank(old)) { best = Some(pos); }
+    };
+    for (address, cell) in &sheet.cells {
+        if cell.style.unlocked && let Some(pos @ (r, c)) = parse_address(address)
+            && areas.iter().any(|&(a,b,z,d)| (a..=z).contains(&r) && (b..=d).contains(&c))
+            && valid(pos)
+        {
+            offer(pos);
         }
     }
-    None
+
+    // Blank input fields can inherit an entire row or column. Along each
+    // line the navigation order is monotone except where it wraps at the
+    // cursor. Inspect just the first eligible field on either side.
+    let mut line = |column: bool, fixed: u32, start: u32, end: u32| {
+        let pivot = if column { current.0 } else { current.1 };
+        let pos = |n| if column { (n, fixed) } else { (fixed, n) };
+        // At the same row (Tab) or column (Enter) the other coordinate
+        // decides whether the field precedes the cursor. Check it separately.
+        if (start..=end).contains(&pivot) && valid(pos(pivot)) { offer(pos(pivot)); }
+        for (lo, hi) in [(start, end.min(pivot - 1)), (start.max(pivot + 1), end)] {
+            if lo > hi { continue; }
+            let mut indices: Box<dyn DoubleEndedIterator<Item = u32> + '_> = if !column {
+                Box::new(lo..=hi)
+            } else if let Some(rows) = filtered {
+                Box::new(rows.range(lo..=hi).copied())
+            } else if sheet.has_sparse_visible_rows() {
+                Box::new(sheet.heights.range(lo..=hi).map(|(&r, _)| r))
+            } else {
+                Box::new(lo..=hi)
+            };
+            let eligible = |&n: &u32| valid(pos(n));
+            let next = if backwards { indices.rfind(eligible) } else { indices.find(eligible) };
+            if let Some(n) = next { offer(pos(n)); }
+        }
+    };
+    for &(top, left, bottom, right) in areas {
+        for (&r, style) in sheet.row_styles.range(top..=bottom) {
+            if style.unlocked && row_visible(r) { line(false, r, left, right); }
+        }
+        for (&c, style) in sheet.column_styles.range(left..=right) {
+            if style.unlocked && sheet.column_width(c) > 0. { line(true, c, top, bottom); }
+        }
+    }
+    best
+}
+
+#[test]
+fn protected_entry_matches_visible_fields_for_both_axes_and_directions() {
+    let mut sheet = Sheet::new("明細");
+    sheet.sheet_protection = Some([1, 1, 1, 0]);
+    for c in [2, 4] { sheet.column_styles.entry(c).or_default().unlocked = true; }
+    for r in [2, 5] { sheet.row_styles.entry(r).or_default().unlocked = true; }
+    sheet.ensure_cell(3, 1).style.unlocked = true;
+    sheet.ensure_cell(2, 4).style.unlocked = false;
+    sheet.row_styles.entry(4).or_default().unlocked = false;
+    sheet.hidden_columns.insert(3);
+    let filter = [1, 2, 3, 4, 5].into_iter().collect();
+    let areas = [(1, 1, 6, 2), (2, 2, 5, 5)];
+    for direction in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        let mut fields = vec![(1,2), (2,1), (2,2), (2,5), (3,1), (3,2), (3,4),
+                              (5,1), (5,2), (5,4), (5,5)];
+        if direction.0 != 0 { fields.sort_by_key(|&(r,c)| (c,r)); }
+        if direction.0 < 0 || direction.1 < 0 { fields.reverse(); }
+        for (i, &pos) in fields.iter().enumerate() {
+            assert_eq!(unlocked_entry_target(&sheet, &areas, pos, direction, Some(&filter)),
+                Some(fields[(i + 1) % fields.len()]), "{direction:?} from {pos:?}");
+        }
+    }
 }
 
 struct TableAppend {

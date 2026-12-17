@@ -36610,6 +36610,53 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn protected_enter_and_tab_keep_disjoint_input_fields_and_skip_locked_gaps() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].sheet_protection = Some([1, 1, 1, 0]);
+        for (r, c) in [(1,1), (1,2), (1,3), (2,3), (3,1), (3,3), (4,1), (4,3)] {
+            ss[0].ensure_cell(r,c).style.unlocked = true;
+        }
+        ss[0].hidden_rows.insert(3);
+        app.select_cells((1,1), (4,1));
+        app.add_grid_area((1,3), (4,3));
+        let areas = app.selected_areas();
+        let tab = |backwards| Message::CommitCellAcross { backwards, focused: true };
+        app.cell_input = "42".into();
+        for (message, expected) in [
+            (Message::Commit, (2,3)), (Message::Commit, (4,3)),
+            (Message::Commit, (1,1)), (Message::CommitUp, (4,3)),
+            (tab(true), (4,1)), (tab(false), (4,3)), (tab(false), (1,1)),
+        ] {
+            let _ = app.update(message);
+            assert_eq!(app.selected, expected);
+            assert_eq!(app.selected_areas(), areas);
+        }
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["C1"].input, "42");
+    }
+
+    #[test]
+    fn protected_column_entry_traverses_blank_rows_and_explicit_exceptions() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        let sheet = &mut ss[0];
+        sheet.sheet_protection = Some([1, 1, 1, 0]);
+        sheet.column_styles.entry(2).or_default().unlocked = true;
+        sheet.ensure_cell(2, 2).style.unlocked = false;
+        sheet.filtered_print_rows.insert(3);
+        sheet.merges.push("A4:B4".into());
+        app.select_cells((1,2), (7,2));
+        for (message, expected) in [
+            (Message::Commit, (5,2)), (Message::CommitUp, (1,2)),
+            (Message::CommitUp, (7,2)), (Message::Commit, (1,2)),
+        ] {
+            let _ = app.update(message);
+            assert_eq!(app.selected, expected);
+        }
+    }
+
+    #[test]
     fn protected_tab_wraps_between_visible_inputs_and_respects_selection() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
@@ -58938,7 +58985,7 @@ impl App {
                         iced::advanced::widget::operation::focusable::unfocus(),
                     );
                 }
-                if direction.1 != 0 && self.protected_tab(direction.1 < 0) {
+                if self.protected_entry(direction) {
                     self.grid_quick_entry = true;
                     return self.focus_cell_input();
                 }

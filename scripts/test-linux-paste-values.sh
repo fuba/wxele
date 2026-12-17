@@ -39,24 +39,43 @@ keys() {
     xdotool key --delay 160 "$@"
     sleep 0.35
 }
-if [[ ${2:-} == protected-rapid ]]; then
+if [[ ${2:-} == protected-rapid || ${2:-} == protected-enter ]]; then
     book="$scratch/protected.xlsx"
     python3 -B scripts/protected_sheet.py "$book"
+    if [[ $2 == protected-enter ]]; then
+        python3 - "$book" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as src:
+    files = {p: src.read(p) for p in src.namelist()}
+part = "xl/worksheets/wxele-sheet1.xml"
+files[part] = files[part].replace(b'</sheetData>', b'<row r="3"><c r="A3" s="3"/></row></sheetData>')
+with zipfile.ZipFile(sys.argv[1], "w") as dst:
+    for p, data in files.items():
+        dst.writestr(p, data)
+PY
+    fi
     launch "$book"
     keys ctrl+Home
-    # Do not insert a focus delay between Tab and the following digit.
-    xdotool key --delay 110 6 Tab 3 0 Tab 8 Tab 7 Return
+    if [[ $2 == protected-enter ]]; then
+        # A1 -> A3 -> D1 -> E2 -> A1 -> E2 -> A3 -> A1. A2 is locked.
+        xdotool key --delay 135 6 Return 2 Return 3 0 Return 9 Return 5 shift+Return 8 Tab 4 shift+Return 7 Return
+    else
+        # Do not insert a focus delay between Tab and the following digit.
+        xdotool key --delay 110 6 Tab 3 0 Tab 8 Tab 7 Return
+    fi
     sleep .6
     source scripts/linux-save-check.sh
     save_changed_workbook "$book"
     "$binary" --inspect "$book" >"$scratch/book.json"
-    python3 -B - "$book" "$scratch/book.json" <<'PY'
+    python3 -B - "$book" "$scratch/book.json" "$2" <<'PY'
 from scripts import protected_sheet
 import json, sys
 with open(sys.argv[2], encoding="utf-8") as f:
     cells = json.load(f)["content"]["Sheets"][0]["cells"]
 print({k: c["input"] for k, c in cells.items()})
 protected_sheet.verify(sys.argv[1], cells)
+if sys.argv[3] == "protected-enter":
+    assert cells["A3"]["input"] == "4" and "A2" not in cells
 PY
     exit 0
 fi
