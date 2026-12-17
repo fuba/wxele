@@ -53,6 +53,7 @@ xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 960 600
 sleep 1
 if [[ ${2:-} == visible-formulas || ${2:-} == visible-full ]]; then
+    if [[ -n $replay ]]; then cp -- "$book" "$replay/source.xlsx"; fi
     # A3:C5 and D3:F5 both omit their middle column and row.
     if [[ ${WXELE_OTHER_PROCESS:-0} == 1 ]]; then
         cp "$book" "$scratch/source.xlsx"
@@ -77,6 +78,10 @@ if [[ ${2:-} == visible-formulas || ${2:-} == visible-full ]]; then
     fi
     xdotool sleep .8 key ctrl+s sleep 1
     "$1" --inspect "$book" > "$scratch/formulas"
+    if [[ -n $replay ]]; then
+        cp -- "$book" "$replay/result.xlsx"
+        "$1" --portable-fonts --export-print "$book" "$replay/result.pdf" --locale ja-JP
+    fi
     xdotool key ctrl+z sleep .6 key ctrl+s sleep 1
     "$1" --inspect "$book" > "$scratch/undo"
     python3 - "$scratch" "$2" "${WXELE_OTHER_PROCESS:-0}" <<'PY'

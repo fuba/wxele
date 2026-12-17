@@ -134,8 +134,12 @@ fn print_breaks(mode: &str) -> bool {
     matches!(mode, "--breaks-short" | "--breaks-tall" | "--titles-short" | "--titles-tall")
 }
 
+fn visible_paste(mode: &str) -> bool {
+    matches!(mode, "--visible-full" | "--visible-formulas")
+}
+
 fn private_mode(mode: &str) -> bool {
-    if chart_columns(mode) || print_breaks(mode) || mode == "--filtered-cut" { return true; }
+    if visible_paste(mode) || chart_columns(mode) || print_breaks(mode) || mode == "--filtered-cut" { return true; }
     if sort_mode(mode) || matches!(mode, "--word-history" | "--grid-links" | "--stamp") { return true; }
     resize_mode(mode) || merged_mode(mode) || matches!(mode, "--spill-four" | "--spill-two" | "--spill-price" | "--paste-formats" | "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
 }
@@ -659,7 +663,37 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         post(0x202, 0, pos);
         delay(600);
     };
-    let filled = if mode == "--filtered-cut" {
+    let filled = if target.private && visible_paste(mode) {
+        // Navigate in screen order over hidden columns B/E and hidden row 4.
+        let select = |right: usize| {
+            if !ctrl(0x24, 0x147) { return false; }
+            for _ in 0..right { press(0x27, 0x14d); }
+            press(0x28, 0x150);
+            press(0x28, 0x150);
+            if !chord(0x10, 0x27, 0x14d) || !chord(0x10, 0x28, 0x150)
+                || !chord(0x10, 0x79, 0x44) { return false; }
+            // Select visible cells via Shift+F10 on any keyboard layout.
+            press(0x23, 0x14f);
+            press(0x26, 0x148);
+            press(0x26, 0x148);
+            press(13, 28);
+            true
+        };
+        if !select(0) || !ctrl(0x42, 0x30) || !ctrl(0x43, 0x2e) { return false; }
+        delay(600);
+        if !select(2) { return false; }
+        if mode == "--visible-full" {
+            if !ctrl(0x56, 0x2f) { return false; }
+        } else {
+            if !modified_key(0x11, 0x56, 0x2f, false, true) { return false; }
+            press(0x24, 0x147);
+            press(0x28, 0x150);
+            press(0x28, 0x150);
+            press(13, 28);
+        }
+        delay(600);
+        ctrl(0x5a, 0x2c) && ctrl(0x59, 0x15)
+    } else if mode == "--filtered-cut" {
         // C2 to C4 across a filtered record. Save only after undo and redo.
         for (key, scan) in [(0x27, 0x14d), (0x27, 0x14d), (0x28, 0x150)] {
             press(key, scan);

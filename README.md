@@ -1220,6 +1220,15 @@ Windows で上の Python コマンドに `--mouse` を追加すると、専用�
 
 同梱の「セルのふりがな」も検証するには、両方の環境で検証時に `-PhoneticSamples -PrintPreviews`、比較時に `--phonetic-samples --previews` を加えます。XLS と XLSX それぞれについて、親文字、ふりがなの表示、PHONETIC の式と計算結果、印刷された文字を確認し、環境間で PDF の描画命令とプレビューを比較します。
 
+可視セルへの貼り付けは Linux の仮想画面で次の2つを実行して、入力ファイル、編集結果、PDF を保存します。出力先の親フォルダ `fixtures` は事前に用意し、各サブフォルダには未使用の名前を指定します。
+
+```sh
+bash scripts/test-linux-multi-selection.sh 展開先/wxele visible-full fixtures/visible-full
+bash scripts/test-linux-multi-selection.sh 展開先/wxele visible-formulas fixtures/visible-formulas
+```
+
+Windows では同じ `fixtures` を指定した上記の `test-windows-isolated.py` コマンドに `--visible-paste-only` を追加します。隔離したウィンドウステーションで同じ帳票の A3:C5 から D3:F5 に貼り付け、取り消し・やり直し・保存後に両 OS の入力内容、計算結果、太字と PDF の印刷命令を照合します。通常の貼り付けでは太字を引き継ぎ、数式・定数の貼り付けでは元の書式が残ります。
+
 絞り込み中の切り取りは Linux で `bash scripts/test-linux-unfilter.sh 展開先/wxele cut-price` を実行します。Windows では上記の `test-windows-isolated.py` コマンドに `--filtered-cut-only` を追加し、未使用の出力先を指定します。どちらも売上集計の C2 を C4 に移動し、取り消しとやり直しを経て保存します。非表示の C3 の単価、移動先を参照する D2 の式、再計算した合計を確認します。
 
 名前付き範囲と F8 の操作確認には Linux で `bash scripts/test-linux-range-entry.sh 展開先/wxele links` を実行します。Windows では隔離デスクトップ用の `scripts/test-windows-isolated.py` に `--grid-links-only` を付けます。両方ともリポジトリのルートで実行してください。売上集計のコピーで名前付き範囲 C2:C3 に太字、参照元 A1 に斜体、F8 で選んだ A1:B2 に下線を設定し、保存後に書式と合計 1,050 を照合します。

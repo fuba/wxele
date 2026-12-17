@@ -257,13 +257,52 @@ def verify_table_charts(run, bundle, output):
 
 def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False, filtered_sort_only=False,
          word_history_only=False, grid_links_only=False, roster_only=False,
-         chart_columns_only=False, print_breaks_only=False, filtered_cut_only=False):
+         chart_columns_only=False, print_breaks_only=False, filtered_cut_only=False, visible_paste_only=False):
     output.mkdir()
     def run(source, name, *flags):
         destination = output / name
         subprocess.run([driver, bundle, source, destination, *flags], check=True,
                        stdin=subprocess.DEVNULL, timeout=65)
         return destination
+
+    if visible_paste_only:
+        pages = runpy.run_path(str(Path(__file__).with_name("compare-business-prints.py")))["print_pages"]
+        binary = bundle / "wxele.exe"
+
+        def inspect_visible(path):
+            with zipfile.ZipFile(path) as archive:
+                parts = [name for name in archive.namelist()
+                         if name.startswith("xl/worksheets/") and name.endswith(".xml")]
+                if len(parts) != 1:
+                    raise ValueError(f"{path}: expected a single worksheet")
+                xml = ET.fromstring(archive.read(parts[0]))
+            hidden_rows = [r.get("r") for r in xml.findall(".//{*}row") if r.get("hidden") in ("1", "true")]
+            hidden_cols = [(c.get("min"), c.get("max")) for c in xml.findall(".//{*}col")
+                           if c.get("hidden") in ("1", "true")]
+            if hidden_rows != ["4"] or hidden_cols != [("2", "2"), ("5", "5")]:
+                raise ValueError(f"{path}: unexpected hidden rows/columns {hidden_rows}, {hidden_cols}")
+            model = subprocess.check_output([binary, "--portable-fonts", "--inspect", path],
+                                            stdin=subprocess.DEVNULL, timeout=60)
+            sheet = json.loads(model)["content"]["Sheets"][0]
+            return {key: (cell["input"], cell["value"], cell["style"]["bold"])
+                    for key, cell in sheet["cells"].items() if cell["input"]}
+
+        for mode in ("visible-full", "visible-formulas"):
+            ref = fixtures / mode
+            folder = run(ref / "source.xlsx", mode, "--" + mode)
+            saved = folder / "sales.xlsx"
+            actual = inspect_visible(saved)
+            expected = inspect_visible(ref / "result.xlsx")
+            if actual != expected or actual["F5"] != ("=D5*2", "46", mode == "visible-full"):
+                raise ValueError(f"{mode}: {actual} differs from {expected}")
+            pdf = folder / "sales.pdf"
+            subprocess.run([binary, "--portable-fonts", "--export-print", saved, pdf, "--locale", "ja-JP"],
+                           check=True, stdin=subprocess.DEVNULL, timeout=60)
+            printed = pages(pdf)
+            if not printed or printed != pages(ref / "result.pdf"):
+                raise ValueError(f"{mode}: printed pages differ")
+            print(f"{mode}: pasted cells, skipped cells, formulas, bold and print commands match")
+        return
 
     if filtered_cut_only:
         source = output / "filtered.xlsx"
@@ -544,6 +583,7 @@ if __name__ == "__main__":
     subset.add_argument("--roster-only", action="store_true", help="Check phonetic sorting in both ribbon layouts")
     subset.add_argument("--grid-links-only", action="store_true", help="Check named links and F8 selection")
     subset.add_argument("--word-history-only", action="store_true", help="Only check Word undo and redo")
+    subset.add_argument("--visible-paste-only", action="store_true", help="Replay visible selection pastes")
     subset.add_argument("--filtered-cut-only", action="store_true", help="Cut across hidden records")
     subset.add_argument("--filtered-sort-only", action="store_true", help="Only check AutoFilter sorting and duplicate removal")
     subset.add_argument("--merged-entry-only", action="store_true", help="Only check merged estimate fields")
