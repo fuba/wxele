@@ -257,13 +257,20 @@ def verify_table_charts(run, bundle, output):
 
 def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False, filtered_sort_only=False,
          word_history_only=False, grid_links_only=False, roster_only=False,
-         chart_columns_only=False, print_breaks_only=False):
+         chart_columns_only=False, print_breaks_only=False, filtered_cut_only=False):
     output.mkdir()
     def run(source, name, *flags):
         destination = output / name
         subprocess.run([driver, bundle, source, destination, *flags], check=True,
                        stdin=subprocess.DEVNULL, timeout=65)
         return destination
+
+    if filtered_cut_only:
+        source = output / "filtered.xlsx"
+        saved_filter_fixture.create(source, False)
+        folder = run(source, "cut", "--filtered-cut")
+        saved_filter_fixture.verify(folder / "sales.xlsx", False, cut=True)
+        return
 
     if print_breaks_only:
         checks = runpy.run_path(str(Path(__file__).with_name("compare-business-prints.py")))
@@ -537,6 +544,7 @@ if __name__ == "__main__":
     subset.add_argument("--roster-only", action="store_true", help="Check phonetic sorting in both ribbon layouts")
     subset.add_argument("--grid-links-only", action="store_true", help="Check named links and F8 selection")
     subset.add_argument("--word-history-only", action="store_true", help="Only check Word undo and redo")
+    subset.add_argument("--filtered-cut-only", action="store_true", help="Cut across hidden records")
     subset.add_argument("--filtered-sort-only", action="store_true", help="Only check AutoFilter sorting and duplicate removal")
     subset.add_argument("--merged-entry-only", action="store_true", help="Only check merged estimate fields")
     parser.add_argument("--mouse", action="store_true", help="Also test synthetic mouse gestures")

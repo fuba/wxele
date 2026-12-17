@@ -135,7 +135,7 @@ fn print_breaks(mode: &str) -> bool {
 }
 
 fn private_mode(mode: &str) -> bool {
-    if chart_columns(mode) || print_breaks(mode) { return true; }
+    if chart_columns(mode) || print_breaks(mode) || mode == "--filtered-cut" { return true; }
     if sort_mode(mode) || matches!(mode, "--word-history" | "--grid-links" | "--stamp") { return true; }
     resize_mode(mode) || merged_mode(mode) || matches!(mode, "--spill-four" | "--spill-two" | "--spill-price" | "--paste-formats" | "--layout" | "--layout-undo" | "--widths" | "--heights" | "--widths-heading" | "--heights-heading")
 }
@@ -659,7 +659,22 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         post(0x202, 0, pos);
         delay(600);
     };
-    let filled = if chart_columns(mode) || print_breaks(mode) {
+    let filled = if mode == "--filtered-cut" {
+        // C2 to C4 across a filtered record. Save only after undo and redo.
+        for (key, scan) in [(0x27, 0x14d), (0x27, 0x14d), (0x28, 0x150)] {
+            press(key, scan);
+        }
+        delay(400);
+        if !ctrl(0x58, 0x2d) { return false; }
+        delay(500);
+        press(0x28, 0x150);
+        delay(400);
+        for (key, scan) in [(0x56, 0x2f), (0x5a, 0x2c), (0x59, 0x15)] {
+            if !ctrl(key, scan) { return false; }
+            delay(600);
+        }
+        true
+    } else if chart_columns(mode) || print_breaks(mode) {
         let start = if mode == "--chart-plain" { 250 } else { 230 };
         let drag = |x: isize, end: isize, flags| {
             let pos = |x: isize, y: isize| ((y * dpi / 96) << 16) | (x * dpi / 96);

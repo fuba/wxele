@@ -10,9 +10,12 @@ binary=$1
 book="$scratch/sales.xlsx"
 python3 -B - "$book" "$2" <<'PY'
 from pathlib import Path
-from scripts import table_sales_fixture
+from scripts import table_sales_fixture, saved_filter_fixture
 import sys, zipfile
 book = Path(sys.argv[1])
+if sys.argv[2] == 'cut-price':
+    saved_filter_fixture.create(book, False)
+    sys.exit(0)
 table = sys.argv[2].endswith('table')
 source = Path('examples/売上集計.xlsx')
 if table:
@@ -43,6 +46,20 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 sleep 1
 mode=$2
+if [[ $mode == cut-price ]]; then
+    xdotool key --delay 250 ctrl+Home Right Right Down ctrl+x
+    sleep .5
+    xdotool key --delay 250 Down ctrl+v
+    sleep .6
+    xdotool key ctrl+z sleep .6 key ctrl+y sleep .6
+    save_changed_workbook "$book"
+    python3 -B - "$book" <<'PY'
+import sys
+from scripts import saved_filter_fixture
+saved_filter_fixture.verify(sys.argv[1], False, cut=True)
+PY
+    exit 0
+fi
 verify() {
     "$binary" --export-print "$book" "$scratch/current.pdf"
     python3 -B - "$book" "$mode" "$1" "$scratch" <<'PY'
