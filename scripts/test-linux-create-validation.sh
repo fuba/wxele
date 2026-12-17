@@ -52,8 +52,25 @@ for ext in xlsx xls; do
     xdotool mousemove 306 68 click 1 sleep .25 type --delay 75 'Tokyo,Osaka'
     xdotool mousemove 574 56 click 1 sleep .5
     choose_and_save 208 G30 Osaka
+    # Clear only the anchor and make sure the other row keeps its dropdown.
+    open_book G30
+    xdotool mousemove "$button" 55 click 1 sleep .55
+    xdotool mousemove 626 56 click 1 sleep .5
+    save_changed_workbook "$book"
+    stop_app
+    if [[ $ext == xlsx ]]; then
+        python3 -B - "$book" <<'CHECK'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    refs = [rule.get("sqref") for name in archive.namelist()
+            if name.startswith("xl/worksheets/") and name.endswith(".xml")
+            for rule in ET.fromstring(archive.read(name)).findall(".//{*}dataValidation")
+            if rule.findtext("{*}formula1") == '"Tokyo,Osaka"']
+    assert refs in (["G31:G31"], ["G31"]), refs
+CHECK
+    fi
     open_book G31
     choose_and_save 182 G31 Tokyo
-    echo "$ext list created, saved and reused"
+    echo "$ext list created, partially cleared, saved and reused"
 done
 ISOLATED

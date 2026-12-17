@@ -171,6 +171,26 @@ pub(super) fn write(sheet: &Sheet, out: &mut Vec<u8>) -> Result<()> {
     Ok(())
 }
 
+/// Keep the BIFF formula tokens, including offsets, byte-for-byte. Only
+/// the trailing SqRefU changes when the selection cuts through a rule.
+pub(crate) fn retarget(data: &[u8], old_count: usize, areas: &[PrintArea]) -> Option<Vec<u8>> {
+    let offset = data.len().checked_sub(old_count.checked_mul(8)?.checked_add(2)?)?;
+    if usize::from(word(&mut &data[offset..])?) != old_count { return None; }
+    let mut bytes = data[..offset].to_vec();
+    append_ranges(&mut bytes, areas)?;
+    (bytes.len() <= 8224).then_some(bytes)
+}
+
+fn append_ranges(data: &mut Vec<u8>, areas: &[PrintArea]) -> Option<()> {
+    if !(1..=432).contains(&areas.len()) { return None; }
+    data.extend((areas.len() as u16).to_le_bytes());
+    for &(a,c,z,d) in areas {
+        if a == 0 || c == 0 || z < a || d < c || z > 65536 || d > 256 { return None; }
+        for x in [a,z,c,d] { data.extend(((x-1) as u16).to_le_bytes()); }
+    }
+    Some(())
+}
+
 pub(crate) fn encode(rule: &Element) -> Option<Vec<u8>> {
     let code = |key: &str, default: &str, values: &[&str]| {
         let value = rule.attr(key).unwrap_or(default);
@@ -221,11 +241,7 @@ pub(crate) fn encode(rule: &Element) -> Option<Vec<u8>> {
         data.extend((tokens.len() as u32).to_le_bytes());
         data.extend(tokens);
     }
-    data.extend((areas.len() as u16).to_le_bytes());
-    for (a,c,z,d) in areas {
-        if z > 65536 || d > 256 { return None; }
-        for x in [a,z,c,d] { data.extend(((x-1) as u16).to_le_bytes()); }
-    }
+    append_ranges(&mut data, &areas)?;
     Some(data)
 }
 

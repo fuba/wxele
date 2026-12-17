@@ -10,6 +10,46 @@ pub(super) struct Draft {
     pub last: String,
 }
 
+fn area_text(areas: &[PrintArea]) -> String {
+    areas.iter().map(|&(a,c,z,d)| format!("{}:{}", address(a,c), address(z,d)))
+        .collect::<Vec<_>>().join(" ")
+}
+
+// OOXML expressions are relative to the first listed cell. The surviving
+// pieces stay in source order, which matters for disjoint validation ranges.
+fn reanchor(
+    rule: &mut Xml, doc: &Document, sheet: &str, old: PrintArea, new: PrintArea,
+) -> crate::Result<()> {
+    if old.0 == new.0 && old.1 == new.1 { return Ok(()); }
+    let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+    let mut parser = crate::sheet_clipboard::formulas::Parser::with_limits(
+        sheets.iter().map(|s| s.name.clone()).collect(), doc.sheet_cell_limits(),
+    );
+    for key in ["formula1", "formula2"] {
+        let Some(formula) = rule.child_mut(key) else { continue };
+        let value = formula.text();
+        let text = value.trim();
+        if text.is_empty() || text.parse::<f64>().is_ok()
+            || text.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+                .is_some_and(|s| !s.contains('"'))
+        {
+            continue;
+        }
+        if formula.elements().next().is_some() {
+            return Err("拡張された入力規則の数式は分割できません".into());
+        }
+        let input = if text.starts_with('=') { text.to_owned() } else { format!("={text}") };
+        let shifted = parser.shift_cell(&input, (sheet, old.0, old.1), (sheet, new.0, new.1), true, true)
+            .map_err(|_| "入力規則の参照先を維持できません。規則の適用範囲全体を選択してください")?;
+        if shifted.contains("#REF!") {
+            return Err("入力規則の参照がシートの範囲外になるため分割できません".into());
+        }
+        let output = if text.starts_with('=') { shifted.as_str() } else { &shifted[1..] };
+        if output != text { formula.children = vec![Node::Text(output.to_owned())]; }
+    }
+    Ok(())
+}
+
 impl Draft {
     fn formulas(&self, doc: &Document) -> crate::Result<(String, String)> {
         let first = self.first.trim();
@@ -64,9 +104,7 @@ impl Draft {
         node.set("type", ["list","whole","decimal","date","time","textLength"][self.kind]);
         node.set("allowBlank", "1");
         node.set("showErrorMessage", "1");
-        let areas = selected.iter().map(|&(a,c,z,d)| format!("{}:{}", address(a,c), address(z,d)))
-            .collect::<Vec<_>>().join(" ");
-        node.set("sqref", &areas);
+        node.set("sqref", &area_text(selected));
         if self.kind != 0 {
             node.set("operator", if first.is_empty() { "lessThanOrEqual" }
                 else if last.is_empty() { "greaterThanOrEqual" } else { "between" });
@@ -109,24 +147,27 @@ impl Draft {
         let mut kept = Vec::new();
         let mut raw = Vec::new();
         let mut ordinal = 0;
-        for child in std::mem::take(&mut rules.children) {
-            if let Node::Element(rule) = &child && rule.local() == "dataValidation" {
+        for mut child in std::mem::take(&mut rules.children) {
+            if let Node::Element(rule) = &mut child && rule.local() == "dataValidation" {
                 ordinal += 1;
-                let mut touches = false;
-                let mut covered = true;
-                for value in rule.attr("sqref").ok_or("適用範囲がありません")?.split_whitespace() {
-                    let area @ (a,c,z,d) = range(value).ok_or("適用範囲を解釈できません")?;
-                    touches |= selected.iter().any(|&(t,l,b,r)| t <= z && l <= d && b >= a && r >= c);
-                    covered &= uncovered_print_areas(area, selected).is_empty();
-                }
-                if touches {
-                    if !covered {
-                        return Err(format!("既存の規則の範囲全体を選択してください（{}）", rule.attr("sqref").unwrap()));
-                    }
+                let areas = rule.attr("sqref").ok_or("適用範囲がありません")?.split_whitespace()
+                    .map(range).collect::<Option<Vec<_>>>().ok_or("適用範囲を解釈できません")?;
+                let remaining: Vec<_> = areas.iter()
+                    .flat_map(|&area| uncovered_print_areas(area, selected)).collect();
+                if remaining != areas {
                     removed += 1;
-                    continue;
+                    if remaining.is_empty() { continue; }
+                    if legacy {
+                        raw.push(formats::xls_validation::retarget(
+                            &sheet.xls_validation[ordinal], areas.len(), &remaining,
+                        ).ok_or("分割後の入力規則が旧 XLS の上限を超えます")?);
+                    } else {
+                        reanchor(rule, doc, &sheet.name, areas[0], remaining[0])?;
+                        rule.set("sqref", &area_text(&remaining));
+                    }
+                } else if legacy {
+                    raw.push(sheet.xls_validation[ordinal].clone());
                 }
-                if legacy { raw.push(sheet.xls_validation[ordinal].clone()); }
             }
             kept.push(child);
         }
@@ -182,6 +223,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn splitting_disjoint_validation_cannot_turn_a_relative_bound_into_ref_error() {
+        let doc = Document::new(Kind::Spreadsheet);
+        let draft = Draft { kind: 1, first: "A1".into(), last: String::new() };
+        let doc = draft.edit(&doc, 0, &[(4,4,4,4), (1,1,1,1)], false).unwrap();
+        assert!(draft.edit(&doc, 0, &[(4,4,4,4)], true).is_err());
+        assert!(draft.edit(&doc, 0, &[(1,1,1,1)], true).is_ok());
+    }
+
+    #[test]
+    fn split_validation_preserves_relative_limits_and_choices_after_roundtrip() {
+        for ext in ["xlsx", "xls"] {
+            let path = std::env::temp_dir().join(format!("wxele-dv-split-{}.{ext}", new_chart_id()));
+            let mut doc = Document::new(Kind::Spreadsheet);
+            let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+            for row in 2..=6 {
+                ss[0].ensure_cell(row, 7).set_user_input(format!("地域{row}"));
+                ss[0].ensure_cell(row, 8).set_user_input(row.to_string());
+                ss[0].ensure_cell(row, 9).set_user_input((row+2).to_string());
+            }
+            doc.recalculate();
+            formats::save(&mut doc, &path).unwrap();
+            doc = formats::open(&path).unwrap();
+            let bounds = Draft { kind: 1, first: "$H2".into(), last: "I2".into() };
+            doc = bounds.edit(&doc, 0, &[(2,2,6,2)], false).unwrap();
+            let options = Draft { first: "=$G2:$H2".into(), ..Draft::default() };
+            doc = options.edit(&doc, 0, &[(2,3,6,3)], false).unwrap();
+            doc = Draft::default().edit(&doc, 0, &[(2,2,2,3),(4,2,4,3)], true).unwrap();
+            let replacement = Draft { first: "仮,確定".into(), ..Draft::default() };
+            doc = replacement.edit(&doc, 0, &[(5,2,5,3)], false).unwrap();
+            formats::save(&mut doc, &path).unwrap();
+            let mut app = App::from_tabs(
+                vec![Tab::new(formats::open(&path).unwrap())], 0, String::new(), PathBuf::new(),
+                Some(PathBuf::from("isolated-split-test.png")),
+            );
+            std::fs::remove_file(path).unwrap();
+            for row in [2,4] {
+                app.select_cells((row,3), (row,3));
+                assert!(app.list_choices().is_none());
+                assert!(app.check_list_value(0, row, 2, "99").is_ok());
+            }
+            for row in [3,6] {
+                app.select_cells((row,3), (row,3));
+                assert_eq!(app.list_choices().unwrap(), [format!("地域{row}"), row.to_string()]);
+                for n in [row, row+2] {
+                    assert!(app.check_list_value(0, row, 2, &n.to_string()).is_ok(), "{ext} {row} {n}");
+                }
+                for n in [row-1, row+3] {
+                    assert!(app.check_list_value(0, row, 2, &n.to_string()).is_err(), "{ext} {row} {n}");
+                }
+            }
+            for col in [2,3] {
+                app.select_cells((5,col), (5,col));
+                assert_eq!(app.list_choices().unwrap(), ["仮","確定"]);
+            }
+        }
+    }
+
+    #[test]
     fn author_rules_from_ribbon_save_reopen_and_clear_with_undo() {
         for ext in ["xlsx", "xls"] {
             let path = std::env::temp_dir().join(format!("wxele-create-dv-{}.{ext}", new_chart_id()));
@@ -211,7 +310,11 @@ mod tests {
             assert!(app.check_list_value(0, 5, 3, "10").is_err());
             app.select_cells((1, 2), (1, 2));
             let _ = app.update(Message::ApplyValidation(true));
-            assert!(app.status.contains("範囲全体"), "{}", app.status);
+            assert!(app.list_choices().is_none(), "{}", app.status);
+            app.select_cells((2, 2), (2, 2));
+            assert_eq!(app.list_choices().unwrap(), ["東京", "大阪"]);
+            let _ = app.update(Message::Undo);
+            app.select_cells((1, 2), (1, 2));
             assert_eq!(app.list_choices().unwrap(), ["東京", "大阪"]);
             app.select_cells((1, 2), (5, 2));
             let _ = app.update(Message::ApplyValidation(true));
