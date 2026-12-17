@@ -7,6 +7,7 @@ pub use formulas::FormulaMove;
 mod moving;
 pub use moving::{move_range, move_range_between};
 mod rules;
+mod validation;
 mod split;
 pub(crate) use split::split_column;
 pub mod sorting;
@@ -119,6 +120,7 @@ pub struct CopyBuffer {
     pub(crate) cells: Vec<Cell>,
     pub(crate) merges: Vec<PrintArea>,
     pub(crate) rules: Vec<ConditionalRule>,
+    validations: Vec<validation::Rule>,
     package: Option<Arc<formats::Package>>,
     palette: Vec<[u8; 3]>,
     date_system: crate::date_format::DateSystem,
@@ -2350,6 +2352,7 @@ impl CopyBuffer {
             cells,
             merges,
             rules: vec![],
+            validations: if visible_values { vec![] } else { validation::snapshot(doc, s, bands) },
             package: doc.package.clone(),
             palette: doc.indexed_colors.clone(),
             date_system: doc.date_system,
@@ -3112,12 +3115,18 @@ impl CopyBuffer {
                 },
             ));
         }
+        let mut validation_targets = vec![Vec::new(); self.validations.len()];
         let mut new_rules = rules::replace(dest, &bands, &mut parser)?;
         let mut priority = new_rules.iter().map(|r| r.priority).max().unwrap_or(0);
         let column_tiles = paste_runs(&self.source_columns, columns, phase.1);
         for (row, source_first, source_last) in paste_runs(&self.source_rows, rows, phase.0) {
             for &(column, start, end) in &column_tiles {
                 let slice = (source_first, start, source_last, end);
+                for (rule, targets) in self.validations.iter().zip(&mut validation_targets) {
+                    targets.extend(rules::project_tile(
+                        &rule.areas, slice, self.transpose_source.as_ref(), (row, column),
+                    ));
+                }
                 for rule in &self.rules {
                     let Some(mut rule) = rules::shift_tile(
                         rule,
@@ -3178,6 +3187,7 @@ impl CopyBuffer {
         }
         next.dirty = true;
         next.recalculate();
+        validation::apply(&mut next, index, self, validation_targets, &mut parser, same_document)?;
         verify_arrays(&next, index, &array_targets)?;
         *doc = next;
         Ok(area)

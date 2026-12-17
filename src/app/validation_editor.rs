@@ -223,6 +223,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn copying_details_rebases_rules_and_keeps_existing_restrictions() {
+        use crate::sheet_clipboard::CopyBuffer;
+        for ext in ["xls","xlsx"] {
+            let path = std::env::temp_dir().join(format!("wxele-dv-copy-{}.{ext}", new_chart_id()));
+            let mut doc = Document::new(Kind::Spreadsheet);
+            let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+            for row in 1..=7 {
+                ss[0].ensure_cell(row, 7).set_user_input(format!("地域{row}"));
+                ss[0].ensure_cell(row, 8).set_user_input(row.to_string());
+            }
+            ss[0].ensure_cell(2, 2).set_user_input("1".into());
+            doc.recalculate();
+            formats::save(&mut doc, &path).unwrap();
+            doc = formats::open(&path).unwrap();
+            for (kind, first, last, area) in [
+                (0, "=$G1:$H1", "", (1,1,2,1)),
+                (1, "1", "$H1", (1,2,2,2)),
+                (0, "継続、完了", "", (1,3,2,3)),
+                (1, "1", "2", (5,2,5,2)),
+            ] {
+                doc = Draft { kind, first: first.into(), last: last.into() }
+                    .edit(&doc, 0, &[area], false).unwrap();
+            }
+            let buffer = CopyBuffer::copy(&doc, 0, (2,1,2,3)).unwrap();
+            let visible = [4,5,7].into_iter().collect();
+            buffer.paste_in_selection(&mut doc, 0, (4,1,7,3), (4,1), true, Some(&visible)).unwrap();
+            formats::save(&mut doc, &path).unwrap();
+            let mut app = App::from_tabs(
+                vec![Tab::new(formats::open(&path).unwrap())], 0, String::new(), PathBuf::new(),
+                Some(PathBuf::from("isolated-dv-copy.png")),
+            );
+            std::fs::remove_file(path).unwrap();
+            for row in [4,5,7] {
+                app.select_cells((row,1), (row,1));
+                assert_eq!(app.list_choices().unwrap(), [format!("地域{row}"), row.to_string()]);
+                app.select_cells((row,3), (row,3));
+                assert_eq!(app.list_choices().unwrap(), ["継続","完了"]);
+                let limit = if row == 5 { 2 } else { row };
+                assert!(app.check_list_value(0,row,2,&limit.to_string()).is_ok());
+                assert!(app.check_list_value(0,row,2,&(limit+1).to_string()).is_err());
+            }
+            app.select_cells((6,1), (6,1));
+            assert!(app.list_choices().is_none());
+            assert!(app.check_list_value(0,6,2,"999").is_ok());
+            let mut other = Document::new(Kind::Spreadsheet);
+            buffer.paste(&mut other, 0, (3,1), false).unwrap();
+            app.tabs[0].doc = other;
+            app.sync_cell();
+            app.select_cells((3,3), (3,3));
+            assert_eq!(app.list_choices().unwrap(), ["継続","完了"]);
+        }
+    }
+
+    #[test]
     fn cut_into_fixed_limits_can_retry_after_rejection_and_undo() {
         for ext in ["xls","xlsx"] {
             let path = std::env::temp_dir().join(format!("wxele-dv-cut-{}.{ext}", new_chart_id()));

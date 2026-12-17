@@ -91,6 +91,14 @@ CHECK
     stop_app
     open_book G31
     choose_and_save 182 G31 Tokyo
-    echo "$ext list created, partially cleared, saved and reused after $2 insertion and deletion"
+    # Paste to a fresh row, save and choose from the copied dropdown after reopening.
+    open_book G31
+    xdotool key --delay 250 ctrl+c Down Down Down Down ctrl+v
+    sleep .8
+    save_changed_workbook "$book"
+    stop_app
+    open_book G35
+    choose_and_save 208 G35 Osaka
+    echo "$ext list created, partially cleared, copied and reused after $2 insertion and deletion"
 done
 ISOLATED

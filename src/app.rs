@@ -1400,6 +1400,10 @@ mod format_editor_tests {
         assert!(app.list_choices().is_none());
         app.select_cells((3, 2), (3, 2));
         assert_eq!(app.list_choices().unwrap(), ["大阪"]);
+        let copy = crate::sheet_clipboard::CopyBuffer::copy(app.doc(), 0, (1,3,1,3)).unwrap();
+        copy.paste(app.doc_mut(), 0, (3,3), true).unwrap();
+        app.select_cells((3,3), (3,3));
+        assert_eq!(app.list_choices().unwrap(), ["京都", "大阪"]);
         app.select_cells((1, 4), (1, 4));
         let _ = app.update(Message::ChooseListValue("=1+2".into()));
         assert_eq!(app.cell_input, "'=1+2");

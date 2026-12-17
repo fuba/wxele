@@ -147,19 +147,13 @@ pub(super) fn shift(
     rebase(r.clone(), new, source, target, parser, same, compatible)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn shift_tile(
-    rule: &ConditionalRule,
-    (source, target): (&str, &str),
+pub(super) fn project_tile(
+    areas: &[PrintArea],
     source_area: PrintArea,
     transpose: Option<&(Vec<u32>, Vec<u32>)>,
     (row, column): (u32, u32),
-    parser: &mut Parser,
-    same: bool,
-    compatible: bool,
-) -> Result<Option<ConditionalRule>> {
-    let translated = areas(rule)?
-        .into_iter()
+) -> Vec<PrintArea> {
+    areas.iter().copied()
         .filter_map(|area| {
             // Project only the geometry. Keep the original rule anchor until
             // rebase translates formulas directly to the destination tile.
@@ -185,7 +179,21 @@ pub(super) fn shift_tile(
                 column + right - source_area.1,
             )
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn shift_tile(
+    rule: &ConditionalRule,
+    (source, target): (&str, &str),
+    source_area: PrintArea,
+    transpose: Option<&(Vec<u32>, Vec<u32>)>,
+    (row, column): (u32, u32),
+    parser: &mut Parser,
+    same: bool,
+    compatible: bool,
+) -> Result<Option<ConditionalRule>> {
+    let translated = project_tile(&areas(rule)?, source_area, transpose, (row, column));
     if translated.is_empty() {
         return Ok(None);
     }

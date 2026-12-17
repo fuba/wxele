@@ -1,0 +1,181 @@
+//! Carry input rules in the application clipboard. Destination restrictions
+//! win, including when a fill overlaps a partially configured form.
+use super::*;
+use formats::{Element, Node};
+
+#[derive(Clone)]
+pub(super) struct Rule {
+    pub areas: Vec<PrintArea>,
+    node: Element,
+}
+
+fn read(doc: &Document, sheet: &Sheet) -> Result<Option<Element>> {
+    if let Some((package, part)) = doc.package.as_deref().zip(sheet.source_part.as_deref()) {
+        if !package.parts.get(part).is_some_and(|data| data.windows(15).any(|w| w == b"dataValidations")) {
+            return Ok(None);
+        }
+        let root = package.get(part)?;
+        if root.child("extLst").is_some_and(|ext| ext.elements().any(|e|
+            e.elements().any(|v| v.local() == "dataValidations"))) {
+            return Err("拡張入力規則のコピーは未対応です。値のみ貼り付けを使用してください".into());
+        }
+        Ok(root.child("dataValidations").cloned())
+    } else if !sheet.xls_validation.is_empty() {
+        formats::xls_validation::rules(sheet, &Element::new("worksheet")).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+fn areas(node: &Element) -> Result<Vec<PrintArea>> {
+    node.attr("sqref").unwrap_or_default().split_whitespace().map(range)
+        .collect::<Option<Vec<_>>>().filter(|v| !v.is_empty())
+        .ok_or_else(|| "入力規則の適用範囲を解釈できません".into())
+}
+
+pub(super) fn snapshot(doc: &Document, sheet: &Sheet, bands: &[PrintArea]) -> Vec<Rule> {
+    // Unsupported rules must not prevent a plain-text copy or values-only paste.
+    let Ok(Some(group)) = read(doc, sheet) else { return vec![] };
+    let mut result = vec![];
+    for node in group.elements().filter(|e| e.local() == "dataValidation") {
+        let Ok(areas) = areas(node) else { continue };
+        if areas.iter().any(|&a| bands.iter().any(|&b| overlaps(a,b))) {
+            result.push(Rule { areas, node: node.clone() });
+        }
+    }
+    result
+}
+
+// A repeated one-cell rule should still occupy one rectangle in a long column.
+fn compact(mut areas: Vec<PrintArea>) -> Vec<PrintArea> {
+    areas.sort_unstable();
+    let mut rows: Vec<PrintArea> = Vec::new();
+    for (a,b,z,d) in areas {
+        if let Some(last) = rows.last_mut()
+            && (last.0,last.2,last.3+1) == (a,z,b)
+        {
+            last.3 = d;
+        } else {
+            rows.push((a,b,z,d));
+        }
+    }
+    rows.sort_unstable_by_key(|&(a,b,_,d)| (b,d,a));
+    let mut result: Vec<PrintArea> = Vec::new();
+    for (a,b,z,d) in rows {
+        if let Some(last) = result.last_mut()
+            && (last.1,last.3,last.2+1) == (b,d,a)
+        {
+            last.2 = z;
+        } else {
+            result.push((a,b,z,d));
+        }
+    }
+    result.sort_unstable();
+    result
+}
+
+pub(super) fn apply(
+    doc: &mut Document, index: usize, buffer: &CopyBuffer, targets: Vec<Vec<PrintArea>>,
+    parser: &mut formulas::Parser, same: bool,
+) -> Result<()> {
+    if targets.iter().all(Vec::is_empty) { return Ok(()); }
+    let sheet = &sheets(doc)?[index];
+    // Copying into an unlocked field must never change a protected form.
+    if sheet.cells_protected() { return Ok(()); }
+    let existing = read(doc, sheet)?;
+    let mut occupied = Vec::new();
+    if let Some(group) = &existing {
+        for rule in group.elements().filter(|e| e.local() == "dataValidation") {
+            occupied.extend(areas(rule)?);
+        }
+    }
+    let mut additions = Vec::new();
+    for (source, projected) in buffer.validations.iter().zip(targets) {
+        let remaining = compact(projected).into_iter()
+            .flat_map(|area| uncovered_print_areas(area, &occupied)).collect::<Vec<_>>();
+        let Some(&(row,col,_,_)) = remaining.first() else { continue };
+        let old = source.areas[0];
+        let mut rule = Element::new("dataValidation");
+        // Do not duplicate a revision UID, namespace declarations or the
+        // original worksheet's element prefix in the destination.
+        for key in ["type","operator","errorStyle","imeMode","allowBlank","showDropDown",
+            "showInputMessage","showErrorMessage","errorTitle","error","promptTitle","prompt"] {
+            if let Some(value) = source.node.attr(key) { rule.set(key,value); }
+        }
+        rule.set("sqref", &remaining.iter().copied().map(rect_text).collect::<Vec<_>>().join(" "));
+        for key in ["formula1","formula2"] {
+            let Some(input) = source.node.child(key) else { continue };
+            if input.elements().next().is_some() {
+                return Err("拡張された入力規則はコピーできません。値のみ貼り付けを使用してください".into());
+            }
+            let value = input.text();
+            let text = value.trim();
+            let literal = text.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+                .is_some_and(|s| !s.replace(r#""""#, "").contains('"'));
+            let local_name = same && sheet.name == buffer.sheet_name
+                && crate::chart_names::candidate(text).is_some();
+            let shifted = if text.is_empty() || literal || local_name {
+                value
+            } else if let Ok(n) = text.parse::<f64>() {
+                if rule.attr("type") == Some("date") && buffer.date_system != doc.date_system {
+                    buffer.date_system.convert_serial(n, doc.date_system)
+                        .ok_or("入力規則の日付を貼り付け先の日付方式に変換できません")?.to_string()
+                } else { value }
+            } else {
+                let expr = format!("={}", text.trim_start_matches('='));
+                let formula = parser.shift_cell(&expr, (&buffer.sheet_name,old.0,old.1),
+                    (&sheet.name,row,col), same, true)
+                    .map_err(|_| "入力規則の参照先を維持できません。値のみ貼り付けを使用してください")?;
+                if formula.contains("#REF!") { return Err("入力規則の参照が範囲外になります".into()); }
+                formula[1..].to_owned()
+            };
+            let mut child = rule.new_child(key);
+            child.children.push(Node::Text(shifted));
+            rule.push(child);
+        }
+        additions.push(rule);
+    }
+    if additions.is_empty() { return Ok(()); }
+    if doc.is_legacy_xls() && doc.package.is_none() {
+        let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+        let dest = &mut ss[index];
+        if dest.xls_validation.is_empty() {
+            let mut header = vec![0;18];
+            header[10..14].fill(255);
+            dest.xls_validation.push(header);
+        }
+        for rule in additions {
+            let data = formats::xls_validation::encode(&rule)
+                .ok_or("旧 XLS の入力規則の制限を超えています。値のみ貼り付けを使用してください")?;
+            dest.xls_validation.push(data);
+        }
+        let count = (dest.xls_validation.len()-1) as u32;
+        dest.xls_validation[0][14..].copy_from_slice(&count.to_le_bytes());
+        formats::xls_validation::rules(dest, &Element::new("worksheet"))?;
+    } else {
+        if doc.package.is_none() || sheet.source_part.is_none() {
+            *doc = formats::materialize_sheet_edit(doc)?;
+        }
+        let part = sheets(doc)?[index].source_part.clone().ok_or("シートが見つかりません")?;
+        let package = Arc::make_mut(doc.package.as_mut().ok_or("ブックが見つかりません")?);
+        let mut root = package.get(&part)?;
+        let mut group = root.child("dataValidations").cloned()
+            .unwrap_or_else(|| root.new_child("dataValidations"));
+        for item in additions {
+            let mut rule = group.new_child("dataValidation");
+            for (key,value) in item.attrs { rule.set(&key,&value); }
+            for child in item.children {
+                if let Node::Element(formula) = child {
+                    let mut field = rule.new_child(formula.local());
+                    field.children = formula.children;
+                    rule.push(field);
+                }
+            }
+            group.push(rule);
+        }
+        group.set("count", &group.elements().count().to_string());
+        formats::xlsx::replace_ordered(&mut root, group);
+        package.put(&part, &root);
+    }
+    Ok(())
+}
