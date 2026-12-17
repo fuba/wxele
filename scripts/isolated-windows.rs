@@ -138,7 +138,12 @@ fn visible_paste(mode: &str) -> bool {
     matches!(mode, "--visible-full" | "--visible-formulas")
 }
 
+fn validation_mode(mode: &str) -> bool {
+    matches!(mode, "--dv-create" | "--dv-reuse")
+}
+
 fn private_mode(mode: &str) -> bool {
+    if validation_mode(mode) { return true; }
     if matches!(mode, "--form-entry" | "--form-author") { return true; }
     if visible_paste(mode) || chart_columns(mode) || print_breaks(mode) || mode == "--filtered-cut" { return true; }
     if sort_mode(mode) || matches!(mode, "--word-history" | "--grid-links" | "--stamp") { return true; }
@@ -664,7 +669,36 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         post(0x202, 0, pos);
         delay(600);
     };
-    let filled = if target.private && mode == "--form-entry" {
+    let filled = if target.private && validation_mode(mode) {
+        let select = |last, scan| {
+            click(60, 154);
+            if !ctrl(0x41, 0x1e) { return false; }
+            press(0x47, 0x22);
+            press(0x33, 4);
+            press(last, scan);
+            press(13, 28);
+            delay(300);
+            true
+        };
+        let open = || click(if title(w).to_ascii_lowercase().contains(".xlsx") { 1275 } else { 1156 }, 55);
+        if !select(0x30, 11) { return false; }
+        if mode == "--dv-create" {
+            if !chord(0x10, 0x28, 0x150) { return false; }
+            open();
+            click(306, 66);
+            for (key, scan) in [(0x36, 7), (0xbc, 0x33), (0x38, 9)] { press(key, scan); }
+            click(574, 55);
+            click(1270, 156);
+            click(1230, 207);
+        } else {
+            open();
+            click(627, 55);
+            if !select(0x31, 2) { return false; }
+            click(1270, 156);
+            click(1230, 182);
+        }
+        true
+    } else if target.private && mode == "--form-entry" {
         // Start from a locked formula and use the protected ribbon to reach A1.
         press(0x27, 0x14d);
         click(340, 65);
@@ -1145,7 +1179,7 @@ fn main() -> io::Result<()> {
             let ext = input.extension().filter(|ext| *ext == "docx" || *ext == "doc")
                 .ok_or_else(|| io::Error::other("Expected Word document"))?;
             out.join("notice").with_extension(ext)
-        } else if print_breaks(&args[4]) || matches!(args[4].as_str(), "--estimate" | "--stamp" | "--form-author") || merged_mode(&args[4]) {
+        } else if validation_mode(&args[4]) || print_breaks(&args[4]) || matches!(args[4].as_str(), "--estimate" | "--stamp" | "--form-author") || merged_mode(&args[4]) {
             let ext = input.extension().filter(|ext| *ext == "xlsx" || *ext == "xls")
                 .ok_or_else(|| io::Error::other("Expected an XLS or XLSX estimate"))?;
             out.join("estimate").with_extension(ext)
@@ -1158,7 +1192,7 @@ fn main() -> io::Result<()> {
             mode if chart_columns(mode) => " --ribbon 挿入",
             "--form-entry" | "--form-author" => " --ribbon 表示",
             "--sheet-wildcard" => " --ribbon 検索と置換",
-            mode if sort_mode(mode) || mode == "--sales-filter-header" => " --ribbon データ",
+            mode if validation_mode(mode) || sort_mode(mode) || mode == "--sales-filter-header" => " --ribbon データ",
             "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" => " --preview",
             _ => "",
         };

@@ -257,7 +257,7 @@ def verify_table_charts(run, bundle, output):
 
 def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False, filtered_sort_only=False,
          word_history_only=False, grid_links_only=False, roster_only=False,
-         chart_columns_only=False, print_breaks_only=False, filtered_cut_only=False, visible_paste_only=False, forms_only=False):
+         chart_columns_only=False, print_breaks_only=False, filtered_cut_only=False, visible_paste_only=False, forms_only=False, validation_only=False):
     output.mkdir()
     def run(source, name, *flags):
         destination = output / name
@@ -265,6 +265,33 @@ def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False, filte
                        stdin=subprocess.DEVNULL, timeout=65)
         return destination
 
+    if validation_only:
+        binary = bundle / "wxele.exe"
+        for ext in ("xlsx", "xls"):
+            source = bundle / "examples" / f"見積書.{ext}"
+            for step in ("create", "reuse"):
+                saved = run(source, f"{step}-{ext}", "--dv-" + step) / f"estimate.{ext}"
+                raw = subprocess.check_output([binary, "--portable-fonts", "--inspect", saved],
+                                              stdin=subprocess.DEVNULL, timeout=30)
+                sheet = json.loads(raw)["content"]["Sheets"][0]
+                cells = sheet["cells"]
+                if ext == "xls":
+                    _, rule = sheet["xls_validation"]
+                    start = 29 if step == "create" else 30
+                    assert rule[-10:] == [1, 0, start, 0, 30, 0, 6, 0, 6, 0], rule[-10:]
+                print(ext, step, {k: cells.get(k, {}).get("value") for k in ("G30", "G31")})
+                assert cells["G30"]["value"] == "8"
+                if step == "reuse":
+                    assert cells["G31"]["value"] == "6"
+                if ext == "xlsx":
+                    with zipfile.ZipFile(saved) as archive:
+                        refs = [rule.get("sqref") for name in archive.namelist()
+                                if name.startswith("xl/worksheets/") and name.endswith(".xml")
+                                for rule in ET.fromstring(archive.read(name)).findall(".//{*}dataValidation")
+                                if rule.findtext("{*}formula1") == '"6,8"']
+                    assert refs == (["G30:G31"] if step == "create" else ["G31:G31"]), refs
+                source = saved
+        return
     if forms_only:
         binary = bundle / "wxele.exe"
         def inspect_form(path):
@@ -605,6 +632,7 @@ if __name__ == "__main__":
     subset.add_argument("--print-breaks-only", action="store_true", help="Use Linux break-xls and break-xlsx fixtures")
     subset.add_argument("--chart-columns-only", action="store_true", help="Check Ctrl-drag chart sources and legends")
     subset.add_argument("--roster-only", action="store_true", help="Check phonetic sorting in both ribbon layouts")
+    subset.add_argument("--validation-only", action="store_true", help="Create and partially clear dropdown rules")
     subset.add_argument("--forms-only", action="store_true", help="Create protected estimates and fill a protected form")
     subset.add_argument("--grid-links-only", action="store_true", help="Check named links and F8 selection")
     subset.add_argument("--word-history-only", action="store_true", help="Only check Word undo and redo")
