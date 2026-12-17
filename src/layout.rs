@@ -3069,6 +3069,15 @@ fn build_pages(
                             .draws
                             .iter()
                             .all(|draw| matches!(draw, Draw::Clip { .. } | Draw::EndClip))
+                        // A distinct first-page header can be a deliberate cover.
+                        && !(s.print.header_footer_variants.as_ref().is_some_and(|v| v.different_first)
+                            && prints_first_page_header_or_footer(
+                                engine,
+                                out[start].width,
+                                out[start].height,
+                                page_scales[start],
+                                s.print.first_page_number.map_or(next_page_number, i64::from),
+                            )?)
                     {
                         out.pop();
                         page_scales.pop();
