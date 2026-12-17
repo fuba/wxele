@@ -27,9 +27,10 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
         <sheets><sheet name="帳票" sheetId="1" r:id="id1"/></sheets>
 </workbook>''')
     z.writestr('xl/worksheets/sheet1.xml', f'''<worksheet xmlns="{s}"><sheetData>
-        <row r="1"><c r="A1" t="inlineStr"><is><t>東京</t></is></c><c r="B1"><v>999</v></c><c r="C1"><v>12</v></c><c r="D1"><v>14</v></c></row>
-        <row r="2"><c r="A2" t="inlineStr"><is><t>台北</t></is></c><c r="C2"><v>21</v></c><c r="D2"><v>23</v></c></row>
-        <row r="3"><c r="A3" t="inlineStr"><is><t>서울</t></is></c><c r="C3"><v>31</v></c><c r="D3"><v>33</v></c></row>
+        <row r="1"><c r="A1" t="inlineStr"><is><t>地域</t></is></c><c r="C1" t="inlineStr"><is><t>売上</t></is></c><c r="D1" t="inlineStr"><is><t>利益</t></is></c></row>
+        <row r="2"><c r="A2" t="inlineStr"><is><t>東京</t></is></c><c r="B2"><v>999</v></c><c r="C2"><v>12</v></c><c r="D2"><v>14</v></c></row>
+        <row r="3"><c r="A3" t="inlineStr"><is><t>台北</t></is></c><c r="C3"><v>21</v></c><c r="D3"><v>23</v></c></row>
+        <row r="4"><c r="A4" t="inlineStr"><is><t>서울</t></is></c><c r="C4"><v>31</v></c><c r="D4"><v>33</v></c></row>
         </sheetData></worksheet>''')
 PY
 "$1" --open "$book" --ribbon 挿入 &
@@ -38,9 +39,12 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1400 850
 sleep 1
+# Third argument "headers" includes the first row in both selections.
+start=250
+if [[ ${3:-} == headers || ${3:-} == raw ]]; then start=230; fi
 drag() {
-    xdotool mousemove --window "$window" "$1" 230 sleep .3 mousedown 1 sleep .3 \
-        mousemove --window "$window" "$2" 270 sleep .4 mouseup 1 sleep .3
+    xdotool mousemove --window "$window" "$1" "$start" sleep .3 mousedown 1 sleep .3 \
+        mousemove --window "$window" "$2" 290 sleep .4 mouseup 1 sleep .3
 }
 drag 205 267
 xdotool keydown ctrl sleep .3
@@ -51,28 +55,37 @@ click() {
 }
 # Use selected areas, then insert the default column chart.
 click 940 56
+if [[ ${3:-} == raw ]]; then click 1140 46; fi
 click 1010 66
 xdotool sleep .6 key ctrl+s sleep 1
 "$1" --export-print "$book" "$scratch/chart.pdf"
-python3 - "$book" <<'PY'
+python3 - "$book" "${3:-}" <<'PY'
 import sys, zipfile, xml.etree.ElementTree as ET
 with zipfile.ZipFile(sys.argv[1]) as book:
     part, = [name for name in book.namelist() if name.startswith("xl/charts/") and name.endswith(".xml")]
     chart = ET.fromstring(book.read(part))
     series = chart.findall(".//{*}ser")
     assert len(series) == 2, len(series)
+    raw = sys.argv[2] == "raw"
+    first = 1 if raw else 2
+    labels = (["地域"] if raw else []) + ["東京", "台北", "서울"]
     for item, col, values in zip(series, "CD", [["12", "21", "31"], ["14", "23", "33"]]):
-        for tag, letter, expected in (("cat", "A", ["東京", "台北", "서울"]), ("val", col, values)):
+        if sys.argv[2] == "headers":
+            title = item.find("{*}tx")
+            assert title.find(".//{*}f").text == f"'帳票'!${col}$1"
+            assert title.find(".//{*}pt/{*}v").text == {"C": "売上", "D": "利益"}[col]
+        for tag, letter, expected in (("cat", "A", labels), ("val", col, values)):
             source = item.find("{*}" + tag)
             formula = source.find(".//{*}f").text
-            assert formula == f"'帳票'!${letter}$1:${letter}$3", formula
+            assert formula == f"'帳票'!${letter}${first}:${letter}$4", formula
             cached = [v.text for v in source.findall(".//{*}pt/{*}v")]
             assert cached == expected, cached
 import runpy, pathlib
 commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
 ops = commands(pathlib.Path(sys.argv[1]).with_name("chart.pdf"))
 text = "".join(v for v in ops if isinstance(v, str))
-assert "東京台北서울系列1系列2グラフ" in text and "系列3" not in text, text
+legend = "売上利益" if sys.argv[2] == "headers" else "系列1系列2"
+assert f"東京台北서울{legend}グラフ" in text and "系列3" not in text, text
 print("Ctrl-drag C:D then A, insert, save, reopen and print two chart series passed")
 PY
 if [[ -n $replay ]]; then cp "$book" "$scratch/chart.pdf" "$replay/"; fi

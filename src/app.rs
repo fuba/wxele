@@ -29505,6 +29505,45 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn chart_header_links_follow_selected_columns_and_skip_header_points() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        for (row, fields) in [
+            ["地域", "除外", "売上", "利益"],
+            ["東京", "999", "21", "12"],
+            ["台北", "888", "34", "17"],
+        ].into_iter().enumerate() {
+            for (col, field) in fields.into_iter().enumerate() {
+                sheets[0].ensure_cell(row as u32 + 1, col as u32 + 1).input = field.into();
+            }
+        }
+        app.doc_mut().recalculate();
+        for (kind, source) in [("棒", "A1:A3,C1:D3"), ("折れ線", "A1:A3,D1:D3"),
+                               ("ドーナツ", "A1:A3,C1:D3"), ("散布図", "C1:D3")] {
+            let _ = app.update(Message::Range(source.into()));
+            let _ = app.update(Message::ChartKind(kind.into()));
+            let _ = app.update(Message::Chart);
+        }
+        let opened = formats::xlsx::read(formats::xlsx::write(app.doc()).unwrap()).unwrap();
+        let Content::Sheets(sheets) = &opened.content else { unreachable!() };
+        let charts = &sheets[0].charts;
+        assert_eq!(charts.len(), 4);
+        let bars = &charts[0].series;
+        assert_eq!(bars[0].name_cell.as_deref(), Some("C1"));
+        assert_eq!(bars[0].name, "売上");
+        assert_eq!(bars[0].range.as_deref(), Some("A2:C3"));
+        assert_eq!(bars[1].name_cell.as_deref(), Some("D1"));
+        assert_eq!(bars[1].range.as_deref(), Some("A2:D3"));
+        assert_eq!(charts[1].series[0].name_cell.as_deref(), Some("D1"));
+        assert_eq!(charts[2].pie.series_name_cell.as_deref(), Some("C1"));
+        assert_eq!(charts[2].pie.doughnut_rings[0].name_cell.as_deref(), Some("D1"));
+        assert_eq!(charts[3].series[0].name_cell.as_deref(), Some("D1"));
+        let [x, y] = formats::scatter_series_ranges(&charts[3], 0).unwrap();
+        assert!(x.ends_with("!$C$2:$C$3"), "{x}");
+        assert!(y.ends_with("!$D$2:$D$3"), "{y}");
+    }
+
+    #[test]
     fn separated_chart_columns_roundtrip_without_intervening_data() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
@@ -29739,6 +29778,8 @@ mod format_editor_tests {
 
     fn nested_chart_fixture(kind: &str, multiple: bool) -> (App, PathBuf, String) {
         let mut app = app();
+        // This fixture exercises an explicit three-point range including row 1.
+        let _ = app.update(Message::ChartAutoHeader(false));
         app.range = if multiple { "A1:C3" } else { "A1:B3" }.into();
         let _ = app.update(Message::ChartKind(kind.into()));
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -32597,6 +32638,8 @@ mod format_editor_tests {
     #[test]
     fn selected_chart_print_uses_paper_and_excludes_sheet_cells() {
         let mut app = app();
+        // This fixture exercises an explicit three-point range including row 1.
+        let _ = app.update(Message::ChartAutoHeader(false));
         app.range = "A1:B3".into();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
             unreachable!()
@@ -46721,6 +46764,7 @@ pub enum Message {
     Range(String),
     UseSelectedSource,
     ChartKind(String),
+    ChartAutoHeader(bool),
     ChartSelect(usize),
     DrawingDragEnd(DragObject, Point, Point, [i8; 2]),
     RemoveChart,
@@ -48208,6 +48252,7 @@ pub struct App {
     cell_size_drafts: [Option<String>; 2],
     sheet_name: String,
     chart_kind: String,
+    chart_auto_header: bool,
     selected_chart: Option<usize>,
     selected_picture: Option<usize>,
     selected_shape: Option<usize>,
@@ -49437,6 +49482,7 @@ impl App {
             sheet_name: String::new(),
             name_editor: Default::default(),
             chart_kind: "棒".into(),
+            chart_auto_header: true,
             selected_chart: None,
             selected_picture: None,
             selected_shape: None,
@@ -66306,6 +66352,7 @@ impl App {
             Message::Range(s) => self.range = s,
             Message::UseSelectedSource => self.use_selected_source(true),
             Message::ChartKind(s) => self.chart_kind = s,
+            Message::ChartAutoHeader(enabled) => self.chart_auto_header = enabled,
             Message::ChartChoice(s) => {
                 if let Some(i) = s
                     .split(':')
@@ -71150,6 +71197,31 @@ impl App {
                     // Each series stores its category and value columns as the two endpoints.
                     let first = values.first().copied().unwrap_or(b);
                     let last = if kind == "バブル" { values[1] } else { first };
+                    // Infer a header only when all measures have a text label
+                    // and numeric data underneath. Never drop a numeric first row.
+                    let header = match &self.doc().content {
+                        Content::Sheets(sheets) if self.chart_auto_header && a < z && !values.is_empty() => {
+                            let sheet = &sheets[self.sheet];
+                            let labeled = |col| sheet.cell(a, col).is_some_and(|cell| {
+                                cell.value_type == 2 && !cell.display.trim().is_empty()
+                                    && cell.display.trim().parse::<f64>().is_err()
+                            }) && (a + 1..=z).any(|row| {
+                                sheet.cell(row, col).and_then(|cell| cell.number()).is_some()
+                            });
+                            (values.iter().copied().all(labeled)
+                                && (!matches!(kind, "散布図" | "バブル") || labeled(b)))
+                                .then_some(sheet)
+                        }
+                        _ => None,
+                    };
+                    let top = a;
+                    let a = top + u32::from(header.is_some());
+                    let series_name = |col, index| {
+                        header.and_then(|sheet| sheet.cell(top, col))
+                            .map(|cell| cell.display.clone())
+                            .unwrap_or_else(|| format!("系列{index}"))
+                    };
+                    let name_cell = |col| header.map(|_| address(top, col));
                     let mut chart = Chart {
                         xls_header_pictures: Vec::new(),
                         prefer_cached_points: false,
@@ -71211,6 +71283,10 @@ impl App {
                         range: format!("{}:{}", address(a, b), address(z, last)),
                         kind: kind.to_owned(),
                     };
+                    if matches!(kind, "円" | "ドーナツ") && header.is_some() {
+                        chart.pie.series_name = Some(series_name(first, 1));
+                        chart.pie.series_name_cell = name_cell(first);
+                    }
                     if chart.kind == "バブル" {
                         chart.series.push(ChartSeries {
                             data_labels: None,
@@ -71227,13 +71303,13 @@ impl App {
                             negative_fill: None,
                             point_outlines: Default::default(),
                             point_fills: Default::default(),
-                            name: "系列1".into(),
-                            name_cell: None,
+                            name: series_name(first, 1),
+                            name_cell: name_cell(first),
                             range: None,
                             color: [20, 130, 120, 255],
                         });
                     } else if (matches!(chart.kind.as_str(), "棒" | "横棒" | "折れ線" | "面")
-                        && values.len() > 1)
+                        && (values.len() > 1 || header.is_some()))
                         || chart.kind == "レーダー" && !values.is_empty()
                         || chart.kind == "散布図"
                     {
@@ -71261,8 +71337,8 @@ impl App {
                                     negative_fill: None,
                                     point_outlines: Default::default(),
                                     point_fills: Default::default(),
-                                    name: format!("系列{}", i + 1),
-                                    name_cell: None,
+                                    name: series_name(c, i + 1),
+                                    name_cell: name_cell(c),
                                     range: Some(format!("{}:{}", address(a, b), address(z, c))),
                                     color,
                                 }
@@ -71274,7 +71350,8 @@ impl App {
                             .enumerate()
                             .map(|(index, column)| DoughnutRing {
                                 range: Some(format!("{}:{}", address(a, b), address(z, column))),
-                                name: format!("系列{}", index + 2),
+                                name: series_name(column, index + 2),
+                                name_cell: name_cell(column),
                                 ..Default::default()
                             })
                             .collect();

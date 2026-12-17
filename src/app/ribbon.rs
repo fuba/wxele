@@ -13589,6 +13589,13 @@ impl App {
                                     command(Aggregate, "項目別集計", Message::Pivot)
                                 ]
                                 .spacing(2),
+                            ))
+                            .push(group(
+                                "系列名",
+                                checkbox(self.chart_auto_header)
+                                    .label("見出しを自動判定")
+                                    .text_size(11)
+                                    .on_toggle(Message::ChartAutoHeader),
                             ));
                     }
                     if self.ribbon_tab == "図形の書式" && self.selected_group.is_some() {
