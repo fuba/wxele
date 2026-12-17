@@ -16397,7 +16397,7 @@ fn write_with_print_definitions(
         write_legacy_notes(&mut p, &mut root, sheet, &part)?;
         super::xls_links::export(&mut p, &mut root, sheet, &part)?;
         if !sheet.xls_validation.is_empty() && d.package.is_none() {
-            let rules = super::xls_validation::rules(sheet, &root)?;
+            let rules = super::xls_validation::rules_named(sheet, &root, &d.xls_defined_names)?;
             replace_ordered(&mut root, rules);
         }
         super::conditional::write(&mut root, &mut styles, sheet, d.package.is_some())?;
@@ -16497,7 +16497,7 @@ fn write_with_print_definitions(
         .cloned()
         .or_else(|| print_definitions.cloned())
         .unwrap_or_else(|| book.new_child("definedNames"));
-    if d.package.is_none() {
+    if d.package.is_none() && print_definitions.is_none() {
         for definition in &d.xls_defined_names {
             let formula = definition
                 .formula

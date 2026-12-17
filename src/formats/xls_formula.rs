@@ -13,7 +13,7 @@ mod functions;
 pub(crate) struct Compiler {
     parser: Parser<'static>,
     links: BTreeMap<u32, u16>,
-    names: Vec<XlsDefinedName>,
+    pub(super) names: Vec<XlsDefinedName>,
 }
 struct Code<'a> {
     context: CellReferenceRC,

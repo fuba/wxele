@@ -103,7 +103,7 @@ pub fn move_range_between(
             })
         };
         if doc.package.is_none() && !sheet.xls_validation.is_empty() {
-            let rules = formats::xls_validation::rules(sheet, &formats::Element::new("worksheet"))?;
+            let rules = formats::xls_validation::rules_named(sheet, &formats::Element::new("worksheet"), &doc.xls_defined_names)?;
             check_validation_move(&rules, doc, from, to)?;
         }
         if sheet.conditional_rules.iter().any(|rule| {

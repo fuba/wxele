@@ -164,7 +164,7 @@ impl App {
         };
         let sheet = ss.get(index)?;
         if doc.package.is_none() && !sheet.xls_validation.is_empty() {
-            let rules = formats::xls_validation::rules(sheet, &formats::Element::new("worksheet")).ok()?;
+            let rules = formats::xls_validation::rules_named(sheet, &formats::Element::new("worksheet"), &doc.xls_defined_names).ok()?;
             return Some(Rc::new(parse_rules(doc, index, &rules)));
         }
         let part = sheet.source_part.as_ref()?;

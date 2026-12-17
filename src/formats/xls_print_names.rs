@@ -2043,6 +2043,23 @@ impl Globals {
         Ok(stack.pop().unwrap())
     }
 }
+// The writer emits user names before built-in print names. Input files
+// may interleave them, so translate one-based BIFF indexes on import.
+pub(super) fn user_name_indexes(data: &[u8]) -> Result<Vec<u32>> {
+    let globals = Globals::parse(data)?;
+    let mut index = 0;
+    let mut map = vec![0];
+    for bytes in &globals.names {
+        if word(bytes, 0)? & 0x20 == 0 {
+            index += 1;
+            map.push(index);
+        } else {
+            map.push(0);
+        }
+    }
+    Ok(map)
+}
+
 pub(super) fn read_defined_names(
     data: &[u8],
     metadata: &[(String, String)],

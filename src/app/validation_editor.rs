@@ -64,9 +64,6 @@ fn list_source(doc: &mut Document, owner: usize, text: &str) -> crate::Result<St
         validate(text)?;
         return Ok(text.into());
     }
-    if doc.is_legacy_xls() {
-        return Err("旧 XLS では同じシートの候補範囲を指定してください".into());
-    }
     let Content::Sheets(sheets) = &doc.content else { return Err("表計算専用です".into()) };
     let entries = defined_names::list(doc)?;
     let lookup = |name: &str| sheets.iter().enumerate()
@@ -107,9 +104,18 @@ fn list_source(doc: &mut Document, owner: usize, text: &str) -> crate::Result<St
     }
     let name = (1..).map(|i| format!("_WxeleList_{i}"))
         .find(|n| !occupied.contains(&n.to_lowercase())).unwrap();
-    defined_names::apply(doc, None, Entry {
-        key: Key { name: name.clone(), scope: None }, formula: Some(formula), hidden: true,
-    })?;
+    if doc.is_legacy_xls() && doc.package.is_none() {
+        if doc.xls_workbook_protection.is_some_and(|p| p.structure_locked()) {
+            return Err("ブック構造が保護されています".into());
+        }
+        doc.xls_defined_names.push(XlsDefinedName {
+            name: name.clone(), scope: None, formula: Some(formula), hidden: true,
+        });
+    } else {
+        defined_names::apply(doc, None, Entry {
+            key: Key { name: name.clone(), scope: None }, formula: Some(formula), hidden: true,
+        })?;
+    }
     Ok(name)
 }
 
@@ -199,7 +205,7 @@ impl Draft {
             return Err("拡張入力規則があるシートは変更できません".into());
         }
         let mut rules = if legacy && !sheet.xls_validation.is_empty() {
-            formats::xls_validation::rules(sheet, &root)?
+            formats::xls_validation::rules_named(sheet, &root, &next.xls_defined_names)?
         } else {
             root.child("dataValidations").cloned().unwrap_or_else(|| root.new_child("dataValidations"))
         };
@@ -234,7 +240,7 @@ impl Draft {
         rules.children = kept;
         if let Some(pair) = pair {
             let rule = self.rule(&rules, pair, selected)?;
-            if legacy { raw.push(formats::xls_validation::encode(&rule).ok_or("旧 XLS の参照や範囲の制限を確認してください")?); }
+            if legacy { raw.push(formats::xls_validation::encode_named(&rule, &next.xls_defined_names).ok_or("旧 XLS の参照や範囲の制限を確認してください")?); }
             rules.push(rule);
         } else if removed == 0 {
             return Err("選択範囲に入力規則はありません".into());
@@ -247,7 +253,7 @@ impl Draft {
             if !raw.is_empty() {
                 sheet.xls_validation.push(header);
                 sheet.xls_validation.extend(raw);
-                formats::xls_validation::rules(sheet, &root)?;
+                formats::xls_validation::rules_named(sheet, &root, &next.xls_defined_names)?;
             }
         } else {
             let count = rules.elements().count();
@@ -583,6 +589,38 @@ mod tests {
                 assert_eq!(app.list_choices().unwrap(), ["仮","確定"]);
             }
         }
+    }
+
+    #[test]
+    fn xls_master_list_survives_biff_and_conversion() {
+        let base = std::env::temp_dir().join(format!("wxele-master-{}", new_chart_id()));
+        let path = base.with_extension("xls");
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+        ss.push(Sheet::new("店舗一覧"));
+        ss[1].ensure_cell(2,1).set_user_input("東京".into());
+        ss[1].ensure_cell(3,1).set_user_input("大阪".into());
+        doc.recalculate();
+        formats::save(&mut doc, &path).unwrap();
+        let doc = formats::open(&path).unwrap();
+        let mut doc = Draft { first: "=店舗一覧!A2:A3".into(), ..Draft::default() }
+            .edit(&doc, 0, &[(1,1,3,1)], false).unwrap();
+        for ext in ["xls", "xls", "xlsx", "xls"] {
+            let file = base.with_extension(ext);
+            formats::save(&mut doc, &file).unwrap();
+            doc = formats::open(&file).unwrap();
+            let mut app = App::from_tabs(
+                vec![Tab::new(doc.clone())], 0, String::new(), PathBuf::new(),
+                Some(PathBuf::from("isolated-biff-master.png")),
+            );
+            app.select_cells((3,1), (3,1));
+            assert_eq!(app.list_choices().unwrap_or_default(), ["東京", "大阪"], "{ext}");
+            assert!(app.check_list_value(0,3,1,"福岡").is_err());
+            assert_eq!(crate::defined_names::list(&doc).unwrap().len(), 1);
+            if ext == "xlsx" { std::fs::remove_file(&path).unwrap(); }
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(base.with_extension("xlsx")).unwrap();
     }
 
     #[test]

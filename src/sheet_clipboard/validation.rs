@@ -21,7 +21,7 @@ fn read(doc: &Document, sheet: &Sheet) -> Result<Option<Element>> {
         }
         Ok(root.child("dataValidations").cloned())
     } else if !sheet.xls_validation.is_empty() {
-        formats::xls_validation::rules(sheet, &Element::new("worksheet")).map(Some)
+        formats::xls_validation::rules_named(sheet, &Element::new("worksheet"), &doc.xls_defined_names).map(Some)
     } else {
         Ok(None)
     }
@@ -153,13 +153,13 @@ fn append(doc: &mut Document, index: usize, additions: Vec<Element>) -> Result<(
             dest.xls_validation.push(header);
         }
         for rule in additions {
-            let data = formats::xls_validation::encode(&rule)
+            let data = formats::xls_validation::encode_named(&rule, &doc.xls_defined_names)
                 .ok_or("旧 XLS の入力規則の制限を超えています。値のみ貼り付けを使用してください")?;
             dest.xls_validation.push(data);
         }
         let count = (dest.xls_validation.len()-1) as u32;
         dest.xls_validation[0][14..].copy_from_slice(&count.to_le_bytes());
-        formats::xls_validation::rules(dest, &Element::new("worksheet"))?;
+        formats::xls_validation::rules_named(dest, &Element::new("worksheet"), &doc.xls_defined_names)?;
     } else {
         if doc.package.is_none() || sheet.source_part.is_none() {
             *doc = formats::materialize_sheet_edit(doc)?;

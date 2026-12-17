@@ -11,7 +11,7 @@ binary=$1
 case $2 in
     row) select_axis=shift+space; moved=G32 ;;
     column) select_axis=ctrl+space; moved=H31 ;;
-    reference|master) ;;
+    reference|master|legacy-master) ;;
     *) exit 2 ;;
 esac
 stop_app() {
@@ -44,6 +44,30 @@ sheets = json.load(open(sys.argv[1]))['content']['Sheets']
 assert any(s['cells'].get(sys.argv[2], {}).get('value') == sys.argv[3] for s in sheets), sys.argv
 PY
 }
+if [[ $2 == legacy-master ]]; then
+    book="$scratch/master.xls"
+    cp examples/見積書.xls "$book"
+    "$binary" --open "$book" --ribbon 挿入 &
+    app=$!
+    window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app" | head -1)
+    xdotool windowfocus --sync "$window"
+    xdotool windowsize --sync "$window" 1280 840
+    sleep 1.8
+    xdotool mousemove 200 65 click 1 sleep 1 key ctrl+Page_Up sleep .7
+    save_changed_workbook "$book"
+    stop_app
+    open_book G32:G34
+    xdotool mousemove 1157 55 click 1 sleep .55
+    printf "%s" "='見積書 (2)'!B14:B15" | xclip -selection clipboard -silent 2>"$scratch/clipboard.log"
+    sleep .3
+    xdotool mousemove 306 68 click 1 sleep .25 key ctrl+v sleep .6
+    xdotool mousemove 574 56 click 1 sleep .5
+    choose_and_save 208 G32 印刷・製本
+    open_book G34
+    choose_and_save 182 G34 デザイン制作
+    echo 'Verified BIFF dropdown after reopening the duplicated estimate'
+    exit 0
+fi
 if [[ $2 == master ]]; then
     book="$scratch/master.xlsx"
     cp examples/売上月報.xlsx "$book"

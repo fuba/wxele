@@ -155,8 +155,10 @@ pub fn read_xls(path: &Path) -> Result<Document> {
             )
         })
     );
-    for sheet in sheets.iter().filter(|s| !s.xls_validation.is_empty()) {
-        if let Err(message) = super::xls_validation::rules(sheet, &super::Element::new("worksheet")) {
+    let name_map = super::xls_print_names::user_name_indexes(&workbook)?;
+    for sheet in sheets.iter_mut().filter(|s| !s.xls_validation.is_empty()) {
+        super::xls_validation::normalize_names(sheet, &name_map);
+        if let Err(message) = super::xls_validation::rules_named(sheet, &super::Element::new("worksheet"), &d.xls_defined_names) {
             d.warnings.push(message);
         }
     }
@@ -3763,7 +3765,7 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
         super::xls_print::write_phonetic_visibility(s, phonetic_font_id, &mut b)?;
         super::xls_conditional::write(s, &mut fonts, &mut compiler, &mut b)?;
         super::xls_links::write(s, &mut b)?;
-        super::xls_validation::write(s, &mut b)?;
+        super::xls_validation::write(s, &compiler.names, &mut b)?;
         let tab_color_offset = super::xls_print::write_sheet_tab_color(s, &mut b);
         record(0x000A, &[], &mut b);
         let patch_locations: Vec<_> = std::iter::once((index_start + 16, column_position))

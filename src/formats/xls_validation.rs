@@ -1,5 +1,5 @@
 //! BIFF8 DVal / Dv (MS-XLS 2.4.96, 2.4.95). Keep the original formula
-//! tokens for XLS. Only carry tokens independent of workbook indexes.
+//! tokens for XLS. Normalize PtgName indexes to the user-name table.
 use super::{Element, Node, legacy::record};
 use crate::{Result, model::*};
 
@@ -91,7 +91,45 @@ fn operand(tokens: &[u8], literal: bool, areas: &[PrintArea]) -> Option<String> 
     }
 }
 
-fn decode(mut data: &[u8], parent: &Element) -> Option<Element> {
+// Only a single PtgName token in the first operand of a nonliteral
+// list is supported. Never scan arbitrary token bytes for name indexes.
+fn name_offset(bytes: &[u8]) -> Option<usize> {
+    let flags = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
+    if flags & 0x8f != 3 { return None; }
+    let mut rest = &bytes[4..];
+    for _ in 0..4 {
+        let len = word(&mut rest)?;
+        string(&mut rest, usize::from(len))?;
+    }
+    let token = formula_tokens(&mut rest)?;
+    if !matches!(token, [0x23 | 0x43 | 0x63, _, _, _, _]) { return None; }
+    Some(bytes.len() - rest.len() - 4)
+}
+
+pub(super) fn normalize_names(sheet: &mut Sheet, indexes: &[u32]) {
+    for data in sheet.xls_validation.iter_mut().skip(1) {
+        if let Some(at) = name_offset(data) {
+            let index = u32::from_le_bytes(data[at..at+4].try_into().unwrap());
+            let mapped = indexes.get(index as usize).copied().unwrap_or(0);
+            data[at..at+4].copy_from_slice(&mapped.to_le_bytes());
+        }
+    }
+}
+
+fn list_index(names: &[XlsDefinedName], text: &str) -> Option<usize> {
+    let mut matches = names.iter().enumerate()
+        .filter(|(_, n)| sheet_names_match(&n.name, text));
+    let (index, entry) = matches.next()?;
+    if matches.next().is_some() || entry.scope.is_some() { return None; }
+    let (_, cells) = split_sheet_reference(entry.formula.as_deref()?)?;
+    let (a,b,z,d) = range(cells)?;
+    if (a != z && b != d) || z > 65536 || d > 256
+        || !cells.split(':').all(|s| s.starts_with('$') && s.matches('$').count() == 2)
+    { return None; }
+    Some(index + 1)
+}
+
+fn decode(mut data: &[u8], parent: &Element, names: &[XlsDefinedName]) -> Option<Element> {
     let flags = u32::from(word(&mut data)?) | (u32::from(word(&mut data)?) << 16);
     let kind = *KINDS.get((flags & 15) as usize)?;
     let mut rule = parent.new_child("dataValidation");
@@ -130,6 +168,17 @@ fn decode(mut data: &[u8], parent: &Element) -> Option<Element> {
     }
     rule.set("sqref", &areas.join(" "));
     for (key, tokens) in ["formula1", "formula2"].into_iter().zip(formulas) {
+        if kind == "list" && key == "formula1" && !literal
+            && let [0x23 | 0x43 | 0x63, a,b,c,d] = tokens
+        {
+            let index = u32::from_le_bytes([*a,*b,*c,*d]) as usize;
+            let name = &names.get(index.checked_sub(1)?)?.name;
+            if list_index(names, name)? != index { return None; }
+            let mut node = rule.new_child(key);
+            node.children.push(Node::Text(name.clone()));
+            rule.push(node);
+            continue;
+        }
         let value = operand(tokens, literal, &ranges)?;
         if value.is_empty() { continue; }
         if kind == "list" && !literal && range(&value).is_none() { return None; }
@@ -141,6 +190,10 @@ fn decode(mut data: &[u8], parent: &Element) -> Option<Element> {
 }
 
 pub(crate) fn rules(sheet: &Sheet, root: &Element) -> Result<Element> {
+    rules_named(sheet, root, &[])
+}
+
+pub(crate) fn rules_named(sheet: &Sheet, root: &Element, names: &[XlsDefinedName]) -> Result<Element> {
     let mut rules = root.new_child("dataValidations");
     let bad = || format!("{}: この旧 XLS の入力規則を保持できないため保存できません", sheet.name);
     let (header, records) = sheet.xls_validation.split_first().ok_or_else(bad)?;
@@ -155,14 +208,14 @@ pub(crate) fn rules(sheet: &Sheet, root: &Element) -> Result<Element> {
     rules.set("count", &records.len().to_string());
     for data in records {
         if data.len() > 8224 { return Err(bad()); }
-        rules.push(decode(data, &rules).ok_or_else(bad)?);
+        rules.push(decode(data, &rules, names).ok_or_else(bad)?);
     }
     Ok(rules)
 }
 
-pub(super) fn write(sheet: &Sheet, out: &mut Vec<u8>) -> Result<()> {
+pub(super) fn write(sheet: &Sheet, names: &[XlsDefinedName], out: &mut Vec<u8>) -> Result<()> {
     if sheet.xls_validation.is_empty() { return Ok(()); }
-    rules(sheet, &Element::new("worksheet"))?;
+    rules_named(sheet, &Element::new("worksheet"), names)?;
     let mut header = sheet.xls_validation[0].clone();
     // The selected cell's temporary dropdown object isn't copied.
     header[10..14].fill(0xff);
@@ -192,6 +245,10 @@ fn append_ranges(data: &mut Vec<u8>, areas: &[PrintArea]) -> Option<()> {
 }
 
 pub(crate) fn encode(rule: &Element) -> Option<Vec<u8>> {
+    encode_named(rule, &[])
+}
+
+pub(crate) fn encode_named(rule: &Element, names: &[XlsDefinedName]) -> Option<Vec<u8>> {
     let code = |key: &str, default: &str, values: &[&str]| {
         let value = rule.attr(key).unwrap_or(default);
         values.iter().position(|&s| s == value).map(|n| n as u32)
@@ -231,6 +288,10 @@ pub(crate) fn encode(rule: &Element) -> Option<Vec<u8>> {
                 let n = u8::try_from(text.encode_utf16().count()).ok()?;
                 tokens.extend([0x17,n,1]);
                 tokens.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+            } else if kind == 3 && key == "formula1" {
+                let index = u32::try_from(list_index(names, value)?).ok()?;
+                tokens.push(0x23);
+                tokens.extend(index.to_le_bytes());
             } else {
                 let x = value.parse::<f64>().ok()?;
                 if !x.is_finite() { return None; }
@@ -246,6 +307,9 @@ pub(crate) fn encode(rule: &Element) -> Option<Vec<u8>> {
 }
 
 pub(super) fn import(doc: &mut Document) -> Result<()> {
+    if let Content::Sheets(ss) = &doc.content && doc.package.is_some() {
+        doc.xls_defined_names = super::xls_formula::Compiler::for_document(doc, ss)?.names;
+    }
     let (Some(package), Content::Sheets(sheets)) = (&doc.package, &mut doc.content) else {
         return Ok(());
     };
@@ -274,7 +338,7 @@ pub(super) fn import(doc: &mut Document) -> Result<()> {
         sheet.xls_validation.push(header);
         for rule in rules.elements() {
             if rule.local() != "dataValidation" { return Err(unsupported()); }
-            sheet.xls_validation.push(encode(rule).ok_or_else(unsupported)?);
+            sheet.xls_validation.push(encode_named(rule, &doc.xls_defined_names).ok_or_else(unsupported)?);
         }
     }
     Ok(())
@@ -296,4 +360,30 @@ fn relative_operands_keep_the_first_anchor_and_check_every_destination() {
     assert!(reference("C9", &areas, false).is_none());
     assert!(operand(&[0x4c, 0, 0, 254, 255], false, &areas).is_none());
     assert_eq!(operand(&[0x1e, 5, 0, 0x13], false, &areas).as_deref(), Some("-5"));
+}
+
+#[test]
+fn named_dropdown_remaps_builtin_indexes_and_rejects_missing_names() {
+    let names = [XlsDefinedName {
+        name: "BranchList".into(), scope: None, hidden: true,
+        formula: Some("'Branches'!$B$2:$B$3".into()),
+    }];
+    let mut rule = Element::new("dataValidation").with("type", "list").with("sqref", "D1:D5");
+    let mut input = rule.new_child("formula1");
+    input.children.push(Node::Text("BranchList".into()));
+    rule.push(input);
+    let mut bytes = encode_named(&rule, &names).unwrap();
+    let at = name_offset(&bytes).unwrap();
+    assert_eq!(&bytes[at-1..at+4], &[0x23,1,0,0,0]);
+    let mut sheet = Sheet::new("Entry");
+    for (index, valid) in [(2u32, true), (1, false), (0, false), (3, false)] {
+        bytes[at..at+4].copy_from_slice(&index.to_le_bytes());
+        sheet.xls_validation = vec![vec![0;18], bytes.clone()];
+        normalize_names(&mut sheet, &[0,0,1]);
+        let parsed = decode(&sheet.xls_validation[1], &Element::new("dataValidations"), &names);
+        assert_eq!(parsed.is_some(), valid);
+        if let Some(node) = parsed {
+            assert_eq!(node.child("formula1").unwrap().text(), "BranchList");
+        }
+    }
 }
