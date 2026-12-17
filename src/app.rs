@@ -983,6 +983,46 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn disjoint_search_wraps_and_replaces_each_visible_match_once() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        for row in 1..=4 {
+            for col in 1..=3 {
+                ss[0].ensure_cell(row, col).set_user_input("東京".into());
+            }
+        }
+        ss[0].ensure_cell(3, 3).set_user_input("=\"東京\"".into());
+        ss[0].hidden_rows.insert(2);
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((1, 3), (3, 3));
+        app.extra_areas = vec![(1, 1, 3, 1), (3, 1, 4, 1)];
+        let scope = app.selected_areas();
+        app.find = "東京".into();
+        app.replacement = "東京駅".into();
+        app.search_skip_formulas = true;
+        for (backwards, expected) in [(false, (3, 1)), (false, (4, 1)), (false, (1, 1)), (true, (4, 1))] {
+            let _ = app.find_match(backwards);
+            assert_eq!(app.selected, expected, "{}", app.status);
+            assert_eq!(app.selected_areas(), scope);
+            assert!(app.status.contains("4 セル一致"), "{}", app.status);
+        }
+        let _ = app.update(Message::ReplaceArea);
+        assert_eq!(app.selected_areas(), scope);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        for key in ["A1", "C1", "A3", "A4"] {
+            assert_eq!(ss[0].cells[key].input, "東京駅");
+        }
+        for key in ["B1", "B3", "A2", "C2", "C4"] {
+            assert_eq!(ss[0].cells[key].input, "東京");
+        }
+        assert_eq!(ss[0].cells["C3"].input, "=\"東京\"");
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.selected_areas(), scope);
+        assert!(app.tabs[0].undo.is_empty());
+    }
+
+    #[test]
     fn spreadsheet_replace_limits_scope_and_keeps_one_undo_step() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
@@ -50095,11 +50135,7 @@ impl App {
     }
 
     fn add_grid_area(&mut self, start: (u32, u32), end: (u32, u32)) {
-        let area = self.selected_range();
-        let mut previous = std::mem::take(&mut self.extra_areas);
-        if !previous.contains(&area) {
-            previous.push(area);
-        }
+        let previous = self.selected_areas();
         self.select_cells(start, end);
         self.grid_toggle_pending = true;
         self.extra_areas = previous;
@@ -51673,7 +51709,7 @@ impl App {
 
     // A selected part of a merged field formats the anchor, never the
     // independent data that an imported sheet may store beneath the merge.
-    fn phonetic_selection(&self, sheet: &Sheet) -> Vec<PrintArea> {
+    fn selection_with_merge_anchors(&self, sheet: &Sheet) -> Vec<PrintArea> {
         let mut areas = self.selected_areas();
         let mut anchors = std::collections::BTreeSet::new();
         for &area in &areas {
@@ -51687,7 +51723,7 @@ impl App {
         &self,
         sheet: &'a Sheet,
     ) -> impl Iterator<Item = ((u32, u32), &'a Cell)> {
-        let areas = self.phonetic_selection(sheet);
+        let areas = self.selection_with_merge_anchors(sheet);
         // Probe only selected coordinates for small ranges. For whole rows
         // and columns, walk stored readings once instead of expanding blanks.
         let small = areas.iter().copied().map(print_cell_count).sum::<u64>()
@@ -51743,9 +51779,20 @@ impl App {
         };
     }
 
+    // F3 moves the active cell inside a retained selection. That cursor
+    // must not become an extra paste target or a separate printed page.
+    fn active_in_extra_area(&self) -> bool {
+        let (r, c) = self.selected;
+        self.selected == self.end && self.extra_areas.iter().any(|&(a, b, z, d)| {
+            (a..=z).contains(&r) && (b..=d).contains(&c)
+        })
+    }
+
     fn selected_areas(&self) -> Vec<PrintArea> {
         let mut areas = self.extra_areas.clone();
-        areas.push(self.selected_range());
+        if !self.active_in_extra_area() {
+            areas.push(self.selected_range());
+        }
         areas
     }
 
@@ -51837,7 +51884,7 @@ impl App {
     }
 
     fn sheet_phonetic_ribbon_state(&self, sheet: &Sheet) -> (bool, bool, [bool; 2], bool) {
-        let areas = self.phonetic_selection(sheet);
+        let areas = self.selection_with_merge_anchors(sheet);
         let filtered = self.filtered_sheet_rows(sheet);
         let navigation_range = self.sheet_phonetic_navigation_range(sheet, filtered.as_deref());
         let mut previous = self
@@ -55285,8 +55332,7 @@ impl App {
     ) -> bool {
         let mut selection = Vec::new();
         if self.print_target == PrintTarget::Selection {
-            selection.extend_from_slice(&self.extra_areas);
-            selection.push(self.selected_range());
+            selection = self.selected_areas();
         }
         let mut chosen_sheets = Vec::new();
         let mut scope = if let Content::Sheets(sheets) = &self.doc().content {
@@ -59161,7 +59207,7 @@ impl App {
                                 return Task::none();
                             }
                         };
-                        let (top, left, bottom, right) = self.selected_range();
+                        let areas = area_only.then(|| self.selection_with_merge_anchors(&sheets[self.sheet]));
                         for (index, sheet) in sheets.iter().enumerate() {
                             if local && index != self.sheet {
                                 continue;
@@ -59181,7 +59227,9 @@ impl App {
                                 }
                                 let Some((r, c)) = parse_address(address) else { continue };
                                 if covered(r, c)
-                                    || (area_only && !((top..=bottom).contains(&r) && (left..=right).contains(&c)))
+                                    || areas.as_ref().is_some_and(|areas| !areas.iter().any(|&(a, b, z, d)| {
+                                        (a..=z).contains(&r) && (b..=d).contains(&c)
+                                    }))
                                     || (restrict && (sheet.row_hidden(r) || sheet.column_hidden(c)
                                         || visible.as_ref().is_some_and(|rows| !rows.contains(&r))))
                                 {
@@ -59305,7 +59353,12 @@ impl App {
                         self.refresh_automatic_sheet_dimensions();
                     }
                     self.editor = text_editor::Content::with_text(&self.doc().text());
+                    let retained = area_only.then(|| std::mem::take(&mut self.extra_areas));
                     self.sync_cell();
+                    if let Some(areas) = retained {
+                        self.extra_areas = areas;
+                        self.selection_summary_cache.replace(None);
+                    }
                     self.sync_slide();
                     self.preview = false;
                     self.status = if count == 0 {
@@ -75215,6 +75268,9 @@ impl App {
                 return Task::none();
             };
             let current = (self.sheet, self.selected);
+            let scoped = !self.search_book && !self.extra_areas.is_empty();
+            let areas = scoped.then(|| self.selection_with_merge_anchors(&ss[self.sheet]));
+            let restrict = scoped || self.search_visible_cells;
             let mut count = 0usize;
             let mut hidden = 0usize;
             let mut next = None;
@@ -75222,7 +75278,7 @@ impl App {
             for (index, sheet) in ss.iter().enumerate() {
                 if !self.search_book && index != self.sheet { continue; }
                 if self.search_visible_cells && !sheet.visibility.visible() { continue; }
-                let visible = self.search_visible_cells.then(|| self.filtered_sheet_rows(sheet)).flatten();
+                let visible = restrict.then(|| self.filtered_sheet_rows(sheet)).flatten();
                 let covered = crate::cells::sheet_merge_cover(sheet);
                 for (reference, cell) in &sheet.cells {
                     if self.search_skip_formulas && cell.input.starts_with('=') {
@@ -75242,7 +75298,10 @@ impl App {
                     }
                     let Some(pos) = parse_address(reference) else { continue };
                     if covered(pos.0, pos.1)
-                        || (self.search_visible_cells && (sheet.row_hidden(pos.0)
+                        || areas.as_ref().is_some_and(|areas| !areas.iter().any(|&(a, b, z, d)| {
+                            (a..=z).contains(&pos.0) && (b..=d).contains(&pos.1)
+                        }))
+                        || (restrict && (sheet.row_hidden(pos.0)
                             || sheet.column_hidden(pos.1)
                             || visible.as_ref().is_some_and(|rows| !rows.contains(&pos.0))))
                     {
@@ -75273,12 +75332,19 @@ impl App {
                 if self.sheet != index {
                     self.show_workbook_sheet(index);
                 }
+                let retained = scoped.then(|| self.selected_areas());
                 self.selected = pos;
                 self.end = pos;
                 self.row_offset = pos.0.saturating_sub(3);
                 self.col_offset = pos.1.saturating_sub(2);
                 self.sync_cell();
-                self.status = format!("{count} セル一致  {label}{note}");
+                if let Some(areas) = retained {
+                    self.extra_areas = areas;
+                    self.selection_summary_cache.replace(None);
+                    self.status = format!("選択範囲で {count} セル一致  {label}");
+                } else {
+                    self.status = format!("{count} セル一致  {label}{note}");
+                }
             } else if hidden > 0 {
                 self.status = format!("非表示シートのみ {hidden} セル一致");
             } else {
@@ -75960,7 +76026,7 @@ impl App {
                         ));
                     }
                     if !self.extra_areas.is_empty() && self.cell_clipboard_available() {
-                        status = status.push(text(format!("{}範囲・書式と集計 (Escで解除)  ", self.extra_areas.len()+1))
+                        status = status.push(text(format!("{}範囲・書式と集計 (Escで解除)  ", self.extra_areas.len() + usize::from(!self.active_in_extra_area())))
                             .size(layout.status_text_size).wrapping(text::Wrapping::None));
                     }
                     if self.grid_extend_mode && self.cell_clipboard_available() {

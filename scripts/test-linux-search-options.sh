@@ -28,6 +28,10 @@ sheet = """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/200
 <row r="3"><c r="A3" t="str"><f>"Tokyo"</f><v>Tokyo</v></c></row>
 <row r="4"><c r="A4" t="str"><f>"Tokyo2"</f><v>Tokyo2</v></c></row>
 </sheetData></worksheet>"""
+if os.environ["SEARCH_MODE"] == "multi":
+    for r in (1, 2):
+        extras = "".join(f'<c r="{col}{r}" t="inlineStr"><is><t>Tokyo</t></is></c>' for col in "BC")
+        sheet = sheet.replace(f'<row r="{r}">', f'<row r="{r}">{extras}')
 other = sheet.replace("Tokyo2","Tokyo3").replace("Tokyo","Osaka")
 for row in (5, 6):
     extra = f'<row r="{row}"><c r="A{row}" t="inlineStr"><is><t>Osaka</t></is></c></row>'
@@ -90,6 +94,33 @@ field() {
     xdotool type --delay 80 "$2"
     sleep 0.3
 }
+if [[ $SEARCH_MODE == multi ]]; then
+    field 95 Tokyo 55
+    field 340 Kyoto 55
+    xdotool mousemove --window "$window" 77 203 sleep .3 mousedown 1 sleep .3
+    xdotool mousemove --window "$window" 77 223 sleep .3 mouseup 1 sleep .4
+    xdotool keydown ctrl sleep .3 mousemove --window "$window" 201 203 sleep .3 mousedown 1 sleep .3
+    xdotool mousemove --window "$window" 201 223 sleep .3 mouseup 1 sleep .4 keyup ctrl
+    xdotool key F3 sleep .5 key shift+F3 sleep .5
+    click 485 67
+    save_changed_workbook "$scratch/names.xlsx"
+    "$binary" --inspect "$scratch/names.xlsx" >"$scratch/changed"
+    xdotool key ctrl+z sleep .5
+    save_changed_workbook "$scratch/names.xlsx"
+    "$binary" --inspect "$scratch/names.xlsx" >"$scratch/restored"
+    python3 - "$scratch" <<'PY'
+import json, sys
+for stage, city in (("changed", "Kyoto"), ("restored", "Tokyo")):
+    cells = json.load(open(sys.argv[1] + "/" + stage))["content"]["Sheets"][0]["cells"]
+    values = {key: cell["input"] for key, cell in cells.items()}
+    for key in ("A1", "C1", "C2"):
+        assert values[key] == city, values
+    assert values["A2"] == city + "2" and values["B1"] == values["B2"] == "Tokyo", values
+    assert values["A3"] == '="Tokyo"' and values["A4"] == '="Tokyo2"', values
+    print(stage, values)
+PY
+    exit 0
+fi
 if [[ $SEARCH_MODE == protected ]]; then
     # "10" appears in a locked, hidden expression and an unlocked input.
     field 95 10 55
