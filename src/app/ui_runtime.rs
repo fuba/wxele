@@ -7786,7 +7786,7 @@ mod tests {
         for narrow in [0, DATA_PAGE_NARROW] {
             let available = (1 << DataGroup::ALL.len()) - 1;
             let mut seen = 0;
-            for page in [DataPage::Edit, DataPage::Summary, DataPage::Sheet, DataPage::Pivot] {
+            for page in [DataPage::Edit, DataPage::Summary, DataPage::Sheet, DataPage::Pivot, DataPage::Validation] {
                 let mask = available | narrow | ((page as u32) << DATA_PAGE_SHIFT);
                 let groups = data_group_plan(mask).map(|(group, _)| group).collect::<Vec<_>>();
                 match page {
@@ -7795,6 +7795,7 @@ mod tests {
                     DataPage::Summary => assert_eq!(groups, [Summary]),
                     DataPage::Sheet if narrow == 0 => assert_eq!(groups, [Sheet]),
                     DataPage::Sheet => assert_eq!(groups, [Names, Table, Sheet]),
+                    DataPage::Validation => assert_eq!(groups, [Validation]),
                     DataPage::Pivot => assert!(groups.contains(&SelectedPivot)),
                 }
                 for group in groups {
@@ -7831,6 +7832,7 @@ mod tests {
                 ("データ整理", true),
                 ("集計", true),
                 ("シート", false),
+                ("入力規則", false),
             ]
         );
         assert_eq!(

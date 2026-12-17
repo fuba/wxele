@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Use a private X server for the pointer and keyboard, including the popup.
+set -euo pipefail
+unset DISPLAY WAYLAND_DISPLAY
+exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$1" <<'ISOLATED'
+set -euo pipefail
+source scripts/linux-save-check.sh
+scratch=$(mktemp -d)
+export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+binary=$1
+stop_app() {
+    if [[ -n ${app:-} ]]; then
+        kill "$app" 2>/dev/null || true
+        wait "$app" 2>/dev/null || true
+        app=
+    fi
+}
+trap 'stop_app; rm -rf -- "$scratch"' EXIT
+open_book() {
+    "$binary" --open "$book" --ribbon データ &
+    app=$!
+    window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app" | head -1)
+    xdotool windowfocus --sync "$window"
+    xdotool windowsize --sync "$window" 1460 940
+    sleep 1.5
+    xdotool mousemove 53 156 click 1 sleep .2 key ctrl+a
+    xdotool type --delay 80 "$1"
+    xdotool key Return sleep .6
+}
+choose_and_save() {
+    xdotool mousemove 1270 158 click 1 sleep .4 mousemove 1230 "$1" click 1 sleep .6
+    save_changed_workbook "$book"
+    stop_app
+    "$binary" --portable-fonts --inspect "$book" > "$scratch/report.json"
+    python3 -B - "$scratch/report.json" "$2" "$3" <<'PY'
+import json,sys
+sheets = json.load(open(sys.argv[1]))['content']['Sheets']
+assert any(s['cells'].get(sys.argv[2], {}).get('value') == sys.argv[3] for s in sheets), sys.argv
+PY
+}
+for ext in xlsx xls; do
+    book="$scratch/check.$ext"
+    if [[ $ext == xlsx ]]; then
+        cp examples/売上集計.xlsx "$book"
+        button=1276
+    else
+        cp examples/見積書.xls "$book"
+        button=1157
+    fi
+    open_book G30:G31
+    xdotool mousemove "$button" 55 click 1 sleep .55
+    xdotool mousemove 306 68 click 1 sleep .25 type --delay 75 'Tokyo,Osaka'
+    xdotool mousemove 574 56 click 1 sleep .5
+    choose_and_save 208 G30 Osaka
+    open_book G31
+    choose_and_save 182 G31 Tokyo
+    echo "$ext list created, saved and reused"
+done
+ISOLATED

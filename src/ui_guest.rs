@@ -5890,6 +5890,7 @@ pub extern "C" fn data_group_plan(available: u32, page: u32) -> u64 {
             Summary => page_kind == DataPage::Summary as u32,
             Names | Table => page_kind == (if narrow { DataPage::Sheet } else { DataPage::Edit }) as u32,
             Sheet => page_kind == DataPage::Sheet as u32,
+            Validation => page_kind == DataPage::Validation as u32,
             _ => page_kind == DataPage::Pivot as u32,
         }
     };
@@ -5933,6 +5934,7 @@ pub extern "C" fn data_group_label(index: u32) -> u64 {
         Some(Cleanup) => "データ整理",
         Some(Summary) => "集計",
         Some(Sheet) => "シート",
+        Some(Validation) => "入力規則",
         None => return 0,
     };
     word_decoration_string(label)

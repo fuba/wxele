@@ -171,7 +171,7 @@ pub(super) fn write(sheet: &Sheet, out: &mut Vec<u8>) -> Result<()> {
     Ok(())
 }
 
-fn encode(rule: &Element) -> Option<Vec<u8>> {
+pub(crate) fn encode(rule: &Element) -> Option<Vec<u8>> {
     let code = |key: &str, default: &str, values: &[&str]| {
         let value = rule.attr(key).unwrap_or(default);
         values.iter().position(|&s| s == value).map(|n| n as u32)

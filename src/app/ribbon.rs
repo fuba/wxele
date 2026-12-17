@@ -16650,6 +16650,34 @@ impl App {
                     .into(),
                 );
                 data_groups[DataGroup::Sheet as usize] = Some(sheet_controls.into());
+                if self.data_page == ui_abi::DataPage::Validation {
+                    let draft = &self.validation_draft;
+                    let choices = super::validation_editor::TYPES;
+                    let kind = pick_list(choices.to_vec(), Some(choices[draft.kind]), Message::ValidationKind)
+                        .text_size(14).padding(6).width(106);
+                    let example = match draft.kind {
+                        0 => "例　東京,大阪　または　=$A$1:$A$5",
+                        3 => "下限　2026/4/1",
+                        4 => "下限　9:00",
+                        _ => "下限またはセル参照",
+                    };
+                    let first = text_input(example, &draft.first)
+                        .on_input(Message::ValidationFirst)
+                        .on_submit(Message::ApplyValidation(false))
+                        .size(14).padding(6).width(if draft.kind == 0 { 338 } else { 166 });
+                    let mut fields = row![kind, first].spacing(6).align_y(iced::Alignment::Center);
+                    if draft.kind != 0 {
+                        fields = fields.push(text_input("上限またはセル参照", &draft.last)
+                            .on_input(Message::ValidationLast)
+                            .on_submit(Message::ApplyValidation(false))
+                            .size(14).padding(6).width(166));
+                    }
+                    data_groups[DataGroup::Validation as usize] = Some(fields
+                        .push(hint(command(IconKind::Save, "適用", Message::ApplyValidation(false)),
+                            "選択範囲に設定します。空白を許可し、条件に合わない入力を止めます"))
+                        .push(hint(command(IconKind::Remove, "解除", Message::ApplyValidation(true)),
+                            "選択範囲の入力規則を解除します。セルの値は残ります")).into());
+                }
                 data_groups[DataGroup::Names as usize] = Some(self.name_controls());
                 let available = data_groups
                     .iter()
@@ -16720,6 +16748,8 @@ impl App {
                         ),
                     ]
                     .spacing(4);
+                    more = more.push(hint(command(IconKind::SheetHeadings, "入力規則",
+                        Message::DataPage(DataPage::Validation)), "リストや数値・日時・文字数による入力制限"));
                     if has_pivot {
                         more = more.push(command(
                             IconKind::SheetHeadings,

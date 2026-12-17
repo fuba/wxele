@@ -10,6 +10,7 @@ mod chart_sheet;
 mod previous_version;
 mod delimited;
 mod list_validation;
+mod validation_editor;
 mod fill_blanks;
 mod range_drag;
 mod visible_selection;
@@ -46987,6 +46988,10 @@ pub enum Message {
     SheetProtection(bool),
     HighlightInputs(bool),
     FirstInputField,
+    ValidationKind(&'static str),
+    ValidationFirst(String),
+    ValidationLast(String),
+    ApplyValidation(bool),
     InputCells(bool),
     HideCellFormulas(bool),
     SheetDefaultRowsHidden(bool),
@@ -48745,6 +48750,7 @@ pub struct App {
     overflow_index: std::cell::RefCell<Option<SheetOverflowIndex>>,
     sheet_note_cache: std::cell::RefCell<Option<SheetNoteCache>>,
     show_sheet_note: bool,
+    validation_draft: validation_editor::Draft,
     validation_cache: std::cell::RefCell<list_validation::Cache>,
     filtered_rows_cache: std::cell::RefCell<Option<FilteredSheetRows>>,
     show_selection_extremes: bool,
@@ -50449,6 +50455,7 @@ impl App {
             overflow_index: Default::default(),
             sheet_note_cache: Default::default(),
             show_sheet_note: false,
+            validation_draft: Default::default(),
             validation_cache: Default::default(),
             filtered_rows_cache: Default::default(),
             show_selection_extremes: false,
@@ -73689,6 +73696,14 @@ impl App {
             }
             Message::HighlightInputs(show) => self.highlight_inputs = show,
             Message::FirstInputField => return self.first_input_field(),
+            Message::ValidationKind(kind) => {
+                if let Some(index) = validation_editor::TYPES.iter().position(|&s| s == kind) {
+                    self.validation_draft = validation_editor::Draft { kind: index, ..Default::default() };
+                }
+            }
+            Message::ValidationFirst(value) => self.validation_draft.first = value,
+            Message::ValidationLast(value) => self.validation_draft.last = value,
+            Message::ApplyValidation(clear) => self.apply_validation(clear),
             Message::SheetProtection(_) | Message::InputCells(_) | Message::HideCellFormulas(_) => {
                 if self.doc().read_only || self.on_chart_sheet() { return Task::none(); }
                 if let Some(task) = self.rejected_cell_input() { return task; }

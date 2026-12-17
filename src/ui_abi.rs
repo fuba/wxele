@@ -1612,10 +1612,11 @@ pub enum DataGroup {
     Cleanup,
     Summary,
     Sheet,
+    Validation,
 }
 
 impl DataGroup {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::PivotPrint,
         Self::Names,
         Self::Table,
@@ -1630,6 +1631,7 @@ impl DataGroup {
         Self::Cleanup,
         Self::Summary,
         Self::Sheet,
+        Self::Validation,
     ];
 }
 
@@ -1647,6 +1649,7 @@ pub enum DataPage {
     Summary,
     Sheet,
     Pivot,
+    Validation,
 }
 
 pub const DATA_PAGE_SHIFT: u32 = 24;
