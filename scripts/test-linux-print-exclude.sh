@@ -58,6 +58,36 @@ click() {
     xdotool click 1
     sleep 0.6
 }
+if [[ ${3:-} == multi ]]; then
+    # Select quantity first and product second. The internal column stays private.
+    xdotool mousemove --window "$window" 164 273 sleep .3 mousedown 1 sleep .3
+    xdotool mousemove --window "$window" 164 327 sleep .3 mouseup 1 sleep .5
+    xdotool keydown ctrl sleep .3 mousemove --window "$window" 80 273 sleep .3 mousedown 1 sleep .3
+    xdotool mousemove --window "$window" 80 327 sleep .4 mouseup 1 sleep .4 keyup ctrl
+    click 984 119
+    book="$scratch/book.$BOOK_EXT"
+    save_changed_workbook "$book"
+    "$binary" --export-print "$book" "$scratch/selected.pdf"
+    click 164 301
+    xdotool keydown ctrl sleep .3 mousemove --window "$window" 80 301 sleep .3 click 1 sleep .4 keyup ctrl
+    click 1193 59
+    save_changed_workbook "$book"
+    "$binary" --export-print "$book" "$scratch/excluded.pdf"
+    keys ctrl+z
+    save_changed_workbook "$book"
+    "$binary" --export-print "$book" "$scratch/restored.pdf"
+    python3 -B - "$scratch" <<'PY'
+import pathlib, runpy, sys
+pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"]
+for stage in ("selected", "excluded", "restored"):
+    actual = ["".join(op for op in page if isinstance(op, str))
+              for page in pages(pathlib.Path(sys.argv[1]) / (stage + ".pdf"))]
+    expected = ["数量", "24", "商品", "手帳"] if stage == "excluded" else ["数量1224", "商品鉛筆手帳"]
+    assert actual == expected, (stage, actual)
+    print(stage, actual)
+PY
+    exit 0
+fi
 if [[ ${3:-} == dimension-keys ]]; then
     keys ctrl+Home shift+Down shift+Right
     click 1078 59

@@ -9832,6 +9832,37 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn multi_print_ranges_keep_selection_order_and_exclude_all_cuts() {
+        let mut app = app();
+        app.select_cells((1, 1), (3, 2));
+        app.extra_areas = vec![(1, 4, 3, 5), (1, 2, 3, 3)];
+        let _ = app.update(Message::UseSelectionAsPrintRange);
+        assert_eq!(app.settings().range, "D1:E3,B1:C3,A1:A3");
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.settings().range, "");
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.settings().range, "D1:E3,B1:C3,A1:A3");
+        app.select_cells((1, 2), (3, 2));
+        app.extra_areas.push((1, 5, 3, 5));
+        let _ = app.update(Message::ExcludeSelectionFromPrintRange);
+        assert_eq!(app.settings().range, "D1:D3,C1:C3,A1:A3", "{}", app.status);
+        app.select_cells((1, 9), (3, 9));
+        app.extra_areas.push((1, 7, 3, 7));
+        let _ = app.update(Message::AddSelectionToPrintRange);
+        let expected = "D1:D3,C1:C3,A1:A3,G1:G3,I1:I3";
+        assert_eq!(app.settings().range, expected, "{}", app.status);
+        let count = app.tabs[0].undo.len();
+        let _ = app.update(Message::AddSelectionToPrintRange);
+        assert_eq!(app.tabs[0].undo.len(), count);
+        let file = std::env::temp_dir().join(format!("wxele-multi-print-{}.xlsx", new_chart_id()));
+        formats::save(app.doc_mut(), &file).unwrap();
+        let doc = formats::open(&file).unwrap();
+        std::fs::remove_file(file).unwrap();
+        let Content::Sheets(ss) = &doc.content else { panic!() };
+        assert_eq!(ss[0].print.range, expected);
+    }
+
+    #[test]
     fn adding_selection_expands_rectangles_and_avoids_reprinting_overlap() {
         let mut app = app();
         let _ = app.update(Message::PrintRange("A1:B2".into()));
@@ -51679,13 +51710,15 @@ impl App {
         area
     }
 
-    fn print_selection_area(&self, sheet: &Sheet) -> crate::Result<PrintArea> {
-        let area @ (top, left, bottom, right) = self.selected_range();
+    fn print_selection_areas(&self, sheet: &Sheet) -> crate::Result<Vec<PrintArea>> {
         let limits @ (rows, columns) = self.doc().sheet_cell_limits();
-        if (top == 1 && bottom == rows) || (left == 1 && right == columns) {
-            return Ok(area);
-        }
-        layout::selection_area(sheet, area, limits)
+        self.selected_areas().into_iter().map(|area @ (top, left, bottom, right)| {
+            if (top == 1 && bottom == rows) || (left == 1 && right == columns) {
+                Ok(area)
+            } else {
+                layout::selection_area(sheet, area, limits)
+            }
+        }).collect()
     }
 
     fn refresh_cell_address(&mut self) {
@@ -65290,8 +65323,12 @@ impl App {
                     return Task::none();
                 }
                 let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
-                let area = match self.print_selection_area(&sheets[self.sheet]) {
-                    Ok(area) => area,
+                let area = match self.print_selection_areas(&sheets[self.sheet]) {
+                    Ok(areas) if areas.len() == 1 => areas[0],
+                    Ok(_) => {
+                        self.status = "自動拡張する印刷範囲は1か所を選択してください".into();
+                        return Task::none();
+                    }
                     Err(error) => {
                         self.status = error;
                         return Task::none();
@@ -65340,26 +65377,42 @@ impl App {
                 let Content::Sheets(sheets) = &self.doc().content else {
                     return Task::none();
                 };
-                let area = match self.print_selection_area(&sheets[self.sheet]) {
-                    Ok(area) => area,
+                let areas = match self.print_selection_areas(&sheets[self.sheet]) {
+                    Ok(areas) => areas,
                     Err(error) => {
                         self.status = error;
                         return Task::none();
                     }
                 };
-                self.print_range_draft =
-                    PrintRegion::from_selection(area, self.doc().sheet_cell_limits())
-                        .reference(false);
+                let limits = self.doc().sheet_cell_limits();
+                // Preserve page order even for adjacent rectangles. Whole axes
+                // stay symbolic so later entries can extend the printed extent.
+                let mut ranges = Vec::new();
+                let mut covered = Vec::new();
+                for area in areas {
+                    let region = PrintRegion::from_selection(area, limits);
+                    if matches!(region, PrintRegion::Cells(_)) {
+                        for part in uncovered_print_areas(area, &covered) {
+                            ranges.push(PrintRegion::Cells(part).reference(false));
+                        }
+                    } else if !covered.contains(&area) {
+                        ranges.push(region.reference(false));
+                    }
+                    covered.push(area);
+                }
+                self.print_range_draft = ranges.join(",");
                 return self.update(Message::ApplyPrintRange);
             }
             Message::ExcludeSelectionFromPrintRange => {
                 if self.doc().read_only { return Task::none(); }
                 let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
                 let sheet = &sheets[self.sheet];
-                let result = self.print_selection_area(sheet).and_then(|selection| {
-                    let range = exclude_print_selection(sheet, selection, self.doc().sheet_cell_limits())?;
+                let result = self.print_selection_areas(sheet).and_then(|selections| {
+                    let range = exclude_print_selection(sheet, &selections, self.doc().sheet_cell_limits())?;
                     let remaining = sheet_print_areas(&range, sheet)?;
-                    layout::validate_print_exclusion(self.doc(), self.sheet, &remaining, selection)?;
+                    for selection in selections {
+                        layout::validate_print_exclusion(self.doc(), self.sheet, &remaining, selection)?;
+                    }
                     Ok(range)
                 });
                 match result {
@@ -65398,20 +65451,26 @@ impl App {
                         return Task::none();
                     }
                 };
-                let selected = match self.print_selection_area(sheet) {
-                    Ok(area) => area,
+                let selections = match self.print_selection_areas(sheet) {
+                    Ok(areas) => areas,
                     Err(error) => {
                         self.status = error;
                         return Task::none();
                     }
                 };
-                self.print_range_draft = append_print_selection(
-                    &sheet.print.range,
-                    sheet_print_areas(&sheet.print.range, sheet).ok(),
-                    &areas,
-                    selected,
-                    self.doc().sheet_cell_limits(),
-                );
+                let mut value = sheet.print.range.clone();
+                let mut coverage = areas;
+                let limits = self.doc().sheet_cell_limits();
+                for selected in selections {
+                    value = append_print_selection(
+                        &value, sheet_print_areas(&value, sheet).ok(), &coverage, selected, limits,
+                    );
+                    coverage = sheet_print_areas(&value, sheet).unwrap_or_else(|_| {
+                        coverage.push(PrintRegion::from_selection(selected, limits));
+                        coverage
+                    });
+                }
+                self.print_range_draft = value;
                 return self.update(Message::ApplyPrintRange);
             }
             Message::ClearPrintRange => {
@@ -77674,7 +77733,7 @@ fn sheet_phonetic_matches(
 
 fn exclude_print_selection(
     sheet: &Sheet,
-    selected: PrintArea,
+    selected: &[PrintArea],
     limits: (u32, u32),
 ) -> crate::Result<String> {
     if sheet.print.unsupported_legacy_print_range.is_some() || sheet.print.range.is_empty() {
@@ -77686,8 +77745,7 @@ fn exclude_print_selection(
     let mut remaining = Vec::new();
     for region in regions {
         let original = region.bounds(limits);
-        let mut parts = Vec::new();
-        subtract_print_area(original, selected, &mut parts);
+        let parts = uncovered_print_areas(original, selected);
         if parts.as_slice() == [original] {
             remaining.push(region.reference(false));
             continue;
