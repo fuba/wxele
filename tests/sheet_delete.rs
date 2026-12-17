@@ -306,17 +306,17 @@ fn deleting_a_table_sheet_preserves_lexical_bindings_and_removes_structured_refe
         (
             "C2",
             "=LET(DataTable,1,DataTable)",
-            "=LET(DataTable,1,DataTable)",
+            "=_xlfn.LET(_xlpm.DataTable,1,_xlpm.DataTable)",
         ),
         (
             "C3",
             "=LET(DataTable,DataTable,DataTable)",
-            "=LET(DataTable,#REF!,DataTable)",
+            "=_xlfn.LET(_xlpm.DataTable,#REF!,_xlpm.DataTable)",
         ),
         (
             "C4",
             "=LAMBDA(DataTable,DataTable+1)(3)",
-            "=LAMBDA(DataTable,DataTable+1)(3)",
+            "=_xlfn.LAMBDA(_xlpm.DataTable,_xlpm.DataTable+1)(3)",
         ),
         (
             "C5",
@@ -368,6 +368,11 @@ fn deleting_a_table_sheet_preserves_lexical_bindings_and_removes_structured_refe
         let pkg = Package::read(&path).unwrap();
         assert!(!pkg.parts.contains_key("xl/tables/table1.xml"));
         assert!(!pkg.parts.contains_key(&rels));
+        // XLSX qualifies functions and lexical bindings, but not the table
+        // argument in the initializer. Verify the surviving bindings still work.
+        d.recalculate();
+        assert_eq!(ss(&d)[0].cells["C2"].value, "1");
+        assert_eq!(ss(&d)[0].cells["C4"].value, "4");
         for (addr, _, expected) in formulas {
             assert_eq!(ss(&d)[0].cells[addr].input, expected, "{addr}");
         }
