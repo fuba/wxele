@@ -2085,8 +2085,49 @@ impl CopyBuffer {
         Self::collect_rows(doc, index, &[area], visible, Some(&sheet.filtered_print_rows), true)
     }
 
-    /// Collapse gaps along one axis only. Never copy the bounding box of
-    /// unrelated rectangles: the intervening cells may be confidential.
+    // A rectangular clipboard must include every intersection of the chosen
+    // rows and columns. Check the union before reading even a single cell.
+    fn clipboard_bands(areas: Vec<PrintArea>) -> Result<Vec<PrintArea>> {
+        use std::collections::BTreeSet;
+        let mut events = Vec::with_capacity(2 * areas.len());
+        for (id, (a,b,z,d)) in areas.into_iter().enumerate() {
+            events.push((a, true, (b,d,id)));
+            events.push((z + 1, false, (b,d,id)));
+        }
+        events.sort_unstable();
+        let mut active = BTreeSet::new();
+        let mut columns = Vec::new();
+        let mut rows: Vec<(u32,u32)> = Vec::new();
+        let mut events = events.into_iter().peekable();
+        while let Some((row, add, span)) = events.next() {
+            if add { active.insert(span); } else { active.remove(&span); }
+            let Some(&(next, _, _)) = events.peek() else { break };
+            if next == row || active.is_empty() { continue; }
+            let mut spans: Vec<(u32,u32)> = Vec::new();
+            for &(left, right, _) in &active {
+                if let Some(last) = spans.last_mut() && left <= last.1 + 1 {
+                    last.1 = last.1.max(right);
+                } else {
+                    spans.push((left, right));
+                }
+            }
+            if columns.is_empty() {
+                columns = spans;
+            } else if columns != spans {
+                return Err("複数範囲のコピーは各行で同じ列を選んでください".into());
+            }
+            if let Some(last) = rows.last_mut() && last.1 + 1 == row {
+                last.1 = next - 1;
+            } else {
+                rows.push((row, next - 1));
+            }
+        }
+        if rows.is_empty() { return Err("コピー範囲がありません".into()); }
+        Ok(rows.iter().flat_map(|&(a,z)| {
+            columns.iter().map(move |&(b,d)| (a,b,z,d))
+        }).collect())
+    }
+
     pub(crate) fn copy_areas(
         doc: &Document, index: usize, areas: &[PrintArea],
         visible: Option<&std::collections::BTreeSet<u32>>, visible_values: bool,
@@ -2102,23 +2143,7 @@ impl CopyBuffer {
                 Self::expand_visible(sheet, area, doc.sheet_cell_limits(), visible, excluded)?
             });
         }
-        bands.sort_unstable();
-        let &(top, left, bottom, right) = bands.first().ok_or("コピー範囲がありません")?;
-        let horizontal = bands.iter().all(|a| (a.0, a.2) == (top, bottom));
-        if !horizontal && !bands.iter().all(|a| (a.1, a.3) == (left, right)) {
-            return Err("複数範囲のコピーは行の範囲、または列の範囲をそろえてください".into());
-        }
-        let mut merged: Vec<PrintArea> = Vec::new();
-        for band in bands {
-            if let Some(last) = merged.last_mut()
-                && (if horizontal { band.1 <= last.3 + 1 } else { band.0 <= last.2 + 1 })
-            {
-                last.2 = last.2.max(band.2);
-                last.3 = last.3.max(band.3);
-            } else {
-                merged.push(band);
-            }
-        }
+        let merged = Self::clipboard_bands(bands)?;
         Self::collect_rows(doc, index, &merged, visible, excluded, visible_values)
     }
 
@@ -2133,8 +2158,9 @@ impl CopyBuffer {
         let limits = doc.sheet_cell_limits();
         let last = bands.last().unwrap();
         let original = (bands[0].0, bands[0].1, last.2, last.3);
-        let columns: Vec<_> = (original.1..=original.3)
-            .filter(|&col| bands[bands.partition_point(|area| area.3 < col)].1 <= col)
+        // Bands are row-major. Every row block has the same column spans.
+        let columns: Vec<_> = bands.iter().take_while(|area| area.0 == original.0)
+            .flat_map(|area| area.1..=area.3)
             .filter(|&col| !visible_values || !s.column_hidden(col))
             .collect();
         let &left = columns.first().ok_or("選択範囲に表示列がありません")?;
@@ -5515,6 +5541,35 @@ fn disjoint_columns_keep_source_addresses_ruby_and_conditional_rules() {
     assert_eq!(ss[0].conditional_rules[0].range, "E6:F6");
     let values = CopyBuffer::copy_areas(&source, 0, &areas, None, true).unwrap();
     assert_eq!(values.cells.last().unwrap().input, "15");
+}
+
+#[test]
+fn disjoint_grid_compacts_both_axes_without_reading_gaps() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    for r in 1..=3 {
+        for c in 1..=3 {
+            ss[0].ensure_cell(r,c).input = "秘密".into();
+        }
+    }
+    for (r,c,value) in [(1,1,"東京"),(1,3,"3"),(3,1,"京都"),(3,3,"=C1*2")] {
+        ss[0].ensure_cell(r,c).input = value.into();
+    }
+    ss[0].ensure_cell(3,1).style.bold = true;
+    doc.recalculate();
+    let corners = [(3,3,3,3),(1,3,1,3),(3,1,3,1),(1,1,1,1),(3,3,3,3)];
+    for values in [false, true] {
+        let copy = CopyBuffer::copy_areas(&doc, 0, &corners, None, values).unwrap();
+        assert_eq!(copy.text(), "東京\t3\n京都\t6");
+        let mut dest = Document::new(Kind::Spreadsheet);
+        copy.paste(&mut dest, 0, (5,5), true).unwrap();
+        let Content::Sheets(ss) = &dest.content else { unreachable!() };
+        assert_eq!(ss[0].cell(6,6).unwrap().input, if values { "6" } else { "=F4*2" });
+        assert!(ss[0].cell(6,5).unwrap().style.bold);
+        assert!(CopyBuffer::copy_areas(&doc, 0, &corners[..3], None, values).is_err());
+    }
+    assert_eq!(CopyBuffer::clipboard_bands(vec![(1,1,2,2),(2,1,3,1),(3,2,3,2)]).unwrap(),
+        [(1,1,3,2)]);
 }
 
 #[test]

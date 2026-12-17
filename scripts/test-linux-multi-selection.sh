@@ -11,7 +11,7 @@ export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BA
 replay=${3:-}
 if [[ -n $replay ]]; then mkdir -- "$replay"; fi
 book="$scratch/saved-result.xlsx"
-python3 - "$book" <<'PY'
+python3 - "$book" "${2:-}" <<'PY'
 import sys, zipfile
 s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -30,9 +30,12 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
           <definedName name="税率１" localSheetId="0" hidden="1">帳票!$B$3</definedName>
           <definedName name="税率1">帳票!$C$3</definedName>
         </definedNames></workbook>''')
+    extra = "" if sys.argv[2] != "corners" else """
+        <row r="4"><c r="A4"><v>777</v></c><c r="C4"><v>888</v></c></row>
+        <row r="5"><c r="A5"><v>23</v></c><c r="B5"><v>999</v></c><c r="C5"><f>A5*2</f><v>46</v></c></row>"""
     z.writestr('xl/worksheets/sheet1.xml', f'''<worksheet xmlns="{s}"><sheetData>
         <row r="3"><c r="A3"><v>100</v></c><c r="B3"><v>8</v></c><c r="C3"><v>10</v></c></row>
-        </sheetData></worksheet>''')
+        {extra}</sheetData></worksheet>''')
 PY
 "$1" --open "$book" --ribbon データ &
 app=$!
@@ -40,6 +43,31 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 960 600
 sleep 1
+if [[ ${2:-} == corners ]]; then
+    xdotool mousemove --window "$window" 205 248 sleep .3 click 1 sleep .4 keydown ctrl
+    for pos in "80 208" "205 208" "80 248"; do
+        xdotool mousemove --window "$window" $pos sleep .3 click 1 sleep .4
+    done
+    xdotool keyup ctrl sleep .3 key ctrl+c sleep .6
+    copied=$(timeout 3 xclip -selection clipboard -o)
+    [[ $copied == $'100\t10\n23\t46' ]] || { echo "Unexpected clipboard: $copied"; exit 1; }
+    xdotool key --delay 150 ctrl+Home Right Right Right Down Down
+    xdotool key ctrl+v sleep .8 key ctrl+s sleep 1
+    "$1" --inspect "$book" > "$scratch/result"
+    xdotool key ctrl+z sleep .6 key ctrl+s sleep 1
+    "$1" --inspect "$book" > "$scratch/restored"
+    python3 - "$scratch" <<'PY'
+import json, sys
+def inputs(stage):
+    cells = json.load(open(sys.argv[1] + "/" + stage))["content"]["Sheets"][0]["cells"]
+    return {k:c["input"] for k,c in cells.items() if c["input"]}
+saved, original = inputs("result"), inputs("restored")
+print(saved)
+assert original == dict(A3="100", B3="8", C3="10", A4="777", C4="888", A5="23", B5="999", C5="=A5*2")
+assert saved == dict(original, D3="100", E3="10", D4="23", E4="=C4*2")
+PY
+    exit 0
+fi
 if [[ ${2:-} == borders ]]; then
     for stage in outline cleared; do
         xdotool mousemove --window "$window" 80 208 sleep .3 click 1 sleep .5
