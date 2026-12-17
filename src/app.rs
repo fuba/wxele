@@ -7063,6 +7063,48 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn bulk_print_sheet_choices_exclude_hidden_and_survive_switching_workbooks() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].name = "表紙".into();
+        for name in ["東京", "原価", "大阪"] {
+            let mut sheet = Sheet::new(name);
+            sheet.ensure_cell(1, 1).input = name.into();
+            if name == "原価" { sheet.visibility = SheetVisibility::Hidden; }
+            ss.push(sheet);
+        }
+        app.doc_mut().recalculate();
+        let _ = app.update(Message::PrintTarget(PrintTarget::ChosenSheets));
+        let _ = app.update(Message::OnlyActivePrintSheet);
+        assert!(app.build_preview(), "{}", app.status);
+        let labels = |app: &App| app.pages.iter().map(|p| p.label.clone()).collect::<Vec<_>>();
+        assert_eq!(labels(&app), ["表紙"]);
+        let _ = app.update(Message::AllPrintSheets);
+        assert_eq!(labels(&app), ["表紙", "東京", "大阪"]);
+        let _ = app.update(Message::PrintPagesDraft("2".into()));
+        let _ = app.update(Message::ApplyPrintPages);
+        let _ = app.update(Message::InvertPrintSheets);
+        assert_eq!(app.preview_page_selection, [1]);
+        assert_eq!(app.print_sheet_names.len(), 3);
+        let _ = app.update(Message::OnlyActivePrintSheet);
+        assert!(app.preview_page_selection.is_empty());
+        let _ = app.update(Message::InvertPrintSheets);
+        assert_eq!(labels(&app), ["東京", "大阪"]);
+        assert!(app.tabs[0].undo.is_empty());
+        let _ = app.update(Message::New(Kind::Spreadsheet));
+        assert_eq!(app.print_target, PrintTarget::CurrentSheet);
+        assert!(app.print_sheet_names.is_empty());
+        let _ = app.update(Message::PrintTarget(PrintTarget::Workbook));
+        let _ = app.update(Message::Switch(0));
+        assert_eq!(app.print_target, PrintTarget::ChosenSheets);
+        assert!(app.build_preview(), "{}", app.status);
+        assert_eq!(labels(&app), ["東京", "大阪"]);
+        let _ = app.update(Message::Switch(1));
+        assert_eq!(app.print_target, PrintTarget::Workbook);
+        assert!(app.print_sheet_names.is_empty());
+    }
+
+    #[test]
     fn chosen_sheet_print_target_uses_workbook_order_and_does_not_edit_the_book() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -46796,6 +46838,9 @@ pub enum Message {
     PrintTarget(PrintTarget),
     IgnorePrintArea(bool),
     TogglePrintSheet(String),
+    AllPrintSheets,
+    InvertPrintSheets,
+    OnlyActivePrintSheet,
     RibbonTab(&'static str),
     DataPage(crate::ui_abi::DataPage),
     ToggleRibbon,
@@ -48029,6 +48074,10 @@ struct Snapshot {
 // Keep the native editor while its document is hidden. Its selection, scroll
 // position and shaping cache belong to this tab, never to the saved file.
 enum SuspendedEditor {
+    Workbook {
+        target: PrintTarget,
+        names: std::collections::BTreeSet<String>,
+    },
     Word {
         editor: text_editor::Content,
         typing_style: Option<Box<Style>>,
@@ -50575,7 +50624,10 @@ impl App {
             self.tabs[self.active].last_grouped_edit = None;
         }
         let state = match self.doc().kind() {
-            Kind::Spreadsheet => return,
+            Kind::Spreadsheet => SuspendedEditor::Workbook {
+                target: std::mem::replace(&mut self.print_target, PrintTarget::CurrentSheet),
+                names: std::mem::take(&mut self.print_sheet_names),
+            },
             Kind::Document => {
                 self.tabs[self.active].last_grouped_edit = None;
                 SuspendedEditor::Word {
@@ -50695,6 +50747,14 @@ impl App {
                 text_editor::Content::with_text(&text)
             }
         };
+        if let Some(SuspendedEditor::Workbook { target, names }) = suspended.as_ref() {
+            // A cell or chart selection may have changed while switching tabs.
+            self.print_target = match target {
+                PrintTarget::Workbook | PrintTarget::ChosenSheets => *target,
+                _ => PrintTarget::CurrentSheet,
+            };
+            self.print_sheet_names.clone_from(names);
+        }
         self.refresh_word_editor();
         self.sync_paragraph_format();
         if let Some(SuspendedEditor::Slides { index, show_notes, body, notes }) = suspended {
@@ -62550,6 +62610,25 @@ impl App {
                 let previous = std::mem::replace(&mut self.ignore_print_area, value);
                 if value != previous && !self.refresh_sheet_print_scope(false) {
                     self.ignore_print_area = previous;
+                }
+            }
+            action @ (Message::AllPrintSheets | Message::InvertPrintSheets | Message::OnlyActivePrintSheet) => {
+                let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
+                if self.print_target != PrintTarget::ChosenSheets { return Task::none(); }
+                let names: std::collections::BTreeSet<_> = sheets.iter().enumerate()
+                    .filter(|(index, sheet)| sheet.visibility.visible() && match action {
+                        Message::InvertPrintSheets => !self.print_sheet_names.contains(&sheet.name),
+                        Message::OnlyActivePrintSheet => *index == self.sheet,
+                        _ => true,
+                    })
+                    .map(|(_, sheet)| sheet.name.clone()).collect();
+                if names.is_empty() {
+                    self.status = "出力するシートがなくなるため、選択を維持しました".into();
+                } else if names != self.print_sheet_names {
+                    let previous = std::mem::replace(&mut self.print_sheet_names, names);
+                    if !self.refresh_sheet_print_scope(false) {
+                        self.print_sheet_names = previous;
+                    }
                 }
             }
             Message::TogglePrintSheet(name) => {

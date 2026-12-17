@@ -2129,26 +2129,29 @@ impl App {
         scope_width: Option<u32>,
     ) -> widget::Row<'_, Message> {
         #[derive(Clone, PartialEq)]
-        struct Choice {
-            name: String,
-            selected: bool,
+        enum Choice {
+            Sheet(String, bool),
+            All,
+            Invert,
+            Active,
         }
         impl std::fmt::Display for Choice {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                write!(f, "{} {}", if self.selected { "✓" } else { "□" }, self.name)
+                match self {
+                    Self::Sheet(name, selected) => write!(f, "{} {name}", if *selected { "✓" } else { "□" }),
+                    Self::All => f.write_str("すべて選択"),
+                    Self::Invert => f.write_str("選択を反転"),
+                    Self::Active => f.write_str("現在のシートのみ"),
+                }
             }
         }
         let sheet_menu = targets.sheet_menu.then(|| {
             let Content::Sheets(sheets) = &self.doc().content else {
                 unreachable!("sheet print controls")
             };
-            let choices = sheets
-                .iter()
-                .filter(|sheet| sheet.visibility.visible())
-                .map(|sheet| Choice {
-                    name: sheet.name.clone(),
-                    selected: self.print_sheet_names.contains(&sheet.name),
-                })
+            let choices = [Choice::All, Choice::Invert, Choice::Active].into_iter()
+                .chain(sheets.iter().filter(|sheet| sheet.visibility.visible())
+                    .map(|sheet| Choice::Sheet(sheet.name.clone(), self.print_sheet_names.contains(&sheet.name))))
                 .chain(
                     self.print_sheet_names
                         .iter()
@@ -2157,10 +2160,7 @@ impl App {
                                 .iter()
                                 .any(|sheet| sheet.visibility.visible() && &sheet.name == *name)
                         })
-                        .map(|name| Choice {
-                            name: name.clone(),
-                            selected: true,
-                        }),
+                        .map(|name| Choice::Sheet(name.clone(), true)),
                 )
                 .collect::<Vec<_>>();
             let menu = ui_runtime::print_field(if compact {
@@ -2168,8 +2168,11 @@ impl App {
             } else {
                 PrintField::SheetMenu
             });
-            pick_list(choices, None::<Choice>, |choice| {
-                Message::TogglePrintSheet(choice.name)
+            pick_list(choices, None::<Choice>, |choice| match choice {
+                Choice::Sheet(name, _) => Message::TogglePrintSheet(name),
+                Choice::All => Message::AllPrintSheets,
+                Choice::Invert => Message::InvertPrintSheets,
+                Choice::Active => Message::OnlyActivePrintSheet,
             })
             .placeholder(
                 menu.label
@@ -2896,6 +2899,25 @@ impl App {
                 header_command(item, action)
             }
         };
+        // Keep the sheet picker before variable-width navigation while
+        // selecting sheets. Page count and sheet labels change on every pick.
+        let pin_sheet_menu = header_flags & RIBBON_HEADER_SHEET_SCOPE != 0
+            && self.print_target == PrintTarget::ChosenSheets;
+        let print_scope = || {
+            let targets = self.sheet_print_targets();
+            let can_ignore_area = targets.ignore_area;
+            let width = compact.as_ref().map(|widths| widths.sheet_scope);
+            let mut scope = row![self.sheet_print_scope_picker(targets, true, width)]
+                .spacing(4)
+                .align_y(iced::Alignment::Center);
+            if can_ignore_area {
+                scope = scope.push(hint(
+                    self.ignore_print_area_checkbox(true).label("範囲を無視"),
+                    "今回の印刷・PDF 出力だけ、保存済みの印刷範囲を無視します",
+                ));
+            }
+            scope
+        };
         for (item, enabled) in ui_runtime::ribbon_header(
             preview,
             slides.is_some(),
@@ -3173,6 +3195,9 @@ impl App {
                         .on_submit(Message::ApplyOutputLocale),
                         &ui_runtime::print_field(PrintField::OutputLocale).hint,
                     ));
+                    if pin_sheet_menu {
+                        actions = actions.push(print_scope());
+                    }
                     if show_page_range {
                         let kind = self.doc().kind();
                         let label = ui_runtime::preview_label(kind, PreviewLabel::OutputPages);
@@ -3242,19 +3267,9 @@ impl App {
             header = header.push(control);
         }
         if header_flags & RIBBON_HEADER_SHEET_SCOPE != 0 {
-            let targets = self.sheet_print_targets();
-            let can_ignore_area = targets.ignore_area;
-            let width = compact.as_ref().map(|widths| widths.sheet_scope);
-            let mut scope = row![self.sheet_print_scope_picker(targets, true, width)]
-                .spacing(4)
-                .align_y(iced::Alignment::Center);
-            if can_ignore_area {
-                scope = scope.push(hint(
-                    self.ignore_print_area_checkbox(true).label("範囲を無視"),
-                    "今回の印刷・PDF 出力だけ、保存済みの印刷範囲を無視します",
-                ));
+            if !pin_sheet_menu {
+                header = header.push(print_scope());
             }
-            header = header.push(scope);
             let selection = self.print_target == PrintTarget::Selection;
             if selection {
                 use super::PreviewScale;
