@@ -777,6 +777,14 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             || !bracket(b']', false) || !ctrl(0x49, 0x17) || !ctrl(0x24, 0x147) {
             return false;
         }
+        // Follow A2's worksheet link and B2's calculated HYPERLINK.
+        for right in [false, true] {
+            press(0x28, 0x150);
+            if right { press(0x27, 0x14d); }
+            if !bracket(b'[', false) || !ctrl(0x49, 0x17) || !ctrl(0x24, 0x147) {
+                return false;
+            }
+        }
         press(0x77, 0x42);
         press(0x27, 0x14d);
         press(0x28, 0x150);

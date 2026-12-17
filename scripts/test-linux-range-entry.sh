@@ -48,6 +48,8 @@ if [[ ${2:-} == links ]]; then
     xdotool key --delay 250 ctrl+Home ctrl+bracketleft ctrl+shift+bracketright ctrl+i
     xdotool key --delay 250 ctrl+Home ctrl+bracketleft ctrl+shift+bracketright ctrl+shift+bracketleft
     xdotool key --delay 250 ctrl+b ctrl+bracketright ctrl+i
+    xdotool key --delay 250 ctrl+Home Down ctrl+bracketleft ctrl+i
+    xdotool key --delay 250 ctrl+Home Down Right ctrl+bracketleft ctrl+i
     xdotool key --delay 250 ctrl+Home F8 Right Down F8 ctrl+u
     sleep .5
     save_changed_workbook "$input"
