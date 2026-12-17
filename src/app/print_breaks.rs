@@ -265,6 +265,40 @@ pub(super) fn same_edge(sheet: &Sheet, column: bool, a: u32, b: u32) -> bool {
     gap_hidden(sheet, column, a.min(b) + 1..a.max(b) + 1)
 }
 
+pub(super) struct WholeSelection {
+    pub missing: Vec<u32>,
+    pub unselected: Vec<u32>,
+}
+
+pub(super) fn whole_selection(
+    sheet: &Sheet,
+    column: bool,
+    targets: impl Iterator<Item = u32>,
+) -> Option<WholeSelection> {
+    let existing = if column { &sheet.print.column_breaks } else { &sheet.print.row_breaks };
+    let mut targets: Vec<_> = targets.collect();
+    if targets.is_empty() { return None; }
+    targets.sort_unstable();
+    targets.dedup_by(|a, b| same_edge(sheet, column, *a, *b));
+    let mut found = vec![false; targets.len()];
+    let mut unselected = Vec::new();
+    for &position in existing {
+        // Only the nearest target on either side can share this boundary.
+        let i = targets.partition_point(|&target| target < position);
+        let edge = (i.saturating_sub(1)..(i + 1).min(targets.len()))
+            .find(|&j| same_edge(sheet, column, targets[j], position));
+        if let Some(j) = edge {
+            found[j] = true;
+        } else {
+            unselected.push(position);
+        }
+    }
+    let missing = targets.into_iter().zip(found)
+        .filter_map(|(target, present)| (!present).then_some(target))
+        .collect();
+    Some(WholeSelection { missing, unselected })
+}
+
 pub(super) fn move_partial_edge(
     sheet: &Sheet,
     column: bool,

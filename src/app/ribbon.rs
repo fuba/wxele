@@ -12174,9 +12174,8 @@ impl App {
                 let unsupported_titles = effective_titles.is_err();
                 let title_settings = effective_titles.as_deref().unwrap_or(s);
                 let whole_break = |column| {
-                    let positions = if column { &s.column_breaks } else { &s.row_breaks };
-                    self.whole_break_position(column)
-                        .map(|position| positions.contains(&position))
+                    self.selected_whole_breaks(column)
+                        .map(|selection| selection.missing.is_empty())
                 };
                 let partial_break = |column| {
                     let spans = if column { &s.partial_column_breaks } else { &s.partial_row_breaks };
@@ -12232,7 +12231,7 @@ impl App {
                             if column { PrintButton::BreakBeforeColumn } else { PrintButton::BreakBeforeRow },
                             Message::ToggleWholeBreakAtSelection(column),
                         ),
-                        "選択範囲の先頭の直前に、手動改ページを追加または解除します。",
+                        "各選択範囲の直前に手動改ページを追加します。すべて設定済みならまとめて解除します。",
                     )
                 };
                 let partial_at_selection = |column| {
@@ -12497,7 +12496,7 @@ impl App {
                                     print_command(PrintButton::ApplyRepeatTitles, Message::ApplyRepeatTitles(false)),
                                     hint(
                                         print_control(PrintButton::RepeatSelectedRows, Message::RepeatTitlesFromSelection(false)),
-                                        "選択範囲の行を、印刷ページごとに繰り返す見出しにします。",
+                                        "各選択範囲の行を、印刷ページごとに繰り返す見出しにします。",
                                     ),
                                 ]
                                 .extend(unsupported_titles.then(|| hint(
@@ -12527,7 +12526,7 @@ impl App {
                                     print_command(PrintButton::ApplyRepeatTitles, Message::ApplyRepeatTitles(true)),
                                     hint(
                                         print_control(PrintButton::RepeatSelectedColumns, Message::RepeatTitlesFromSelection(true)),
-                                        "選択範囲の列を、印刷ページごとに繰り返す見出しにします。",
+                                        "各選択範囲の列を、印刷ページごとに繰り返す見出しにします。",
                                     ),
                                 ].spacing(3).align_y(iced::Alignment::Center),
                                 row![

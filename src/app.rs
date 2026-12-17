@@ -8062,6 +8062,80 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn disjoint_breaks_fill_missing_edges_then_remove_together_and_undo() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].cells.clear();
+        for row in [1, 3, 7, 11] {
+            for col in [1, 3, 6] {
+                sheets[0].ensure_cell(row, col).input = address(row, col);
+            }
+        }
+        app.doc_mut().recalculate();
+        // Reload the A1 editor after replacing the fixture cells directly.
+        app.sync_cell();
+        app.settings_mut().range = "A1:H12".into();
+        app.settings_mut().fit_width = false;
+        app.settings_mut().row_breaks = vec![2, 10];
+        app.select_cells((3, 3), (4, 4));
+        app.add_grid_area((7, 6), (8, 7));
+        app.add_grid_area((7, 3), (7, 3));
+        app.add_grid_area((1, 1), (1, 1));
+        let selection = app.selected_areas();
+        let _ = app.update(Message::ToggleWholeBreakAtSelection(false));
+        assert_eq!(app.settings().row_breaks, [2, 6, 10]);
+        let _ = app.update(Message::ToggleWholeBreakAtSelection(true));
+        assert_eq!(app.settings().column_breaks, [2, 5]);
+        assert_eq!(app.column_break_input, "B,E");
+        let _ = app.update(Message::ToggleWholeBreakAtSelection(false));
+        assert_eq!(app.settings().row_breaks, [10]);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.settings().row_breaks, [2, 6, 10]);
+        assert_eq!(app.selected_areas(), selection);
+        for ext in ["xls", "xlsx"] {
+            let path = std::env::temp_dir().join(format!("breaks-{}.{ext}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let opened = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let pages = layout::pages(&opened, &mut layout::TextEngine::default()).unwrap();
+            assert_eq!(pages.len(), 12, "{ext}");
+            let mut labels: Vec<String> = pages.iter().map(|page| {
+                page.draws.iter().filter_map(|draw| match draw {
+                    layout::Draw::Glyph(g) => Some(g.unicode.as_str()),
+                    _ => None,
+                }).collect()
+            }).collect();
+            labels.sort();
+            assert_eq!(labels, ["A1", "A11", "A3", "A7", "C1", "C11", "C3", "C7",
+                                "F1", "F11", "F3", "F7"], "{ext}");
+            let Content::Sheets(sheets) = opened.content else { unreachable!() };
+            assert_eq!(sheets[0].print.row_breaks, [2, 6, 10]);
+            assert_eq!(sheets[0].print.column_breaks, [2, 5]);
+        }
+    }
+
+    #[test]
+    fn disjoint_breaks_coalesce_hidden_edges_and_reject_partial_conflicts_atomically() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].hidden_rows.extend([3, 4]);
+        app.select_cells((3, 1), (3, 1));
+        app.add_grid_area((5, 3), (5, 3));
+        app.add_grid_area((9, 5), (9, 5));
+        app.settings_mut().partial_row_breaks = vec![PartialPageBreak {
+            position: 3, first: 1, last: 2,
+        }];
+        let history = app.tabs[0].undo.len();
+        let _ = app.update(Message::ToggleWholeBreakAtSelection(false));
+        assert_eq!(app.tabs[0].undo.len(), history);
+        assert!(app.settings().row_breaks.is_empty());
+        assert!(app.status.contains("部分改ページ"));
+        app.settings_mut().partial_row_breaks.clear();
+        let _ = app.update(Message::ToggleWholeBreakAtSelection(false));
+        assert_eq!(app.settings().row_breaks, [2, 8]);
+    }
+
+    #[test]
     fn selection_toggles_a_visible_whole_break_across_hidden_rows() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -8244,6 +8318,26 @@ mod format_editor_tests {
         let _ = app.update(Message::RepeatTitlesFromSelection(true));
         assert_eq!(app.tabs[0].undo.len(), history);
         assert!(app.settings().repeat_columns.is_empty());
+    }
+
+    #[test]
+    fn disjoint_print_titles_merge_each_axis_and_roundtrip() {
+        let mut app = app();
+        app.select_cells((6, 5), (5, 4));
+        app.add_grid_area((1, 1), (1, 2));
+        app.add_grid_area((2, 2), (2, 2));
+        let _ = app.update(Message::RepeatTitlesFromSelection(false));
+        let _ = app.update(Message::RepeatTitlesFromSelection(true));
+        assert_eq!(app.repeat_title_drafts, ["1:2,5:6", "A:B,D:E"]);
+        for ext in ["xls", "xlsx"] {
+            let path = std::env::temp_dir().join(format!("titles-{}.{ext}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let opened = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(sheets) = opened.content else { unreachable!() };
+            assert_eq!(sheets[0].print.repeat_rows, "1:2,5:6", "{ext}");
+            assert_eq!(sheets[0].print.repeat_columns, "A:B,D:E", "{ext}");
+        }
     }
 
     #[test]
@@ -53316,6 +53410,18 @@ impl App {
         self.doc().is_legacy_xls()
     }
 
+    // Keep the physical positions for existing breaks. Several positions
+    // can share a printed edge when rows or columns are hidden.
+    fn selected_whole_breaks(&self, column: bool) -> Option<print_breaks::WholeSelection> {
+        let Content::Sheets(sheets) = &self.doc().content else { return None };
+        let sheet = sheets.get(self.sheet)?;
+        let targets = self.selected_areas().into_iter().filter_map(|(row, col, _, _)| {
+            let first = if column { col } else { row };
+            (first > 1).then(|| first - 1)
+        });
+        print_breaks::whole_selection(sheet, column, targets)
+    }
+
     fn whole_break_position(&self, column: bool) -> Option<u32> {
         let (row, col, _, _) = self.selected_range();
         let position = if column { col } else { row };
@@ -65036,13 +65142,10 @@ impl App {
                     selected = band;
                     &selected
                 } else if matches!(message, Message::RepeatTitlesFromSelection(_)) {
-                    let (r1, c1, r2, c2) = self.selected_range();
-                    let region = if column {
-                        PrintRegion::Columns(c1, c2)
-                    } else {
-                        PrintRegion::Rows(r1, r2)
-                    };
-                    selected = region.reference(false);
+                    let ranges = self.selected_areas().into_iter()
+                        .map(|(r1, c1, r2, c2)| if column { (c1, c2) } else { (r1, r2) })
+                        .collect();
+                    selected = print_title_text(crate::model::merge_title_ranges(ranges), column);
                     &selected
                 } else {
                     self.repeat_title_input(index, &settings).trim()
@@ -65376,18 +65479,20 @@ impl App {
                     candidate = print_breaks::display_whole(&positions, column);
                     &candidate
                 } else if matches!(message, Message::ToggleWholeBreakAtSelection(_)) {
-                    let Some(position) = self.whole_break_position(column) else {
+                    let Some(selection) = self.selected_whole_breaks(column) else {
                         return Task::none();
                     };
-                    let mut positions = current.clone();
-                    positions.retain(|&existing| !same_edge(existing, position));
-                    if positions.len() == current.len() {
-                        if has_partial_on_edge(position) {
-                            self.status = "同じ位置の部分改ページを先に解除してください".into();
-                            return Task::none();
-                        }
-                        positions.push(position);
+                    if selection.missing.iter().copied().any(has_partial_on_edge) {
+                        self.status = "同じ位置の部分改ページを先に解除してください".into();
+                        return Task::none();
                     }
+                    let positions = if selection.missing.is_empty() {
+                        selection.unselected
+                    } else {
+                        let mut positions = current.clone();
+                        positions.extend(selection.missing);
+                        positions
+                    };
                     candidate = print_breaks::display_whole(&positions, column);
                     &candidate
                 } else if column {
