@@ -265,6 +265,7 @@ pub struct Model<'a> {
     pub(crate) date_serial_offset: i64,
     pub(crate) subtotal_filtered_rows: HashMap<(u32, i32), bool>,
     pub(crate) phonetic_text: HashMap<CellReferenceIndex, String>,
+    pub(crate) hidden_formulas: std::collections::HashSet<CellReferenceIndex>,
 }
 
 /// Formula text to index in `Worksheet::shared_formulas`, for one sheet.
@@ -335,6 +336,10 @@ impl<'a> Model<'a> {
     /// and one-based row numbers. False identifies a manually hidden row.
     pub fn set_subtotal_filtered_rows(&mut self, rows: HashMap<(u32, i32), bool>) {
         self.subtotal_filtered_rows = rows;
+    }
+    /// Cells whose formulas are hidden under the current sheet protection.
+    pub fn set_hidden_formulas(&mut self, cells: std::collections::HashSet<CellReferenceIndex>) {
+        self.hidden_formulas = cells;
     }
     /// Supply the phonetic readings stored by the workbook's file format.
     pub fn set_phonetic_text(&mut self, values: HashMap<CellReferenceIndex, String>) {
@@ -2016,6 +2021,7 @@ impl<'a> Model<'a> {
             date_serial_offset: 0,
             subtotal_filtered_rows: HashMap::new(),
             phonetic_text: HashMap::new(),
+            hidden_formulas: Default::default(),
         };
 
         model.parse_formulas();

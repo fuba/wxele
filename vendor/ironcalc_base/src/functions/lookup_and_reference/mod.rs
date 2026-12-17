@@ -1075,6 +1075,13 @@ impl<'a> Model<'a> {
                     message: "argument must be a reference to a single cell".to_string(),
                 };
             }
+            if self.hidden_formulas.contains(&left) {
+                return CalcResult::Error {
+                    error: Error::NA,
+                    origin: cell,
+                    message: "Formula is hidden on a protected sheet".to_string(),
+                };
+            }
             if let Ok(Some(f)) = self.get_english_cell_formula(left.sheet, left.row, left.column) {
                 CalcResult::String(f)
             } else {

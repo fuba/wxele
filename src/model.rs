@@ -8333,6 +8333,7 @@ impl Document {
         let is_1904 = self.date_system == crate::date_format::DateSystem::Excel1904;
         calc.set_date_system_1904(is_1904);
         let mut phonetics = std::collections::HashMap::new();
+        let mut hidden_formulas = std::collections::HashSet::new();
         let mut links = crate::formats::xlsx::external::OfflineLinks::default();
         let mut remaining_array_cells = crate::sheet_clipboard::MAX_CELLS;
         let mut live_groups = 0usize;
@@ -8378,6 +8379,11 @@ impl Document {
             }
             for (addr, cell) in &sheet.cells {
                 if let Some((r, c)) = parse_address(addr) {
+                    if cell.style.formula_hidden && sheet.cells_protected() {
+                        hidden_formulas.insert(ironcalc_base::expressions::types::CellReferenceIndex {
+                            sheet: i as u32, row: r as i32, column: c as i32,
+                        });
+                    }
                     let resolved;
                     let mut value = cell.input.as_str();
                     let result_anchor = sheet.result_ranges.get(addr)
@@ -8505,6 +8511,7 @@ impl Document {
                 ));
             }
         }
+        calc.set_hidden_formulas(hidden_formulas);
         calc.set_phonetic_text(phonetics);
         calc.evaluate();
         if let Some((owner, formulas)) = input {

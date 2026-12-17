@@ -663,6 +663,7 @@ impl<'a> Model<'a> {
             date_serial_offset: 0,
             subtotal_filtered_rows: Default::default(),
             phonetic_text: Default::default(),
+            hidden_formulas: Default::default(),
             workbook,
             shared_strings: HashMap::new(),
             parsed_formulas,

@@ -1904,6 +1904,66 @@ fn vertical_phonetic_shrink_keeps_mixed_script_ink_inside_the_cell() {
 }
 
 #[test]
+fn formula_text_obeys_source_sheet_protection_across_sheets() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    ss[0].name = "原価".into();
+    ss[0].extended_sheet_lock = true;
+    ss[0].ensure_cell(1, 1).input = "=123+456".into();
+    ss[0].ensure_cell(1, 1).style.formula_hidden = true;
+    ss[0].ensure_cell(2, 1).input = "=2+3".into();
+    ss.push(Sheet::new("報告"));
+    let report = &mut ss[1];
+    report.ensure_cell(1, 1).input = "=_xlfn.FORMULATEXT('原価'!A1)".into();
+    report.ensure_cell(2, 1).input = "=FORMULATEXT('原価'!A2)".into();
+    report.ensure_cell(3, 1).input = "='原価'!A1*2".into();
+    report.ensure_cell(4, 1).input = "=IFNA(FORMULATEXT('原価'!A1),0)".into();
+    doc.recalculate();
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    assert_eq!(ss[1].cells["A1"].display, "#N/A");
+    assert_eq!(ss[1].cells["A2"].display, "=2+3");
+    assert_eq!(ss[1].cells["A3"].value, "1158");
+    assert_eq!(ss[1].cells["A4"].value, "0");
+    ss[0].extended_sheet_lock = false;
+    doc.recalculate();
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    assert_eq!(ss[1].cells["A1"].display, "=123+456");
+}
+
+#[test]
+fn formula_view_uses_editor_spelling_for_grid_print_and_autofit() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    let sheet = &mut ss[0];
+    sheet.show_formulas = true;
+    sheet.widths.insert(1, 160.);
+    let stored = "=_xlfn.LET(_xlpm.qty,3,_xlpm.qty*2)";
+    let visible = "=LET(qty,3,qty*2)";
+    sheet.ensure_cell(1, 1).input = stored.into();
+    doc.recalculate();
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    let mut engine = TextEngine::default();
+    let grid = sheet_draws(&ss[0], &[(1, 0., 32.)], &[(1, 0., 320.)], &mut engine, 1., false);
+    let pages = crate::layout::pages(&doc, &mut engine).unwrap();
+    for draws in [&grid, &pages[0].draws] {
+        let text: String = draws.iter().filter_map(|draw| match draw {
+            Draw::Glyph(g) => Some(g.unicode.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(text, visible);
+    }
+    let mut imported = ss[0].clone();
+    let mut edited = imported.clone();
+    edited.ensure_cell(1, 1).input = visible.into();
+    for sheet in [&mut imported, &mut edited] {
+        autofit_columns(sheet, 1, 1, &mut engine).unwrap();
+    }
+    assert_eq!(imported.column_width(1), edited.column_width(1));
+    assert_eq!(imported.cells["A1"].input, stored);
+    assert_eq!(imported.cells["A1"].display, "6");
+}
+
+#[test]
 fn protected_formulas_render_results_in_grid_and_print_without_hiding_neighbors() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
@@ -7253,8 +7313,9 @@ impl CellPrintOptions<'_> {
         let mut shown = std::borrow::Cow::Borrowed(cell);
         if self.displays_formula(cell) {
             let shown = shown.to_mut();
-            shown.display.clone_from(&cell.input);
-            shown.value.clone_from(&cell.input);
+            shown.display = crate::sheet_rename::references::editor_formula(&cell.input)
+                .unwrap_or_else(|| cell.input.clone());
+            shown.value.clone_from(&shown.display);
             shown.value_type = 2;
             shown.display_color = None;
             shown.style.number_format = "General".into();
