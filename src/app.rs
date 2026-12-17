@@ -29505,6 +29505,35 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn separated_chart_columns_roundtrip_without_intervening_data() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        for (row, label) in (1..=3).zip(["東京", "台北", "서울"]) {
+            sheets[0].ensure_cell(row, 1).input = label.into();
+            for col in 2..=4 {
+                sheets[0].ensure_cell(row, col).input = (col * 100 + row).to_string();
+            }
+        }
+        app.doc_mut().recalculate();
+        app.select_cells((1, 3), (3, 4));
+        app.add_grid_area((1, 1), (3, 1));
+        app.ribbon_tab = "挿入";
+        let _ = app.update(Message::UseSelectedSource);
+        assert_eq!(app.range, "A1:A3,C1:D3");
+        let _ = app.update(Message::ChartKind("棒".into()));
+        let _ = app.update(Message::Chart);
+        let opened = formats::xlsx::read(formats::xlsx::write(app.doc()).unwrap()).unwrap();
+        let Content::Sheets(sheets) = &opened.content else { unreachable!() };
+        let series = &sheets[0].charts[0].series;
+        assert_eq!(series.len(), 2);
+        assert_eq!(series[0].range.as_deref(), Some("A1:C3"));
+        assert_eq!(series[1].range.as_deref(), Some("A1:D3"));
+        let _ = app.update(Message::Range("A1:A3,C2:C3".into()));
+        let _ = app.update(Message::Chart);
+        assert!(app.status.contains("開始行"));
+    }
+
+    #[test]
     fn ribbon_inserts_each_radar_style_as_an_xlsx_radar_chart() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -51754,6 +51783,15 @@ impl App {
     fn use_selected_source(&mut self, report_error: bool) {
         let Content::Sheets(sheets) = &self.doc().content else { return };
         let Some(sheet) = sheets.get(self.sheet) else { return };
+        if self.ribbon_tab == "挿入" && !self.extra_areas.is_empty() {
+            let mut areas = self.selected_areas();
+            areas.sort_unstable();
+            self.range = areas.into_iter().map(|(a, b, z, d)| {
+                format!("{}:{}", address(a, b), address(z, d))
+            }).collect::<Vec<_>>().join(",");
+            self.source_sheet = Some((self.active, self.sheet));
+            return;
+        }
         let area = if self.selected == self.end {
             use crate::sheet_clipboard::sorting::{sort_region, table_sort_body};
             let cell = grid_rect(self.selected, self.selected);
@@ -71072,28 +71110,46 @@ impl App {
                     "レーダー（塗りつぶし）" => ("レーダー", RadarStyle::Filled),
                     kind => (kind, RadarStyle::default()),
                 };
-                if range(&self.range).is_none() {
-                    self.status = "グラフ範囲は A1:B6 の形式で指定してください".into()
-                } else {
-                    let (a, b, z, d) = range(&self.range).unwrap();
-                    if z - a >= 10000
-                        || (matches!(
-                            kind,
-                            "棒" | "横棒" | "折れ線" | "面" | "ドーナツ" | "散布図" | "レーダー"
-                        ) && d - b > 64)
-                    {
-                        self.status = "グラフは1万行・64系列以内で指定してください".into();
-                        return Task::none();
+                {
+                    let mut columns = std::collections::BTreeSet::new();
+                    let mut rows = None;
+                    for part in self.range.split([',', '，']) {
+                        let Some((top, left, bottom, right)) = range(part) else {
+                            self.status = "グラフ範囲は A1:B6 または A1:A6,C1:D6 の形式で指定してください".into();
+                            return Task::none();
+                        };
+                        if rows.replace((top, bottom)).is_some_and(|r| r != (top, bottom)) {
+                            self.status = "グラフに使う各範囲の開始行と終了行をそろえてください".into();
+                            return Task::none();
+                        }
+                        if bottom - top >= 10000 || right - left > 64 {
+                            self.status = "グラフは1万行・64系列以内で指定してください".into();
+                            return Task::none();
+                        }
+                        columns.extend(left..=right);
+                        if columns.len() > 65 {
+                            self.status = "グラフは1万行・64系列以内で指定してください".into();
+                            return Task::none();
+                        }
                     }
-                    if kind == "散布図" && b == d {
+                    let (a, z) = rows.unwrap();
+                    let b = columns.pop_first().unwrap();
+                    let values: Vec<_> = columns.into_iter().collect();
+                    if kind == "散布図" && values.is_empty() {
                         self.status = "散布図の範囲にはX列とY列を含めてください".into();
                         return Task::none();
                     }
-                    if kind == "バブル" && d - b != 2 {
-                        self.status =
-                            "バブルチャートには X・Y・サイズの3列を指定してください".into();
+                    if kind == "バブル" && (values.len() != 2 || values != [b + 1, b + 2]) {
+                        self.status = "バブルチャートには連続する X・Y・サイズの3列を指定してください".into();
                         return Task::none();
                     }
+                    if kind == "円" && values.len() > 1 && self.range.contains([',', '，']) {
+                        self.status = "円グラフには項目列と値列の2列を選択してください".into();
+                        return Task::none();
+                    }
+                    // Each series stores its category and value columns as the two endpoints.
+                    let first = values.first().copied().unwrap_or(b);
+                    let last = if kind == "バブル" { values[1] } else { first };
                     let mut chart = Chart {
                         xls_header_pictures: Vec::new(),
                         prefer_cached_points: false,
@@ -71152,7 +71208,7 @@ impl App {
                         title_runs: Vec::new(),
                         title_position: [None; 2],
                         title_overlay: false,
-                        range: self.range.clone(),
+                        range: format!("{}:{}", address(a, b), address(z, last)),
                         kind: kind.to_owned(),
                     };
                     if chart.kind == "バブル" {
@@ -71177,15 +71233,15 @@ impl App {
                             color: [20, 130, 120, 255],
                         });
                     } else if (matches!(chart.kind.as_str(), "棒" | "横棒" | "折れ線" | "面")
-                        && d > b + 1)
-                        || chart.kind == "レーダー" && d > b
+                        && values.len() > 1)
+                        || chart.kind == "レーダー" && !values.is_empty()
                         || chart.kind == "散布図"
                     {
-                        chart.series = (b + 1..=d)
+                        chart.series = values.iter().copied()
                             .enumerate()
                             .map(|(i, c)| {
                                 let [red, green, blue] = CHART_COLORS[i % CHART_COLORS.len()];
-                                let color = if chart.kind == "レーダー" && d == b + 1 {
+                                let color = if chart.kind == "レーダー" && values.len() == 1 {
                                     [20, 130, 120, 255]
                                 } else {
                                     [red, green, blue, 255]
@@ -71212,10 +71268,9 @@ impl App {
                                 }
                             })
                             .collect();
-                        chart.range = format!("{}:{}", address(a, b), address(z, b + 1));
                     }
-                    if chart.kind == "ドーナツ" && d > b + 1 {
-                        chart.pie.doughnut_rings = (b + 2..=d)
+                    if chart.kind == "ドーナツ" && values.len() > 1 {
+                        chart.pie.doughnut_rings = values.iter().copied().skip(1)
                             .enumerate()
                             .map(|(index, column)| DoughnutRing {
                                 range: Some(format!("{}:{}", address(a, b), address(z, column))),
@@ -71223,7 +71278,6 @@ impl App {
                                 ..Default::default()
                             })
                             .collect();
-                        chart.range = format!("{}:{}", address(a, b), address(z, b + 1));
                     }
                     let si = self.sheet;
                     if matches!(chart.kind.as_str(), "散布図" | "バブル")
