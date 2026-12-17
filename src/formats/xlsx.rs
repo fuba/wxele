@@ -1452,6 +1452,52 @@ fn xls_conversion_compares_the_coverage_of_split_manual_breaks() {
 }
 
 #[test]
+fn print_name_attributes_follow_reordered_sheets_and_survive_edits() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    ss.push(Sheet::new("売上"));
+    for sheet in ss {
+        sheet.print.range = "A1:C8".into();
+        sheet.print.repeat_rows = "1:1".into();
+    }
+    let part = "xl/workbook.xml";
+    let mut package = write(&doc).unwrap();
+    let mut root = package.get(part).unwrap();
+    let names = root.child_ns_mut("definedNames", NS).unwrap();
+    for name in names.elements_mut() {
+        let comment = format!("帳票{} {}", name.attr("localSheetId").unwrap(), name.attr("name").unwrap());
+        name.set("comment", &comment);
+        name.set("hidden", "1");
+    }
+    package.put(part, &root);
+    let mut doc = read(package).unwrap();
+    crate::sheet_order::apply(&mut doc, 1, 0).unwrap();
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    ss[0].print.range = "A2:D12".into();
+    ss[1].print.repeat_rows.clear();
+    ss[1].print.print_title_formula = None;
+    let saved = write(&doc).unwrap();
+    let root = saved.get(part).unwrap();
+    let names = root.child_ns("definedNames", NS).unwrap();
+    assert_eq!(workbook_name_entries(names).count(), 3);
+    for entry in workbook_name_entries(names) {
+        let scope: usize = entry.attr("localSheetId").unwrap().parse().unwrap();
+        let name = entry.attr("name").unwrap();
+        let expected = format!("帳票{} {}", 1 - scope, name);
+        assert_eq!(entry.attr("comment"), Some(expected.as_str()));
+        assert_eq!(entry.attr("hidden"), Some("1"));
+        if scope == 0 && name == "_xlnm.Print_Area" {
+            assert_eq!(entry.text(), "'売上'!$A$2:$D$12");
+        }
+    }
+    let reopened = read(saved).unwrap();
+    let Content::Sheets(ss) = reopened.content else { unreachable!() };
+    assert_eq!(ss[0].print.range, "A2:D12");
+    assert_eq!(ss[0].print.repeat_rows, "1:1");
+    assert!(ss[1].print.repeat_rows.is_empty());
+}
+
+#[test]
 fn extended_workbook_lists_keep_print_definitions_bound_to_real_sheets() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
@@ -5759,6 +5805,40 @@ fn print_quoted(quote: &mut Option<char>, ch: char) -> bool {
             true
         }
         None => false,
+    }
+}
+
+// Keep worksheet-local print names in place: hidden flags, descriptions,
+// comments and extension attributes belong to the definition, not its formula.
+type PrintNames = BTreeMap<(bool, usize), std::collections::VecDeque<String>>;
+
+fn update_print_names(names: &mut Element, mut pending: PrintNames, sheet_count: usize) {
+    let namespace = names.namespace_uri().map(str::to_owned);
+    names.children.retain_mut(|node| {
+        let Node::Element(entry) = node else { return true };
+        if entry.namespace_uri() != namespace.as_deref() || entry.local() != "definedName" {
+            return true;
+        }
+        let Some(name) = entry.attr("name").filter(|name| is_print_defined_name(name)) else {
+            return true;
+        };
+        let Some(scope) = entry.attr("localSheetId").and_then(|s| s.trim().parse::<usize>().ok())
+            .filter(|&i| i < sheet_count) else { return true };
+        let key = (name.eq_ignore_ascii_case("_xlnm.Print_Titles"), scope);
+        let Some(value) = pending.get_mut(&key).and_then(|queue| queue.pop_front()) else {
+            return false;
+        };
+        if entry.text() != value {
+            entry.children = vec![Node::Text(value)];
+        }
+        true
+    });
+    for ((titles, scope), formulas) in pending {
+        let name = if titles { "_xlnm.Print_Titles" } else { "_xlnm.Print_Area" };
+        for formula in formulas {
+            names.push(names.value_child("definedName", &formula)
+                .with("name", name).with("localSheetId", &scope.to_string()));
+        }
     }
 }
 
@@ -16419,13 +16499,7 @@ fn write_with_print_definitions(
             names.push(name);
         }
     }
-    let names_namespace = names.namespace_uri().map(str::to_owned);
-    names.children.retain(|node| {
-        !matches!(node, Node::Element(entry)
-            if entry.namespace_uri() == names_namespace.as_deref()
-                && entry.local() == "definedName"
-                && entry.attr("name").is_some_and(is_print_defined_name))
-    });
+    let mut print_names = PrintNames::new();
     for (i, sheet) in sheets.iter().enumerate() {
         if sheet.print.unsupported_legacy_print_range.is_some() {
             return Err(
@@ -16464,35 +16538,20 @@ fn write_with_print_definitions(
                 })
                 .collect::<Vec<_>>()
                 .join(",");
-            names.push(
-                names
-                    .value_child("definedName", &value)
-                    .with("name", "_xlnm.Print_Area")
-                    .with("localSheetId", &i.to_string()),
-            );
+            print_names.entry((false, i)).or_default().push_back(value);
         }
     }
     for (i, sheet) in sheets.iter().enumerate() {
         if !sheet.print.unsupported_print_titles.is_empty() {
             for value in &sheet.print.unsupported_print_titles {
-                names.push(
-                    names
-                        .value_child("definedName", value)
-                        .with("name", "_xlnm.Print_Titles")
-                        .with("localSheetId", &i.to_string()),
-                );
+                print_names.entry((true, i)).or_default().push_back(value.clone());
             }
             continue;
         }
         // A value-dependent expression may be temporarily invalid. Keep it so
         // that fixing the referenced cells restores the print titles.
         if let Some(formula) = &sheet.print.print_title_formula {
-            names.push(
-                names
-                    .value_child("definedName", formula)
-                    .with("name", "_xlnm.Print_Titles")
-                    .with("localSheetId", &i.to_string()),
-            );
+            print_names.entry((true, i)).or_default().push_back(formula.clone());
             continue;
         }
         let mut titles = vec![];
@@ -16511,14 +16570,10 @@ fn write_with_print_definitions(
         }
         if !titles.is_empty() {
             let value = titles.join(",");
-            names.push(
-                names
-                    .value_child("definedName", &value)
-                    .with("name", "_xlnm.Print_Titles")
-                    .with("localSheetId", &i.to_string()),
-            );
+            print_names.entry((true, i)).or_default().push_back(value);
         }
     }
+    update_print_names(&mut names, print_names, sheets.len());
     if book.child("calcPr").is_none() {
         let pos = book.children.iter().position(|node| {
             matches!(node, Node::Element(e) if matches!(e.local(),
