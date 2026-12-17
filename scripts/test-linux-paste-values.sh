@@ -290,8 +290,7 @@ if [[ ${2:-} == formulas || ${2:-} == menu-* ]]; then
             # Text cells include a phonetic command. External paste stays at the pointer.
             case "$2" in
                 menu-*-text) top=224 ;;
-                menu-insert-rows) top=122 ;;
-                *) top=156 ;;
+                *) top=122 ;;
             esac
             xdotool mousemove --window "$window" "$((anchor + 55))" "$((top + 4 + 34 * item + 17))" sleep .2 click 1
             ;;

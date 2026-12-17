@@ -335,8 +335,7 @@ impl CopyBuffer {
         document: &Document,
         sheet: usize,
         rows: &[u32],
-        left: u32,
-        right: u32,
+        columns: &[u32],
         same_document: bool,
     ) -> Result<Vec<String>> {
         if self.incomplete_array || !self.arrays.is_empty() {
@@ -345,10 +344,15 @@ impl CopyBuffer {
         let ss = sheets(document)?;
         let dest = ss.get(sheet).ok_or("シートがありません")?;
         let merges = merge_ranges(dest)?;
-        for band in row_bands(rows, left, right) {
-            dest.check_result_range(band)?;
-            if merges.iter().any(|&merge| overlaps(merge, band)) {
-                return Err("数式貼付の前に貼り付け先のセル結合を解除してください".into());
+        // Skip hidden gaps on both axes, including in the merge/array checks.
+        let col_runs = row_bands(columns, 0, 0);
+        for (a, _, z, _) in row_bands(rows, 0, 0) {
+            for &(b, _, d, _) in &col_runs {
+                let band = (a, b, z, d);
+                dest.check_result_range(band)?;
+                if merges.iter().any(|&merge| overlaps(merge, band)) {
+                    return Err("数式貼付の前に貼り付け先のセル結合を解除してください".into());
+                }
             }
         }
         let mut names = self.names.clone();
@@ -369,8 +373,8 @@ impl CopyBuffer {
         // on both sides, so use the original and destination worksheet coordinates.
         for (offset, &row) in rows.iter().enumerate() {
             let source_row = offset % self.source_rows.len();
-            for column in left..=right {
-                let dx = (column - left) % width;
+            for (x, &column) in columns.iter().enumerate() {
+                let dx = x as u32 % width;
                 let index = source_row * width as usize + dx as usize;
                 let input = if let Some(date) = dates.get(&index) {
                     date.clone()
@@ -406,11 +410,11 @@ impl CopyBuffer {
         dimension_updates(sheet, axis, targets, sizes)
     }
 
-    pub(crate) fn paste_visible_values(
+    pub(crate) fn paste_visible_part(
         &self, document: &mut Document, sheet: usize, selection: PrintArea,
-        visible_rows: Option<&std::collections::BTreeSet<u32>>,
+        part: PastePart, visible_rows: Option<&std::collections::BTreeSet<u32>>,
     ) -> Result<Option<PrintArea>> {
-        PartialSource::Cells(self, PastePart::Value)
+        PartialSource::Cells(self, part)
             .apply(document, sheet, selection, visible_rows, true)
     }
 
@@ -471,6 +475,13 @@ pub(crate) fn paste_plain_transposed(
     text: &str,
     visible_rows: Option<&std::collections::BTreeSet<u32>>,
 ) -> Result<Option<PrintArea>> {
+    paste_plain_transposed_mapped(document, sheet, selection, text, visible_rows, false)
+}
+
+pub(crate) fn paste_plain_transposed_mapped(
+    document: &mut Document, sheet: usize, selection: PrintArea, text: &str,
+    visible_rows: Option<&std::collections::BTreeSet<u32>>, only_visible: bool,
+) -> Result<Option<PrintArea>> {
     let rows = parse_record(text, '\t', false)?;
     let width = rows.first().map_or(0, Vec::len);
     if text.is_empty() || rows.iter().any(|row| row.len() != width) {
@@ -485,7 +496,7 @@ pub(crate) fn paste_plain_transposed(
             column.push(value);
         }
     }
-    PartialSource::Plain(&columns, false).apply(document, sheet, selection, visible_rows, false)
+    PartialSource::Plain(&columns, false).apply(document, sheet, selection, visible_rows, only_visible)
 }
 
 pub(crate) fn paste_nonblank_values(
@@ -495,11 +506,18 @@ pub(crate) fn paste_nonblank_values(
     text: &str,
     visible_rows: Option<&std::collections::BTreeSet<u32>>,
 ) -> Result<Option<PrintArea>> {
+    paste_nonblank_values_mapped(document, sheet, selection, text, visible_rows, false)
+}
+
+pub(crate) fn paste_nonblank_values_mapped(
+    document: &mut Document, sheet: usize, selection: PrintArea, text: &str,
+    visible_rows: Option<&std::collections::BTreeSet<u32>>, only_visible: bool,
+) -> Result<Option<PrintArea>> {
     if text.is_empty() {
         return Ok(None);
     }
     let rows = parse_text(text)?;
-    PartialSource::Plain(&rows, true).apply(document, sheet, selection, visible_rows, false)
+    PartialSource::Plain(&rows, true).apply(document, sheet, selection, visible_rows, only_visible)
 }
 
 pub(crate) fn paste_visible_text(
@@ -731,7 +749,7 @@ impl PartialSource<'_> {
         let area = (rows[0], left, *rows.last().unwrap(), right);
         let mut formulas = match self {
             Self::Cells(copy, PastePart::Formula { same_document } | PastePart::FormulaFormat { same_document }) => {
-                copy.formula_inputs(document, sheet, &rows, left, right, *same_document)?
+                copy.formula_inputs(document, sheet, &rows, &columns, *same_document)?
             }
             _ => Vec::new(),
         }.into_iter();
@@ -798,7 +816,7 @@ impl PartialSource<'_> {
             // Use exactly the same visible row mapping as the style pass.
             // Validate both axes before changing any dimension.
             let heights = copy.dimension_updates(sheet, Row, rows.iter().copied())?;
-            let widths = copy.dimension_updates(sheet, Column, left..=right)?;
+            let widths = copy.dimension_updates(sheet, Column, columns.iter().copied())?;
             changed = !heights.is_empty() || !widths.is_empty();
             for (row, height) in heights {
                 sheet.heights.insert(row, height);
