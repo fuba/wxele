@@ -30,14 +30,14 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
           <definedName name="税率１" localSheetId="0" hidden="1">帳票!$B$3</definedName>
           <definedName name="税率1">帳票!$C$3</definedName>
         </definedNames></workbook>''')
-    extra = "" if sys.argv[2] not in ("corners", "visible", "visible-formulas") else """
+    extra = "" if sys.argv[2] not in ("corners", "visible", "visible-formulas", "visible-full") else """
         <row r="4"><c r="A4"><v>777</v></c><c r="C4"><v>888</v></c></row>
         <row r="5"><c r="A5"><v>23</v></c><c r="B5"><v>999</v></c><c r="C5"><f>A5*2</f><v>46</v></c></row>"""
     cols = ""
-    if sys.argv[2] in ("visible", "visible-formulas"):
+    if sys.argv[2] in ("visible", "visible-formulas", "visible-full"):
         cols = '<cols><col min="2" max="2" width="10" hidden="1"/></cols>'
         extra = extra.replace('<row r="4">', '<row r="4" hidden="1">')
-    if sys.argv[2] == "visible-formulas":
+    if sys.argv[2] in ("visible-formulas", "visible-full"):
         cols = cols.replace('</cols>', '<col min="5" max="5" width="10" hidden="1"/></cols>')
         extra = extra.replace('</row>', '<c r="D4"><v>123</v></c></row>', 1)
         extra = extra.replace('</f><v>46</v></c>', '</f><v>46</v></c><c r="E5"><v>456</v></c>')
@@ -51,17 +51,21 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 960 600
 sleep 1
-if [[ ${2:-} == visible-formulas ]]; then
+if [[ ${2:-} == visible-formulas || ${2:-} == visible-full ]]; then
     # A3:C5 and D3:F5 both omit their middle column and row.
     xdotool key --delay 180 ctrl+Home Down Down shift+Right shift+Down alt+semicolon
-    xdotool sleep .4 key ctrl+c sleep .6
+    xdotool sleep .4 key ctrl+b sleep .5 key ctrl+c sleep .6
     xdotool key --delay 180 ctrl+Home Right Right Down Down shift+Right shift+Down alt+semicolon
-    xdotool sleep .5 key --delay 250 ctrl+alt+v Home Down Down Return
+    if [[ $2 == visible-full ]]; then
+        xdotool sleep .5 key ctrl+v
+    else
+        xdotool sleep .5 key --delay 250 ctrl+alt+v Home Down Down Return
+    fi
     xdotool sleep .8 key ctrl+s sleep 1
     "$1" --inspect "$book" > "$scratch/formulas"
     xdotool key ctrl+z sleep .6 key ctrl+s sleep 1
     "$1" --inspect "$book" > "$scratch/undo"
-    python3 - "$scratch" <<'PY'
+    python3 - "$scratch" "$2" <<'PY'
 import json, sys
 def cells(stage):
     return json.load(open(sys.argv[1] + "/" + stage))["content"]["Sheets"][0]["cells"]
@@ -73,6 +77,10 @@ print(inputs("formulas"))
 assert inputs("formulas") == dict(original, D3="100", F3="10", D5="23", F5="=D5*2")
 assert cells("formulas")["F5"]["value"] == "46"
 assert inputs("undo") == original
+for cell in ("D3", "F3", "D5", "F5"):
+    assert cells("formulas")[cell]["style"]["bold"] == (sys.argv[2] == "visible-full"), cell
+for cell in ("D4", "E5"):
+    assert not cells("formulas")[cell]["style"]["bold"], cell
 PY
     exit 0
 fi

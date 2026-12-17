@@ -233,23 +233,30 @@ pub(super) fn replace(
             let start = areas_to_replace.partition_point(|cut| cut.2 < area.0);
             let end = areas_to_replace.partition_point(|cut| cut.0 <= area.2);
             let cuts = &areas_to_replace[start..end];
-            let Some(first) = cuts
-                .first()
-                .filter(|cut| cut.1 <= area.3 && cut.3 >= area.1)
-            else {
+            let Some(first) = cuts.first() else {
                 new.push(area);
                 continue;
             };
+            // Row-major bands repeat the same column spans in each row run.
+            let width = cuts.partition_point(|c| c.0 == first.0);
+            if !cuts[..width].iter().any(|c| c.1 <= area.3 && c.3 >= area.1) {
+                new.push(area);
+                continue;
+            }
             changed = true;
-            // All cuts share their column span. Subtract the envelope once,
-            // then restore the gaps between adjacent visible row bands.
             let last = cuts.last().unwrap();
-            new.extend(subtract(area, (first.0, first.1, last.2, first.3)));
-            for pair in cuts.windows(2) {
-                if let Some(gap) = intersect(area, (pair[0].2 + 1, first.1, pair[1].0 - 1, first.3))
-                {
+            new.extend(subtract(area, (first.0, first.1, last.2, last.3)));
+            let mut top = first.0;
+            for row in cuts.chunks(width) {
+                if top < row[0].0 && let Some(gap) = intersect(area, (top, first.1, row[0].0 - 1, last.3)) {
                     new.push(gap);
                 }
+                for pair in row.windows(2) {
+                    if let Some(gap) = intersect(area, (row[0].0, pair[0].3 + 1, row[0].2, pair[1].1 - 1)) {
+                        new.push(gap);
+                    }
+                }
+                top = row[0].2 + 1;
             }
         }
         if changed {

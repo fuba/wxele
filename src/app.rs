@@ -51365,12 +51365,20 @@ impl App {
         };
         let mut destinations = Vec::new();
         let result = if multi {
+            let visible_block = copied.filter(|(_, _, buffer)| !buffer.cut)
+                .and_then(|_| self.visible_paste_block());
             let staged = self.stage_paste_areas(
-                &mut next, None,
+                &mut next, visible_block,
                 |next, selection, active, filtered| {
                     if let Some((origin, _, buffer)) = copied {
                         if buffer.cut {
                             return Err("切り取りの貼り付け先は1か所を選択してください".into());
+                        }
+                        if visible_block.is_some() {
+                            return buffer.paste_visible_selection(
+                                next, self.sheet, selection,
+                                origin == &self.tabs[self.active].id, filtered,
+                            ).map(Some);
                         }
                         buffer.paste_in_selection(
                             next, self.sheet, selection, active,

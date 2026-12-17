@@ -1837,6 +1837,23 @@ fn validate_bounds((a, b, z, d): PrintArea, (last_row, last_col): (u32, u32)) ->
     Ok(())
 }
 
+// Split tiles wherever either axis skips cells or the source wraps.
+// Each tuple is (destination start, source start, source end).
+fn paste_runs(source: &[u32], targets: &[u32], phase: u32) -> Vec<(u32, u32, u32)> {
+    let mut runs: Vec<(u32, u32, u32)> = Vec::new();
+    for (offset, &target) in targets.iter().enumerate() {
+        let src = source[(offset + phase as usize) % source.len()];
+        if let Some((first, start, end)) = runs.last_mut()
+            && *end + 1 == src && *first + (src - *start) == target
+        {
+            *end = src;
+        } else {
+            runs.push((target, src, src));
+        }
+    }
+    runs
+}
+
 fn row_bands(rows: &[u32], left: u32, right: u32) -> Vec<PrintArea> {
     let mut bands: Vec<PrintArea> = Vec::new();
     for &row in rows {
@@ -2889,6 +2906,18 @@ impl CopyBuffer {
         FillSeries { along_rows, lanes }
     }
 
+    pub(crate) fn paste_visible_selection(
+        &self, doc: &mut Document, index: usize, selection: PrintArea,
+        same_document: bool, mask: Option<&std::collections::BTreeSet<u32>>,
+    ) -> Result<PrintArea> {
+        let dest = sheets(doc)?.get(index).ok_or("シートがありません")?;
+        let (rows, columns) = visible_destinations(
+            dest, selection, doc.sheet_cell_limits(), mask,
+            self.area.2 - self.area.0 + 1, self.area.3 - self.area.1 + 1,
+        )?;
+        self.paste_grid(doc, index, selection, same_document, None, Some(&rows), Some(&columns))
+    }
+
     fn paste_area(
         &self,
         doc: &mut Document,
@@ -2898,21 +2927,39 @@ impl CopyBuffer {
         fill: Option<FillPlacement<'_>>,
         visible_rows: Option<&[u32]>,
     ) -> Result<PrintArea> {
+        self.paste_grid(doc, index, area, same_document, fill, visible_rows, None)
+    }
+
+    fn paste_grid(
+        &self, doc: &mut Document, index: usize, area: PrintArea, same_document: bool,
+        fill: Option<FillPlacement<'_>>, visible_rows: Option<&[u32]>, visible_columns: Option<&[u32]>,
+    ) -> Result<PrintArea> {
         let phase = fill.as_ref().map_or((0, 0), |fill| fill.phase);
         let series = fill.as_ref().and_then(|fill| fill.series);
         let limits = doc.sheet_cell_limits();
         validate_bounds(area, limits)?;
         let pasted_rows = visible_rows.map_or(area.2 - area.0 + 1, |rows| rows.len() as u32);
-        validate((area.0, area.1, area.0 + pasted_rows - 1, area.3), limits)?;
+        let pasted_cols = visible_columns.map_or(area.3 - area.1 + 1, |cols| cols.len() as u32);
+        validate((area.0, area.1, area.0 + pasted_rows - 1, area.1 + pasted_cols - 1), limits)?;
         let ss = sheets(doc)?;
         let dest = ss.get(index).ok_or("シートがありません")?;
-        let (top, left, _, right) = area;
+        let (top, left, bottom, right) = area;
         let height = self.area.2 - self.area.0 + 1;
         let width = self.area.3 - self.area.1 + 1;
-        let bands = match visible_rows {
-            Some(rows) => row_bands(rows, left, right),
-            None => vec![area],
+        let all_rows;
+        let rows = match visible_rows {
+            Some(rows) => rows,
+            None => { all_rows = (top..=bottom).collect::<Vec<_>>(); &all_rows }
         };
+        let all_cols;
+        let columns = match visible_columns {
+            Some(cols) => cols,
+            None => { all_cols = (left..=right).collect::<Vec<_>>(); &all_cols }
+        };
+        let col_spans = row_bands(columns, 0, 0);
+        let bands: Vec<_> = row_bands(rows, left, right).into_iter().flat_map(|(a,_,z,_)| {
+            col_spans.iter().map(move |&(b,_,d,_)| (a,b,z,d))
+        }).collect();
         for &band in &bands {
             dest.check_result_range(band)?;
         }
@@ -2926,8 +2973,9 @@ impl CopyBuffer {
         let mut merges = merge_ranges(dest)?;
         let intersecting_band = |merge: PrintArea| {
             bands
-                .get(bands.partition_point(|band| band.2 < merge.0))
-                .filter(|&&band| overlaps(band, merge))
+                .get(bands.partition_point(|band| band.2 < merge.0)..)
+                .and_then(|tail| tail.iter().take_while(|b| b.0 <= merge.2)
+                    .find(|&&band| overlaps(band, merge)))
         };
         for &merge in &merges {
             if intersecting_band(merge).is_some_and(|&band| !contains(band, merge)) {
@@ -2958,13 +3006,12 @@ impl CopyBuffer {
         let default_style = Cell::default().style;
         let mut cells = vec![];
         let mut remaining = MAX_PASTE_INPUT;
-        for (row_offset, r, c) in (0..pasted_rows).flat_map(|row_offset| {
-            let row = visible_rows.map_or(top + row_offset, |rows| rows[row_offset as usize]);
-            (left..=right).map(move |column| (row_offset, row, column))
+        for (row_offset, r, column_offset, c) in rows.iter().enumerate().flat_map(|(y, &row)| {
+            columns.iter().enumerate().map(move |(x, &col)| (y as u32, row, x as u32, col))
         }) {
             dest.check_cell_write(r, c)?;
             let delta_row = (row_offset + phase.0) % height;
-            let delta_column = (c - left + phase.1) % width;
+            let delta_column = (column_offset + phase.1) % width;
             let source_index = (delta_row * width + delta_column) as usize;
             let source = &self.cells[source_index];
             let (sr, sc) = if let Some((rows, columns)) = &self.transpose_source {
@@ -3067,81 +3114,49 @@ impl CopyBuffer {
         }
         let mut new_rules = rules::replace(dest, &bands, &mut parser)?;
         let mut priority = new_rules.iter().map(|r| r.priority).max().unwrap_or(0);
-        let mut row_phase = phase.0;
-        let row_tiles = bands.into_iter().flat_map(|(first, _, last, _)| {
-            let start_phase = row_phase;
-            row_phase = (row_phase + last - first + 1) % height;
-            (0..=last - first + start_phase)
-                .step_by(height as usize)
-                .map(move |tile_row| {
-                    let row = first + tile_row.saturating_sub(start_phase);
-                    let skip = start_phase.saturating_sub(tile_row);
-                    (row, skip, (skip + last - row).min(height - 1))
-                })
-        });
-        // A filter may leave gaps in either the source or the destination.
-        // Translate each contiguous run from its actual worksheet coordinates.
-        for (row, source_first, source_last) in row_tiles.flat_map(|(row, skip, end)| {
-            let mut target = row;
-            self.source_rows[skip as usize..=end as usize]
-                .chunk_by(|a, b| *a + 1 == *b)
-                .map(move |run| {
-                    let first = target;
-                    target += run.len() as u32;
-                    (first, run[0], run[run.len() - 1])
-                })
-        }) {
-            for tile_column in (0..=right - left + phase.1).step_by(width as usize) {
-                let column = left + tile_column.saturating_sub(phase.1);
-                let column_skip = phase.1.saturating_sub(tile_column);
-                let end = (column_skip + right - column).min(width - 1);
-                let mut target_column = column;
-                for run in self.source_columns[column_skip as usize..=end as usize]
-                    .chunk_by(|a, b| *a + 1 == *b)
-                {
-                    let column = target_column;
-                    target_column += run.len() as u32;
-                    let slice = (source_first, run[0], source_last, run[run.len()-1]);
-                    for rule in &self.rules {
-                        let Some(mut rule) = rules::shift_tile(
-                            rule,
-                            (&self.sheet_name, &dest.name),
-                            slice,
-                            self.transpose_source.as_ref(),
-                            (row, column),
-                            &mut parser,
-                            same_document,
-                            compatible,
-                        )?
-                        else {
-                            continue;
-                        };
-                        priority = priority
-                            .checked_add(1)
-                            .ok_or("条件付き書式の優先順位が上限を超えています")?;
-                        rule.priority = priority;
-                        new_rules.push(rule);
+        let column_tiles = paste_runs(&self.source_columns, columns, phase.1);
+        for (row, source_first, source_last) in paste_runs(&self.source_rows, rows, phase.0) {
+            for &(column, start, end) in &column_tiles {
+                let slice = (source_first, start, source_last, end);
+                for rule in &self.rules {
+                    let Some(mut rule) = rules::shift_tile(
+                        rule,
+                        (&self.sheet_name, &dest.name),
+                        slice,
+                        self.transpose_source.as_ref(),
+                        (row, column),
+                        &mut parser,
+                        same_document,
+                        compatible,
+                    )?
+                    else {
+                        continue;
+                    };
+                    priority = priority
+                        .checked_add(1)
+                        .ok_or("条件付き書式の優先順位が上限を超えています")?;
+                    rule.priority = priority;
+                    new_rules.push(rule);
+                }
+                for &group in self.arrays.iter().filter(|&&g| overlaps(g, slice)) {
+                    if !contains(slice, group) {
+                        return Err("貼り付け先で配列数式が分割されます".into());
                     }
-                    for &group in self.arrays.iter().filter(|&&g| overlaps(g, slice)) {
-                        if !contains(slice, group) {
-                            return Err("貼り付け先で配列数式が分割されます".into());
-                        }
-                        array_targets.push((
-                            row + group.0 - slice.0, column + group.1 - slice.1,
-                            row + group.2 - slice.0, column + group.3 - slice.1,
-                        ));
+                    array_targets.push((
+                        row + group.0 - slice.0, column + group.1 - slice.1,
+                        row + group.2 - slice.0, column + group.3 - slice.1,
+                    ));
+                }
+                for &merge in self.merges.iter().filter(|&&merge| overlaps(merge, slice)) {
+                    if !contains(slice, merge) {
+                        return Err("コピー先の端が結合セルの途中にあります".into());
                     }
-                    for &merge in self.merges.iter().filter(|&&merge| overlaps(merge, slice)) {
-                        if !contains(slice, merge) {
-                            return Err("コピー先の端が結合セルの途中にあります".into());
-                        }
-                        merges.push((
-                            row + merge.0 - slice.0,
-                            column + merge.1 - slice.1,
-                            row + merge.2 - slice.0,
-                            column + merge.3 - slice.1,
-                        ));
-                    }
+                    merges.push((
+                        row + merge.0 - slice.0,
+                        column + merge.1 - slice.1,
+                        row + merge.2 - slice.0,
+                        column + merge.3 - slice.1,
+                    ));
                 }
             }
         }
@@ -3168,6 +3183,45 @@ impl CopyBuffer {
         Ok(area)
     }
 }
+#[test]
+fn full_paste_across_hidden_axes_preserves_gap_rules_and_merges() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    let sheet = &mut ss[0];
+    sheet.ensure_cell(1,1).input = "東京".into();
+    sheet.ensure_cell(1,1).original_input = Some("東京".into());
+    sheet.ensure_cell(1,1).phonetic_text = Some("とうきょう".into());
+    sheet.ensure_cell(2,2).input = "=A1".into();
+    sheet.ensure_cell(2,2).style.bold = true;
+    sheet.hidden_columns.insert(4);
+    sheet.hidden_rows.insert(5);
+    sheet.merges.push("C5:E5".into());
+    sheet.ensure_cell(5,3).input = "維持".into();
+    sheet.ensure_cell(4,4).input = "秘密".into();
+    for (range, formula, priority) in [("B2", "B2>0", 1), ("C4:E6", "C4>1", 2)] {
+        sheet.conditional_rules.push(ConditionalRule {
+            range: range.into(), kind: "expression".into(), formulas: vec![formula.into()],
+            priority, ..Default::default()
+        });
+    }
+    doc.recalculate();
+    let buffer = CopyBuffer::copy(&doc, 0, (1,1,2,2)).unwrap();
+    buffer.paste_visible_selection(&mut doc, 0, (4,3,6,5), true, None).unwrap();
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    let sheet = &ss[0];
+    assert_eq!(sheet.merges, ["C5:E5"]);
+    assert_eq!(sheet.cells["C5"].input, "維持");
+    assert_eq!(sheet.cells["D4"].input, "秘密");
+    assert_eq!(sheet.cells["C4"].phonetic_text.as_deref(), Some("とうきょう"));
+    assert_eq!(sheet.cells["E6"].input, "=D5");
+    assert!(sheet.cells["E6"].style.bold);
+    let gap = &sheet.conditional_rules[1];
+    let mut spans: Vec<_> = gap.range.split_whitespace().map(|s| range(s).unwrap()).collect();
+    spans.sort_unstable();
+    assert_eq!(spans, [(4,4,4,4),(5,3,5,5),(6,4,6,4)]);
+    assert_eq!(sheet.conditional_rules[2].formulas, ["E6>0"]);
+}
+
 #[test]
 fn full_paste_copies_rules_and_merge_without_replacing_the_hidden_row() {
     let mut doc = Document::new(Kind::Spreadsheet);
