@@ -56,6 +56,26 @@ if [[ ${2:-} == corners || ${2:-} == visible ]]; then
             xdotool sleep .5 key alt+semicolon
         fi
         sleep .6
+        # Pasting a 2x2 matrix into four visible cells is one edit. A normal
+        # paste at each anchor would overwrite the hidden row and column.
+        printf '東京\t大阪\n京都\t神戸' | xclip -selection clipboard -in
+        xdotool sleep .4 key ctrl+v sleep .8 key ctrl+s sleep .9
+        "$1" --inspect "$book" > "$scratch/blocked"
+        xdotool key ctrl+shift+v sleep .8 key ctrl+s sleep .9
+        "$1" --inspect "$book" > "$scratch/values"
+        xdotool key ctrl+z sleep .7 key ctrl+s sleep 1
+        "$1" --inspect "$book" > "$scratch/undo"
+        python3 - "$scratch" <<'PY'
+import json, sys
+def inputs(stage):
+    cells = json.load(open(sys.argv[1] + "/" + stage))["content"]["Sheets"][0]["cells"]
+    return {k:c["input"] for k,c in cells.items() if c["input"]}
+original = dict(A3="100", B3="8", C3="10", A4="777", C4="888", A5="23", B5="999", C5="=A5*2")
+print("Normal paste", inputs("blocked"))
+print("Visible values", inputs("values"))
+assert inputs("blocked") == original == inputs("undo")
+assert inputs("values") == dict(original, A3="東京", C3="大阪", A5="京都", C5="神戸")
+PY
     else
         xdotool mousemove --window "$window" 205 248 sleep .3 click 1 sleep .4 keydown ctrl
         for pos in "80 208" "205 208" "80 248"; do

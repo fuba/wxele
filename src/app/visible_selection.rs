@@ -20,13 +20,27 @@ const MAX_PARTS: usize = 8192;
 const TOO_MANY: &str = "表示範囲が多すぎます。範囲を絞ってください";
 
 impl App {
-    pub(super) fn select_visible_cells(&mut self) -> crate::Result<usize> {
-        let Content::Sheets(sheets) = &self.doc().content else { return Ok(0) };
+    // Rejoin only an exact visible selection. An omitted visible cell may
+    // have been deliberately deselected and must never become a paste target.
+    pub(super) fn visible_paste_block(&self) -> Option<PrintArea> {
+        if self.extra_areas.is_empty() { return None; }
+        let mut areas = self.selected_areas();
+        if areas.len() < 2 { return None; }
+        let bounds = areas.iter().copied().reduce(|(a,b,z,d), (r,c,y,x)| {
+            (a.min(r), b.min(c), z.max(y), d.max(x))
+        })?;
+        areas.sort_unstable();
+        let expected = self.visible_parts([bounds]).ok()?;
+        (expected == areas).then_some(bounds)
+    }
+
+    fn visible_parts(&self, areas: impl IntoIterator<Item = PrintArea>) -> crate::Result<Vec<PrintArea>> {
+        let Content::Sheets(sheets) = &self.doc().content else { return Ok(Vec::new()) };
         let sheet = &sheets[self.sheet];
         let filter = self.filtered_sheet_rows(sheet);
         let limits = self.doc().sheet_cell_limits();
         let mut parts = Vec::new();
-        for area in self.selected_areas() {
+        for area in areas {
             let (top, left, bottom, right) = expand_grid_selection(sheet, area, limits);
             let cols = runs((left..=right).filter(|&c| !sheet.column_hidden(c)))?;
             if cols.is_empty() { continue; }
@@ -57,6 +71,12 @@ impl App {
             }
         }
         if parts.is_empty() { return Err("選択範囲に表示セルがありません".into()); }
+        Ok(parts)
+    }
+
+    pub(super) fn select_visible_cells(&mut self) -> crate::Result<usize> {
+        let mut parts = self.visible_parts(self.selected_areas())?;
+        if parts.is_empty() { return Ok(0); }
         let (row, col) = self.selected;
         let active = parts.iter().position(|&(a,b,z,d)| {
             (a..=z).contains(&row) && (b..=d).contains(&col)

@@ -12882,6 +12882,46 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn paste_into_visible_selection_distributes_values_once_and_protects_gaps() {
+        let mut app = app();
+        app.capture_path = Some("no-native-clipboard.png".into());
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut ss[0];
+        for (r,c,v) in [(1,1,"10"),(1,2,"=A1*3"),(2,1,"20"),(2,2,"=A2*3"),
+                        (4,4,"非表示列"),(5,5,"非表示行")] {
+            sheet.ensure_cell(r,c).input = v.into();
+        }
+        sheet.hidden_columns.insert(4);
+        sheet.hidden_rows.insert(5);
+        sheet.ensure_cell(6,5).style.bold = true;
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((1,1),(2,2));
+        let _ = app.update(Message::Copy);
+        app.select_cells((6,5),(4,3));
+        let _ = app.update(Message::SelectVisibleCells);
+        assert_eq!(app.visible_paste_block(), Some((4,3,6,5)));
+        let selection = app.selected_areas();
+        app.paste_sheet("a\tb\nc\td", None);
+        assert!(app.status.contains("非表示"), "{}", app.status);
+        assert!(app.tabs[0].undo.is_empty());
+        for action in [Message::PasteCellValues, Message::PasteVisibleValues] {
+            let _ = app.update(action);
+            assert_eq!(app.tabs[0].undo.len(), 1, "{}", app.status);
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            for (key,value) in [("C4","10"),("E4","30"),("C6","20"),("E6","60"),
+                                ("D4","非表示列"),("E5","非表示行")] {
+                assert_eq!(ss[0].cells[key].input, value);
+            }
+            assert!(ss[0].cells["E6"].style.bold);
+            let _ = app.update(Message::Undo);
+            assert_eq!(app.selected_areas(), selection);
+        }
+        app.extra_areas.pop();
+        assert_eq!(app.visible_paste_block(), None);
+    }
+
+    #[test]
     fn visible_value_paste_repeats_over_hidden_columns_and_undoes_in_one_step() {
         let mut app = app();
         app.capture_path = Some("no-native-clipboard.png".into());
@@ -51144,11 +51184,27 @@ impl App {
     fn stage_paste_areas(
         &self,
         next: &mut Document,
+        visible_block: Option<PrintArea>,
         mut paste: impl FnMut(&mut Document, PrintArea, (u32, u32),
             Option<&std::collections::BTreeSet<u32>>) -> crate::Result<Option<PrintArea>>,
         validate: impl Fn(&Document, PrintArea, Option<&std::collections::BTreeSet<u32>>)
             -> crate::Result<()>,
     ) -> crate::Result<Vec<PrintArea>> {
+        if let Some(block) = visible_block {
+            // Resolve the source matrix once across all visible rows/columns.
+            // Keep validation and undo scoped to the original fragments.
+            let active = (block.0, block.1);
+            let mask = self.paste_rows_at(block, active)?;
+            if paste(next, block, active, mask.as_deref())?.is_none() {
+                return Ok(Vec::new());
+            }
+            let areas = self.selected_areas();
+            next.recalculate();
+            for &part in &areas {
+                validate(next, part, mask.as_deref())?;
+            }
+            return Ok(areas);
+        }
         let mut areas = Vec::new();
         let mut masks = Vec::new();
         let mut total = 0u64;
@@ -51165,6 +51221,19 @@ impl App {
             }
             if !self.extra_areas.is_empty() {
                 let (a, b, z, d) = area;
+                // A single-cell fragment expands to the full source size.
+                // Never let that expansion silently overwrite hidden data.
+                if (z > selection.2 || d > selection.3)
+                    && let Content::Sheets(sheets) = &self.doc().content
+                {
+                    let sheet = &sheets[self.sheet];
+                    if (b..=d).any(|c| c > selection.3 && sheet.column_hidden(c))
+                        || (a..=z).any(|r| r > selection.2 && sheet.row_hidden(r)
+                            && mask.as_ref().is_none_or(|rows| rows.contains(&r)))
+                    {
+                        return Err("非表示のセルに貼り付けが広がります。可視セルを選択し、値貼り付けを使ってください".into());
+                    }
+                }
                 let rows = mask.as_ref().map_or(u64::from(z - a + 1),
                     |visible| visible.range(a..=z).count() as u64);
                 total += rows * u64::from(d - b + 1);
@@ -51242,7 +51311,7 @@ impl App {
         let mut destinations = Vec::new();
         let result = if multi {
             let staged = self.stage_paste_areas(
-                &mut next,
+                &mut next, None,
                 |next, selection, active, filtered| {
                     if let Some((origin, _, buffer)) = copied {
                         if buffer.cut {
@@ -59412,8 +59481,14 @@ impl App {
                     return Task::none();
                 }
                 let mut next = self.doc().clone();
+                let visible_block = if only_visible || matches!(message, Message::PasteCellValues) {
+                    self.visible_paste_block()
+                } else {
+                    None
+                };
+                let only_visible = only_visible || visible_block.is_some();
                 let result = self.stage_paste_areas(
-                    &mut next,
+                    &mut next, visible_block,
                     |next, selection, active, filtered| {
                         if let Some(text) = external.as_deref() {
                             let paste = if only_visible {
