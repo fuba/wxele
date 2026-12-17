@@ -48,6 +48,10 @@ pub fn move_range_between(
         return Err("グラフシートにはセル範囲がありません".into());
     }
     let point_in = |area: PrintArea, row, col| contains(area, (row, col, row, col));
+    let inside_filter = from == to && original.saved_filter_bodies.iter().any(|&body| {
+        contains(body, source) && contains(body, destination)
+    });
+    let mut calculated_columns = Vec::new();
     for (sheet, area) in [(original, source), (target, destination)] {
         if let Some(package) = doc.package.as_deref()
             && from != to
@@ -55,19 +59,60 @@ pub fn move_range_between(
         {
             return Err("コメントがある範囲の別シートへの移動は未対応です".into());
         }
-        if !sheet.conditional_rules.is_empty()
-            || !sheet.extended_bar_rules.is_empty()
+        // A value-only color scale or duplicate rule on unrelated columns
+        // cannot reference the moved cells or require splitting its range.
+        let touches_move = |refs: &str| {
+            refs.trim().is_empty() || refs.split_whitespace().any(|part| {
+                range(part).is_none_or(|rect| overlaps(rect, source) || overlaps(rect, destination))
+            })
+        };
+        if sheet.conditional_rules.iter().any(|rule| {
+            !inside_filter || touches_move(&rule.range) || !rule.formulas.is_empty()
+                || match rule.kind.as_str() {
+                    "duplicateValues" | "uniqueValues" => false,
+                    "colorScale" => rule.color_scale.as_ref().is_none_or(|scale| {
+                        scale.thresholds.iter().any(|t| t.kind == "formula")
+                    }),
+                    _ => true,
+                }
+        }) || !sheet.extended_bar_rules.is_empty()
             || sheet.unsupported_xls_conditional
         {
             return Err("条件付き書式があるシートの範囲移動は未対応です".into());
         }
         if let Some((package, part)) = doc.package.as_deref().zip(sheet.source_part.as_deref()) {
             let xml = package.get(part)?;
-            if ["tableParts", "autoFilter", "extLst"]
-                .iter()
-                .any(|name| xml.child(name).is_some())
-            {
-                return Err("テーブルや拡張機能などがあるシートの範囲移動は未対応です".into());
+            if xml.child("extLst").is_some() {
+                return Err("拡張機能があるシートの範囲移動は未対応です".into());
+            }
+            if xml.child("tableParts").is_some() || xml.child("autoFilter").is_some() {
+                // A move inside one filter body leaves the filter definition,
+                // headers and totals in place. Never move a filtered-out row.
+                if !inside_filter || sheet.filtered_print_rows.range(area.0..=area.2).next().is_some() {
+                    return Err("同じ絞り込み範囲の表示中の明細を指定してください".into());
+                }
+                if area == source && xml.child("tableParts").is_some() {
+                    for (_, table) in formats::pivot_cache::worksheet_tables(
+                        package, part, &doc.pivot_record_edits,
+                    )? {
+                        let (top, left, bottom, _) = table.attr("ref").and_then(range)
+                            .ok_or("テーブル範囲が不正です")?;
+                        let columns = table.child("tableColumns").ok_or("テーブル列が不正です")?;
+                        for (offset, column) in columns.elements().enumerate() {
+                            let col = left + offset as u32;
+                            if column.child("calculatedColumnFormula").is_some() {
+                                let band = (top, col, bottom, col);
+                                if overlaps(source, band) || overlaps(destination, band) {
+                                    return Err("テーブルの計算列は移動できません".into());
+                                }
+                                calculated_columns.push(band);
+                            }
+                            if column.child("totalsRowFormula").is_some() {
+                                calculated_columns.push((bottom, col, bottom, col));
+                            }
+                        }
+                    }
+                }
             }
             // Literal lists have no references to rewrite. Keep destination
             // rules in place, but never silently strip a rule from its source.
@@ -80,6 +125,16 @@ pub fn move_range_between(
                             && !text[1..text.len()-1].replace("\"\"", "").contains('"')
                     });
                     let sqref = rule.attr("sqref").unwrap_or_default();
+                    let fixed_number = |node: &formats::Element| {
+                        node.text().trim().parse::<f64>().is_ok_and(f64::is_finite)
+                    };
+                    if inside_filter && !touches_move(sqref)
+                        && matches!(rule.attr("type"), Some("whole" | "decimal"))
+                        && rule.child("formula1").is_some_and(fixed_number)
+                        && rule.child("formula2").is_none_or(fixed_number)
+                    {
+                        continue;
+                    }
                     if rule.attr("type") != Some("list") || !literal
                         || sqref.trim().is_empty() || sqref.split_whitespace().any(|part| {
                             range(part).is_none_or(|rect|
@@ -169,6 +224,11 @@ pub fn move_range_between(
             };
             let formula_sheet = if moving { &target.name } else { &sheet.name };
             let input = formulas.rewrite(&cell.input, &sheet.name, formula_sheet)?;
+            if sheet_index == from && input != cell.input
+                && calculated_columns.iter().any(|&band| point_in(band, row, col))
+            {
+                return Err("テーブルの計算列や合計行の参照が変わるため移動できません".into());
+            }
             if (moving || input != cell.input)
                 && let Some(compiler) = &mut compiler
             {

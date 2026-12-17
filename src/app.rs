@@ -12769,6 +12769,67 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn saved_filter_cut_can_move_between_visible_records_in_either_direction() {
+        for (from, to) in [(2, 4), (4, 2)] {
+            let mut app = app();
+            app.tabs[app.active].doc = saved_filter_workbook();
+            app.sync_cell();
+            app.select_cells((from, 2), (from, 2));
+            let _ = app.update(Message::Cut);
+            let (_, token, buffer) = app.sheet_clipboard.as_ref().unwrap();
+            let paste = Message::PastedRich(buffer.text().to_owned(), Some(buffer.html(token)));
+            let value = buffer.text().to_owned();
+            app.select_cells((to, 2), (to, 2));
+            let _ = app.update(paste);
+            let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+            assert!(sheets[0].cell(from, 2).is_none(), "{}", app.status);
+            assert_eq!(sheets[0].cell(to, 2).unwrap().input, value);
+            assert_eq!(sheets[0].cells["B3"].input, "500");
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+            assert_eq!(sheets[0].cells["B2"].input, "10");
+            assert_eq!(sheets[0].cells["B4"].input, "20");
+        }
+    }
+
+    #[test]
+    fn filtered_move_rejects_hidden_rows_headers_and_targets_outside_the_body() {
+        let mut doc = saved_filter_workbook();
+        for (row, target) in [(3, 4), (2, 3), (1, 4), (2, 1), (2, 6)] {
+            let result = crate::sheet_clipboard::move_range(
+                &mut doc, 0, (row, 2, row, 2), (target, 2),
+            );
+            assert!(result.is_err(), "{row} -> {target}");
+        }
+        let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+        assert_eq!(sheets[0].cells["B2"].input, "10");
+        assert_eq!(sheets[0].cells["B3"].input, "500");
+        assert_eq!(sheets[0].cells["B4"].input, "20");
+    }
+
+    #[test]
+    fn cut_rechecks_the_source_when_filter_changes_before_paste() {
+        let mut app = app();
+        app.tabs[app.active].doc = saved_filter_workbook();
+        app.sync_cell();
+        app.select_cells((2, 2), (2, 2));
+        let _ = app.update(Message::Cut);
+        let (_, token, buffer) = app.sheet_clipboard.as_ref().unwrap();
+        let paste = Message::PastedRich(buffer.text().to_owned(), Some(buffer.html(token)));
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].filtered_print_rows.insert(2);
+        sheets[0].hidden_rows.insert(2);
+        app.select_cells((7, 3), (7, 3));
+        let history = app.tabs[app.active].undo.len();
+        let _ = app.update(paste);
+        assert!(app.status.contains("切り取り元"), "{}", app.status);
+        assert_eq!(app.tabs[app.active].undo.len(), history);
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert_eq!(sheets[0].cells["B2"].input, "10");
+        assert!(sheets[0].cell(7, 3).is_none());
+    }
+
+    #[test]
     fn saved_filter_pastes_skip_hidden_rows_and_stop_before_totals() {
         let mut app = app();
         app.capture_path = Some("no-native-clipboard.png".into());
@@ -51167,21 +51228,25 @@ impl App {
                     Err("この切り取りは完了しています".into())
                 } else if !same_document {
                     Err("切り取ったセルは同じブック内に貼り付けてください".into())
-                } else if let Content::Sheets(sheets) = &next.content
+                } else if let Content::Sheets(sheets) = &self.doc().content
                     && let Some(source) = sheets.iter().position(|s| s.name == buffer.sheet_name)
                 {
                     move_across_sheets = source != self.sheet;
                     buffer.validate_cut_source(&next, source).and_then(|()| {
-                        if let Some(rows) = filtered.as_deref() {
-                            use crate::sheet_clipboard::paste_range_is_visible;
-                            if !paste_range_is_visible(rows, buffer.area_at(self.selected)?)
-                                || source == self.sheet
-                                    && !paste_range_is_visible(rows, buffer.area)
-                            {
-                                return Err(
-                                    "切り取ったセルは連続した表示行に移動してください".into()
-                                );
-                            }
+                        use crate::sheet_clipboard::paste_range_is_visible;
+                        // Saved table filters restrict the paste mask to rows at or
+                        // below the destination. It cannot describe the cut source.
+                        if source == self.sheet
+                            && self.filtered_sheet_rows(&sheets[source]).is_some_and(|rows| {
+                                !paste_range_is_visible(&rows, buffer.area)
+                            })
+                        {
+                            return Err("切り取り元が絞り込みで非表示になりました".into());
+                        }
+                        if let Some(rows) = filtered.as_deref()
+                            && !paste_range_is_visible(rows, buffer.area_at(self.selected)?)
+                        {
+                            return Err("切り取ったセルは連続した表示行に移動してください".into());
                         }
                         crate::sheet_clipboard::move_range_between(
                             &mut next,

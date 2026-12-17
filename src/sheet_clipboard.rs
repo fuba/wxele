@@ -2313,6 +2313,11 @@ impl CopyBuffer {
         if sheets(doc)?.get(index).is_some_and(Sheet::cells_protected) {
             return Err("保護されたシートからは切り取りできません".into());
         }
+        if sheets(doc)?.get(index).is_some_and(|sheet| {
+            sheet.filtered_print_rows.range(self.area.0..=self.area.2).next().is_some()
+        }) {
+            return Err("切り取り元が絞り込みで非表示になりました".into());
+        }
         let current = Self::copy(doc, index, self.area)?;
         if current.area != self.area
             || current.arrays != self.arrays
